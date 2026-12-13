@@ -1,3 +1,11 @@
+import {
+  classifyAgyPoolId,
+  clampPct,
+  extractAgyUsageGroups,
+  parseIsoOrNull,
+  resolveAgyUsageData,
+} from '../shared/agyUsageCore.mjs';
+
 export const DEFAULT_AGY_BRIDGE_URL = 'http://127.0.0.1:47321';
 
 export interface ParsedAgyGroupUsage {
@@ -17,49 +25,6 @@ export interface ParsedAgyUsageSnapshot {
   description?: string;
   groups: ParsedAgyGroupUsage[];
   rawSummary: string;
-}
-
-interface RawAgyBucket {
-  id?: string;
-  name?: string;
-  description?: string;
-  window?: string;
-  remaining_fraction?: number;
-  reset_time?: string;
-}
-
-interface RawAgyGroup {
-  name?: string;
-  description?: string;
-  buckets?: RawAgyBucket[];
-}
-
-function clampPct(value: number): number {
-  return Math.min(100, Math.max(0, Math.round(value)));
-}
-
-function parseIsoOrNull(val: unknown): string | null {
-  if (typeof val !== 'string' || !val.trim()) return null;
-  const ms = Date.parse(val.trim());
-  if (Number.isNaN(ms)) return null;
-  return new Date(ms).toISOString();
-}
-
-function classifyPoolId(groupName: string, buckets?: RawAgyBucket[]): 'antigravity' | 'antigravity-partner' | null {
-  const lower = groupName.toLowerCase();
-  const bucketIds = (buckets ?? []).map((b) => (b.id ?? '').toLowerCase());
-  if (
-    lower.includes('claude') ||
-    lower.includes('gpt') ||
-    lower.includes('partner') ||
-    bucketIds.some((id) => id.startsWith('3p-'))
-  ) {
-    return 'antigravity-partner';
-  }
-  if (lower.includes('gemini') || bucketIds.some((id) => id.startsWith('gemini-'))) {
-    return 'antigravity';
-  }
-  return null;
 }
 
 function extractModelsFromDescription(description?: string): string[] {
@@ -102,7 +67,7 @@ function parsePlainTextAgyUsage(raw: string, now: Date): ParsedAgyUsageSnapshot 
     const bucketLabel = match[2].toLowerCase();
     const pct = clampPct(Number(match[3]));
     const resetIso = parseIsoOrNull(match[4]);
-    const poolId = classifyPoolId(groupName);
+    const poolId = classifyAgyPoolId(groupName);
     if (!poolId) continue;
 
     const existing = map.get(poolId) ?? {
@@ -166,87 +131,58 @@ export function parseAgyUsageOutput(raw: string, now: Date = new Date()): Parsed
   }
 
   const root = parsed as Record<string, unknown>;
-  const commandObj = (root.command as Record<string, unknown> | undefined) ?? undefined;
-  const dataObj = (commandObj?.data as Record<string, unknown> | undefined) ?? root;
-  const rawGroups = Array.isArray(dataObj.groups) ? (dataObj.groups as RawAgyGroup[]) : null;
+  const rawGroups = extractAgyUsageGroups(root);
 
   if (!rawGroups || rawGroups.length === 0) {
     if (typeof root.response === 'string' && root.response.trim()) {
       return parsePlainTextAgyUsage(root.response, now);
     }
-    throw new Error('JSON did not contain `command.data.groups` from `agy usage --json`.');
+    throw new Error(
+      rawGroups
+        ? 'No recognized Antigravity model groups found in `agy usage --json`.'
+        : 'JSON did not contain `command.data.groups` from `agy usage --json`.'
+    );
   }
 
-  const groups: ParsedAgyGroupUsage[] = [];
-
-  for (const grp of rawGroups) {
-    const groupName = typeof grp.name === 'string' ? grp.name.trim() : '';
-    const buckets = Array.isArray(grp.buckets) ? grp.buckets : [];
-    const poolId = classifyPoolId(groupName, buckets);
-    if (!poolId) continue;
-
-    let fiveHourRemainingPct = 100;
-    let weeklyRemainingPct = 100;
-    let fiveHourResetAt: string | null = null;
-    let weeklyResetAt: string | null = null;
-    let fiveHourDescription: string | undefined;
-    let weeklyDescription: string | undefined;
-
-    for (const bucket of buckets) {
-      const fraction =
-        typeof bucket.remaining_fraction === 'number' && !Number.isNaN(bucket.remaining_fraction)
-          ? bucket.remaining_fraction
-          : 1;
-      const pct = clampPct(fraction <= 1 ? fraction * 100 : fraction);
-      const resetIso = parseIsoOrNull(bucket.reset_time);
-      const win = (bucket.window ?? bucket.name ?? bucket.id ?? '').toLowerCase();
-
-      if (win.includes('week')) {
-        weeklyRemainingPct = pct;
-        weeklyResetAt = resetIso;
-        if (typeof bucket.description === 'string') weeklyDescription = bucket.description;
-      } else if (win.includes('5h') || win.includes('five')) {
-        fiveHourRemainingPct = pct;
-        fiveHourResetAt = resetIso;
-        if (typeof bucket.description === 'string') fiveHourDescription = bucket.description;
-      }
-    }
-
-    groups.push({
-      poolId,
-      groupName,
-      models: extractModelsFromDescription(grp.description),
-      fiveHourRemainingPct,
-      weeklyRemainingPct,
-      fiveHourResetAt,
-      weeklyResetAt,
-      fiveHourDescription,
-      weeklyDescription,
-    });
-  }
-
-  if (groups.length === 0) {
-    throw new Error('No recognized Antigravity model groups found in `agy usage --json`.');
-  }
+  const groups: ParsedAgyGroupUsage[] = rawGroups.map(({ description, ...grp }) => ({
+    ...grp,
+    models: extractModelsFromDescription(description),
+  }));
+  const dataObj = resolveAgyUsageData(root);
 
   return {
     syncedAt: now.toISOString(),
-    description: typeof dataObj.description === 'string' ? dataObj.description : undefined,
+    description: typeof dataObj?.description === 'string' ? dataObj.description : undefined,
     groups,
     rawSummary: buildSummaryLine(groups),
   };
 }
 
+/**
+ * True only for plain loopback bridge URLs (`http(s)://127.0.0.1` or `http(s)://localhost`, any port).
+ * Rejects LAN/remote hosts, embedded credentials, and non-HTTP schemes.
+ */
 export function isAllowedLocalBridgeUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     return (
       (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      !parsed.username &&
+      !parsed.password
     );
   } catch {
     return false;
   }
+}
+
+/**
+ * Normalizes a user-supplied / stored bridge URL into a fetchable base (no trailing slash),
+ * or returns `null` when it is not an allowed loopback URL. Every bridge `fetch` goes through this.
+ */
+export function resolveLocalBridgeBase(bridgeUrl?: string | null): string | null {
+  const clean = (bridgeUrl?.trim() || DEFAULT_AGY_BRIDGE_URL).replace(/\/+$/, '');
+  return isAllowedLocalBridgeUrl(clean) ? clean : null;
 }
 
 /**
@@ -257,8 +193,8 @@ export async function fetchLiveAgyUsageFromBridge(
   bridgeUrl: string = DEFAULT_AGY_BRIDGE_URL,
   timeoutMs = 12_000
 ): Promise<ParsedAgyUsageSnapshot> {
-  const cleanUrl = (bridgeUrl || DEFAULT_AGY_BRIDGE_URL).trim().replace(/\/+$/, '');
-  if (!isAllowedLocalBridgeUrl(cleanUrl)) {
+  const cleanUrl = resolveLocalBridgeBase(bridgeUrl);
+  if (!cleanUrl) {
     throw new Error('Local agy bridge URL must point to http://127.0.0.1 or http://localhost.');
   }
 
@@ -300,8 +236,8 @@ export async function fetchLiveAgyUsageFromBridge(
 export async function probeAndFetchLiveAgyUsage(
   bridgeUrl: string = DEFAULT_AGY_BRIDGE_URL
 ): Promise<ParsedAgyUsageSnapshot | null> {
-  const cleanUrl = (bridgeUrl || DEFAULT_AGY_BRIDGE_URL).trim().replace(/\/+$/, '');
-  if (!isAllowedLocalBridgeUrl(cleanUrl)) return null;
+  const cleanUrl = resolveLocalBridgeBase(bridgeUrl);
+  if (!cleanUrl) return null;
 
   const probeCtrl = new AbortController();
   const probeTimer = globalThis.setTimeout(() => probeCtrl.abort(), 700);

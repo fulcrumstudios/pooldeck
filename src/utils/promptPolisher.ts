@@ -1,5 +1,5 @@
 import type { DashboardState, NextMoveCard, ProjectDecisionNote } from '../types/dashboard';
-import { DEFAULT_AGY_BRIDGE_URL } from './agyUsageParser';
+import { resolveLocalBridgeBase } from './agyUsageParser';
 
 export interface PolishedCardOverlay {
   title: string;
@@ -146,10 +146,11 @@ export async function polishTopNextMoveCards(
   }
 
   const prompt = buildPolishPayloadPrompt(targets, state.projectDecisionNotes);
-  const bridgeBase = (state.agySyncConfig?.bridgeUrl?.trim() || DEFAULT_AGY_BRIDGE_URL).replace(/\/+$/, '');
+  const bridgeBase = resolveLocalBridgeBase(state.agySyncConfig?.bridgeUrl);
 
-  // Engine 1: Local Antigravity Bridge (zero API key, zero cash cost!)
+  // Engine 1: Local Antigravity Bridge (zero API key, zero cash cost!) — loopback URLs only
   try {
+    if (!bridgeBase) throw new Error('Bridge URL is not an allowed loopback address.');
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 45_000);
     try {

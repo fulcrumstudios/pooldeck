@@ -102,6 +102,80 @@ interface GisWindow extends Window {
 // Held in memory ONLY (never persisted to localStorage)
 let activeSession: GoogleSessionToken | null = null;
 let gisScriptPromise: Promise<void> | null = null;
+let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+export type GoogleSessionChange = 'signed_in' | 'signed_out' | 'expired';
+const sessionListeners = new Set<(change: GoogleSessionChange) => void>();
+
+/** Thrown when a Google API call is attempted with an expired / revoked access token. */
+export class GoogleSessionExpiredError extends Error {
+  constructor() {
+    super('Your Google sign-in expired — sign in with Google again to resume live sync.');
+    this.name = 'GoogleSessionExpiredError';
+  }
+}
+
+/** Subscribe to sign-in / sign-out / expiry transitions (e.g. to prompt re-auth). Returns an unsubscribe fn. */
+export function onGoogleSessionChange(listener: (change: GoogleSessionChange) => void): () => void {
+  sessionListeners.add(listener);
+  return () => {
+    sessionListeners.delete(listener);
+  };
+}
+
+function setSession(next: GoogleSessionToken | null, change: GoogleSessionChange): void {
+  if (expiryTimer !== null) {
+    clearTimeout(expiryTimer);
+    expiryTimer = null;
+  }
+  const hadSession = activeSession !== null;
+  activeSession = next;
+  if (next) {
+    // Proactively expire so the UI flips to "Sign in" instead of holding a dead Bearer token
+    const msLeft = Math.min(next.expiresAtMs - Date.now(), 2_147_000_000);
+    expiryTimer = setTimeout(() => {
+      if (activeSession === next) setSession(null, 'expired');
+    }, Math.max(0, msLeft));
+  }
+  if (next || hadSession) {
+    for (const listener of sessionListeners) listener(change);
+  }
+}
+
+export function isGoogleSessionExpired(session: GoogleSessionToken, nowMs: number = Date.now()): boolean {
+  return !Number.isFinite(session.expiresAtMs) || nowMs >= session.expiresAtMs;
+}
+
+/** Test-only hook to install an in-memory session without the Google Identity Services popup. */
+export function __setGoogleSessionForTests(session: GoogleSessionToken | null): void {
+  setSession(session, session ? 'signed_in' : 'signed_out');
+}
+
+/**
+ * Authenticated Google API fetch. Refuses to send a token known to be expired, and treats a
+ * 401 response as expiry: the in-memory session is cleared and `GoogleSessionExpiredError` thrown,
+ * so callers surface "sign in again" instead of failing silently with a stale Bearer token.
+ */
+export async function googleApiFetch(
+  url: string,
+  accessToken: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  const ownsActiveSession = activeSession?.accessToken === accessToken;
+  if (ownsActiveSession && activeSession && isGoogleSessionExpired(activeSession)) {
+    setSession(null, 'expired');
+    throw new GoogleSessionExpiredError();
+  }
+  const resp = await fetch(url, {
+    ...init,
+    headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${accessToken}` },
+  });
+  if (resp.status === 401) {
+    if (activeSession?.accessToken === accessToken) setSession(null, 'expired');
+    throw new GoogleSessionExpiredError();
+  }
+  return resp;
+}
 
 function loadGoogleIdentityScript(): Promise<void> {
   if (typeof window === 'undefined') {
@@ -129,10 +203,10 @@ function loadGoogleIdentityScript(): Promise<void> {
   return gisScriptPromise;
 }
 
-export function getActiveGoogleSession(): GoogleSessionToken | null {
+export function getActiveGoogleSession(nowMs: number = Date.now()): GoogleSessionToken | null {
   if (!activeSession) return null;
-  if (Date.now() >= activeSession.expiresAtMs) {
-    activeSession = null;
+  if (isGoogleSessionExpired(activeSession, nowMs)) {
+    setSession(null, 'expired');
     return null;
   }
   return activeSession;
@@ -140,7 +214,7 @@ export function getActiveGoogleSession(): GoogleSessionToken | null {
 
 export function disconnectGoogleSession(): void {
   const token = activeSession?.accessToken;
-  activeSession = null;
+  setSession(null, 'signed_out');
   if (token && typeof window !== 'undefined') {
     const w = window as GisWindow;
     w.google?.accounts?.oauth2?.revoke?.(token);
@@ -226,24 +300,25 @@ export async function signInWithGoogleOAuth(options: {
     // Non-fatal
   }
 
-  activeSession = {
+  const session: GoogleSessionToken = {
     accessToken: tokenResp.accessToken,
     scopes: tokenResp.grantedScopes,
-    expiresAtMs: Date.now() + Math.max(60, tokenResp.expiresIn - 60) * 1000,
+    // Expire early (60s, or 20% for very short-lived tokens) so requests never race the real expiry
+    expiresAtMs:
+      Date.now() +
+      (tokenResp.expiresIn > 300 ? tokenResp.expiresIn - 60 : tokenResp.expiresIn * 0.8) * 1000,
     email,
   };
-
-  return activeSession;
+  setSession(session, 'signed_in');
+  return session;
 }
 
 export async function fetchDriveStorageQuotaWithToken(
   accessToken: string
 ): Promise<ParsedDriveQuota> {
-  const response = await fetch(
+  const response = await googleApiFetch(
     'https://www.googleapis.com/drive/v3/about?fields=storageQuota,user(emailAddress,displayName)',
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
+    accessToken
   );
   if (!response.ok) {
     const body = await response.text();
@@ -257,9 +332,7 @@ export async function fetchAccessibleGcpProjects(
 ): Promise<AccessibleGcpProject[]> {
   const url =
     'https://cloudresourcemanager.googleapis.com/v1/projects?filter=lifecycleState:ACTIVE&pageSize=50';
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const response = await googleApiFetch(url, accessToken);
   if (!response.ok) {
     // Cloud Resource Manager API might not be enabled — user can still enter Project ID manually
     return [];
@@ -290,9 +363,7 @@ async function queryMonitoringTimeSeries(
   const url = `https://monitoring.googleapis.com/v3/projects/${encodeURIComponent(
     projectId
   )}/timeSeries?${params.toString()}`;
-  const resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const resp = await googleApiFetch(url, accessToken);
   if (!resp.ok) {
     const body = await resp.text();
     throw new Error(`Cloud Monitoring API error (${resp.status}): ${body.slice(0, 220)}`);
@@ -384,9 +455,10 @@ async function findCloudSyncFile(
     fields: 'files(id,modifiedTime)',
     pageSize: '1',
   });
-  const resp = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const resp = await googleApiFetch(
+    `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+    accessToken
+  );
   if (!resp.ok) {
     const body = await resp.text();
     throw new Error(`Drive AppData lookup failed (${resp.status}): ${body.slice(0, 180)}`);
@@ -403,11 +475,9 @@ export async function loadCloudStateFromDriveAppData(
   const file = await findCloudSyncFile(accessToken);
   if (!file) return null;
 
-  const resp = await fetch(
+  const resp = await googleApiFetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
+    accessToken
   );
   if (!resp.ok) {
     const body = await resp.text();
@@ -432,14 +502,12 @@ export async function saveCloudStateToDriveAppData(
 
   const existing = await findCloudSyncFile(accessToken);
   if (existing) {
-    const resp = await fetch(
+    const resp = await googleApiFetch(
       `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existing.id)}?uploadType=media`,
+      accessToken,
       {
         method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json; charset=utf-8',
-        },
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
         body: payload,
       }
     );
@@ -465,14 +533,12 @@ export async function saveCloudStateToDriveAppData(
     `${payload}\r\n` +
     `--${boundary}--`;
 
-  const resp = await fetch(
+  const resp = await googleApiFetch(
     'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime',
+    accessToken,
     {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': `multipart/related; boundary=${boundary}`,
-      },
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
       body: multipartBody,
     }
   );

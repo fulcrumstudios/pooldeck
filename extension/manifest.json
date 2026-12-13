@@ -14,7 +14,6 @@
     "https://jules.google.com/*",
     "https://notebooklm.google.com/*",
     "https://pooldeck.fulcrumstudios.dev/*",
-    "https://helm.fulcrumstudios.dev/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
   ],
@@ -57,7 +56,6 @@
     {
       "matches": [
         "https://pooldeck.fulcrumstudios.dev/*",
-    "https://helm.fulcrumstudios.dev/*",
         "http://localhost/*",
         "http://127.0.0.1/*"
       ],

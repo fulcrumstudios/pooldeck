@@ -1,6 +1,6 @@
 import { getMonthString } from '../data/plans';
 import type { DashboardState, PoolDepletionFlag } from '../types/dashboard';
-import { DEFAULT_AGY_BRIDGE_URL, isAllowedLocalBridgeUrl } from './agyUsageParser';
+import { DEFAULT_AGY_BRIDGE_URL, resolveLocalBridgeBase } from './agyUsageParser';
 import { computeCreditSummary } from './creditLedger';
 
 export interface LocalBridgeTelemetryState {
@@ -98,6 +98,62 @@ export function buildSanitizedBridgeSnapshot(
   };
 }
 
+/** True when the user cleared this pool's flag locally at or after the remote flag was raised. */
+export function isFlagClearedLocally(flag: PoolDepletionFlag, clearedAtIso?: string): boolean {
+  if (!clearedAtIso) return false;
+  const clearedMs = Date.parse(clearedAtIso);
+  const flaggedMs = Date.parse(flag.flaggedAt);
+  return Number.isFinite(clearedMs) && (!Number.isFinite(flaggedMs) || clearedMs >= flaggedMs);
+}
+
+/**
+ * Flags to push to the bridge: keeps newer remote MCP/agent flags (so a web push never erases an
+ * agent's fresh 402 alert) but sends `null` for flags the user explicitly cleared after they were raised.
+ */
+export function mergePoolFlagsForBridgePush(
+  localFlags: Record<string, PoolDepletionFlag> = {},
+  remoteFlags: Record<string, PoolDepletionFlag | null> = {},
+  clearedPoolFlags: Record<string, string> = {}
+): Record<string, PoolDepletionFlag | null> {
+  const merged: Record<string, PoolDepletionFlag | null> = { ...localFlags };
+  for (const [poolId, remoteFlag] of Object.entries(remoteFlags)) {
+    if (!remoteFlag) continue;
+    if (isFlagClearedLocally(remoteFlag, clearedPoolFlags[poolId])) {
+      merged[poolId] = null;
+      continue;
+    }
+    const local = localFlags[poolId];
+    if (!local || Date.parse(remoteFlag.flaggedAt) > Date.parse(local.flaggedAt)) {
+      merged[poolId] = remoteFlag;
+    }
+  }
+  return merged;
+}
+
+/** Immediately clears depletion flags on the local bridge (`POST /pool-telemetry/clear-flags`). */
+export async function clearBridgePoolFlags(
+  poolIds: string[],
+  bridgeUrl: string = DEFAULT_AGY_BRIDGE_URL
+): Promise<boolean> {
+  const base = resolveLocalBridgeBase(bridgeUrl);
+  if (!base || poolIds.length === 0) return false;
+  const ctrl = new AbortController();
+  const timer = globalThis.setTimeout(() => ctrl.abort(), 1400);
+  try {
+    const resp = await fetch(`${base}/pool-telemetry/clear-flags`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ poolIds }),
+      signal: ctrl.signal,
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 /**
  * Best-effort loopback sync with `agy-bridge.mjs` v2 (`/pool-telemetry`).
  * Never throws on offline bridge; returns merged bridge state when reachable.
@@ -106,8 +162,8 @@ export async function syncLocalBridgeTelemetry(
   state: DashboardState,
   bridgeUrl: string = DEFAULT_AGY_BRIDGE_URL
 ): Promise<LocalBridgeTelemetryState | null> {
-  const cleanUrl = (bridgeUrl || DEFAULT_AGY_BRIDGE_URL).trim().replace(/\/+$/, '');
-  if (!isAllowedLocalBridgeUrl(cleanUrl)) return null;
+  const cleanUrl = resolveLocalBridgeBase(bridgeUrl);
+  if (!cleanUrl) return null;
 
   const ctrl = new AbortController();
   const timer = globalThis.setTimeout(() => ctrl.abort(), 1400);
@@ -121,11 +177,9 @@ export async function syncLocalBridgeTelemetry(
     if (!getResp.ok) return null;
     const remote = (await getResp.json()) as LocalBridgeTelemetryState;
 
-    const payload = buildSanitizedBridgeSnapshot(state);
-    // Preserve remote MCP depletion flags so pushing web state never erases an agent's 402 alert
-    payload.poolFlags = {
-      ...(state.poolFlags ?? {}),
-      ...(remote.poolFlags ?? {}),
+    const payload = {
+      ...buildSanitizedBridgeSnapshot(state),
+      poolFlags: mergePoolFlagsForBridgePush(state.poolFlags, remote.poolFlags, state.clearedPoolFlags),
     };
 
     const postResp = await fetch(`${cleanUrl}/pool-telemetry`, {

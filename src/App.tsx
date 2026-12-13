@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Cloud,
   Coins,
@@ -26,8 +27,9 @@ import { QuickLogModal } from './components/QuickLogModal';
 import { ACCENT_STYLES } from './components/ui/AccentStyles';
 import type { FeatureRoutingEntry } from './data/featureMap';
 import { PLAN_TIERS, SPECS_LAST_VERIFIED, isTierAtLeast } from './data/plans';
+import { useNow } from './hooks/useNow';
 import { useDashboardStore } from './store/useDashboardStore';
-import type { ActiveTab, PoolCategory } from './types/dashboard';
+import type { ActiveTab, DashboardState, PoolCategory } from './types/dashboard';
 import {
   computePlanApiValueSummary,
   formatUsdCompact,
@@ -39,7 +41,7 @@ import {
   fetchLiveAgyUsageFromBridge,
   probeAndFetchLiveAgyUsage,
 } from './utils/agyUsageParser';
-import { syncLocalBridgeTelemetry } from './utils/bridgeTelemetry';
+import { clearBridgePoolFlags, syncLocalBridgeTelemetry } from './utils/bridgeTelemetry';
 import {
   broadcastSummaryToExtension,
   requestExtensionSyncNow,
@@ -85,6 +87,7 @@ import {
   fetchLiveCloudMonitoringUsage,
   getActiveGoogleSession,
   GOOGLE_SCOPES,
+  onGoogleSessionChange,
   syncStateWithDriveAppData,
 } from './utils/googleOAuth';
 import {
@@ -92,7 +95,10 @@ import {
   formatGb,
   getPoolResetInfo,
 } from './utils/resetTimers';
-import { decodeSnapshotFromHashValue } from './utils/syncLink';
+import { decodeSnapshotFromHashValue, mergeSnapshotIntoLocalState } from './utils/syncLink';
+
+/** Auto-reset evaluation cadence (independent of any render clock). */
+const AUTO_RESET_CHECK_MS = 15_000;
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof LayoutGrid }> = [
   { id: 'overview', label: 'Pool Deck', icon: LayoutGrid },
@@ -114,7 +120,8 @@ const CATEGORY_FILTERS: Array<{ id: 'all' | PoolCategory; label: string }> = [
 ];
 
 export default function App() {
-  const store = useDashboardStore();
+  // Shallow-compare top-level fields so no-op store writes don't re-render the whole tree
+  const store = useDashboardStore(useShallow((s) => s));
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [categoryFilter, setCategoryFilter] = useState<'all' | PoolCategory>('all');
   const [poolSearch, setPoolSearch] = useState('');
@@ -132,7 +139,9 @@ export default function App() {
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [syncingMultiProvider, setSyncingMultiProvider] = useState(false);
   const [toast, setToast] = useState<{ message: string; undo?: () => void } | null>(null);
-  const [now, setNow] = useState<Date>(() => new Date());
+  const [pendingSnapshot, setPendingSnapshot] = useState<DashboardState | null>(null);
+  // Minute-resolution clock for derived summaries; per-second countdowns tick inside their own leaf components
+  const now = useNow(60_000);
 
   const showToast = (message: string, undo?: () => void) => {
     setToast({ message, undo });
@@ -140,7 +149,6 @@ export default function App() {
 
   const handleRefreshPool = async (poolId: string) => {
     const currentNow = new Date();
-    setNow(currentNow);
     const pool = store.pools[poolId];
     if (!pool) return;
 
@@ -222,7 +230,6 @@ export default function App() {
 
   const handleRefreshAll = async () => {
     const currentNow = new Date();
-    setNow(currentNow);
     setRefreshingAll(true);
     try {
       const refilled = store.runAutoResets(currentNow);
@@ -397,15 +404,11 @@ export default function App() {
 
     const snapshotRaw = params.get('snapshot')?.trim();
     if (snapshotRaw) {
+      // Clear the hash immediately so a reload never re-triggers the import prompt
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      // Never overwrite local state on page load — stage it and require explicit confirmation
       void decodeSnapshotFromHashValue(snapshotRaw)
-        .then((restored) => {
-          useDashboardStore.getState().importBackupState(restored);
-          setActiveTab('overview');
-          setToast({
-            message: 'Loaded live PoolDeck snapshot from QR link (API keys excluded).',
-          });
-        })
+        .then(setPendingSnapshot)
         .catch(() => {
           setToast({ message: 'Could not decode PoolDeck QR snapshot link.' });
         });
@@ -482,46 +485,51 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  // 1-second live telemetry clock + auto-reset evaluation
+  // Auto-reset evaluation (no per-second App re-render — countdown leaves own their 1s clocks)
   useEffect(() => {
     const initialCount = useDashboardStore.getState().runAutoResets(new Date());
     if (initialCount > 0) {
       setToast({ message: `${initialCount} usage pool(s) automatically refilled.` });
     }
 
-    let ticks = 0;
     const interval = window.setInterval(() => {
-      const current = new Date();
-      setNow(current);
-      ticks += 1;
-      if (ticks % 15 === 0) {
-        const currentStore = useDashboardStore.getState();
-        const count = currentStore.runAutoResets(current);
-        if (count > 0) {
-          setToast({ message: `${count} usage pool(s) automatically refilled.` });
-          if (
-            currentStore.refillAlertsEnabled &&
-            typeof Notification !== 'undefined' &&
-            Notification.permission === 'granted'
-          ) {
-            const latestLogs = useDashboardStore.getState().usageLogs.slice(0, count);
-            const names = latestLogs.map((l) => l.poolName).join(', ');
-            try {
-              new Notification('PoolDeck: Usage Pool Refilled', {
-                body: names
-                  ? `${names} returned to 100% capacity.`
-                  : `${count} usage pool(s) automatically refilled.`,
-              });
-            } catch {
-              // Ignore browser environments without Notification constructor support
-            }
-          }
+      const currentStore = useDashboardStore.getState();
+      const count = currentStore.runAutoResets(new Date());
+      if (count === 0) return;
+      setToast({ message: `${count} usage pool(s) automatically refilled.` });
+      if (
+        currentStore.refillAlertsEnabled &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        const latestLogs = useDashboardStore.getState().usageLogs.slice(0, count);
+        const names = latestLogs.map((l) => l.poolName).join(', ');
+        try {
+          new Notification('PoolDeck: Usage Pool Refilled', {
+            body: names
+              ? `${names} returned to 100% capacity.`
+              : `${count} usage pool(s) automatically refilled.`,
+          });
+        } catch {
+          // Ignore browser environments without Notification constructor support
         }
       }
-    }, 1000);
+    }, AUTO_RESET_CHECK_MS);
 
     return () => window.clearInterval(interval);
   }, []);
+
+  // Prompt re-auth when the in-memory Google token expires (instead of failing silently later)
+  useEffect(
+    () =>
+      onGoogleSessionChange((change) => {
+        setAuthSessionTick((n) => n + 1);
+        if (change === 'expired') {
+          setToast({ message: 'Google sign-in expired — open Sign In / Phone to reconnect live sync.' });
+        }
+      }),
+    []
+  );
 
   // Global keyboard shortcut: Q opens Quick Log
   useEffect(() => {
@@ -620,6 +628,15 @@ export default function App() {
     } finally {
       setSyncingMultiProvider(false);
     }
+  };
+
+  const confirmSnapshotImport = () => {
+    if (!pendingSnapshot) return;
+    const current = useDashboardStore.getState();
+    current.importBackupState(mergeSnapshotIntoLocalState(current, pendingSnapshot));
+    setPendingSnapshot(null);
+    setActiveTab('overview');
+    showToast('Imported PoolDeck snapshot — your local API keys, OAuth & bridge settings were kept.');
   };
 
   const pendingPerksCount = store.perks.filter(
@@ -947,7 +964,6 @@ export default function App() {
                 billingDayOfMonth={store.billingDayOfMonth}
                 creditTranches={store.creditTranches}
                 monitoringSnapshot={store.googleLiveSync?.monitoringSnapshot ?? null}
-                now={now}
                 activeFeatureId={selectedFeature?.id ?? null}
                 filterDeckToFeature={filterDeckToFeature}
                 onToggleFilterDeck={() => setFilterDeckToFeature((v) => !v)}
@@ -965,11 +981,10 @@ export default function App() {
                 pools={orderedPools}
                 billingDayOfMonth={store.billingDayOfMonth}
                 creditTranches={store.creditTranches}
-                now={now}
                 onSelectPool={focusPool}
                 onOpenCredits={() => setActiveTab('credits')}
                 onExportCalendar={() => {
-                  const { icsContent, eventCount } = buildPoolDeckIcsCalendar(store, now);
+                  const { icsContent, eventCount } = buildPoolDeckIcsCalendar(store, new Date());
                   downloadIcsFile(icsContent);
                   showToast(
                     `Downloaded ${eventCount} calendar reminder(s) (.ics) — import into Google or Apple Calendar.`
@@ -1050,7 +1065,6 @@ export default function App() {
                           ? apiBreakdownByPoolId.get(pool.id) ?? null
                           : null
                       }
-                      now={now}
                       highlighted={highlightedPoolId === pool.id}
                       onUpdatePercent={(p, w) => store.updatePoolPercent(pool.id, p, w)}
                       onUpdateNumeric={(u, sec) => store.updatePoolNumeric(pool.id, u, sec)}
@@ -1272,7 +1286,10 @@ export default function App() {
                   onOpenPlanSwitcher={() => setPlanModalOpen(true)}
                   onOpenGeminiAudit={() => setGeminiAuditOpen(true)}
                   onUpdateBillingDiagnostic={(patch) => store.setApiBillingDiagnostic(patch)}
-                  onClearCloudDepletedFlag={() => store.setPoolDepletionFlag('cloud-credits', null)}
+                  onClearCloudDepletedFlag={() => {
+                    store.setPoolDepletionFlag('cloud-credits', null);
+                    void clearBridgePoolFlags(['cloud-credits'], store.agySyncConfig?.bridgeUrl);
+                  }}
                   onNotify={showToast}
                 />
               )}
@@ -1485,6 +1502,56 @@ export default function App() {
             onNotify={showToast}
           />
         </Suspense>
+      )}
+
+      {/* QR snapshot import confirmation (never auto-applied on page load) */}
+      {pendingSnapshot && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm px-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="snapshot-import-title"
+            className="w-full max-w-md surface-card rounded-2xl p-5 space-y-3 shadow-2xl"
+          >
+            <h2 id="snapshot-import-title" className="text-sm font-extrabold text-ink">
+              Import PoolDeck snapshot from link?
+            </h2>
+            <p className="text-xs text-ink-secondary leading-relaxed">
+              This link carries a{' '}
+              <span className="font-semibold text-ink">
+                {PLAN_TIERS[pendingSnapshot.selectedTier]?.shortName ?? pendingSnapshot.selectedTier}
+              </span>{' '}
+              dashboard snapshot
+              {pendingSnapshot.stateUpdatedAt
+                ? ` from ${new Date(pendingSnapshot.stateUpdatedAt).toLocaleString()}`
+                : ''}
+              . Importing replaces your pool usage, credit tranches, and perk checklist on this device.
+            </p>
+            <p className="text-xs text-ink-muted leading-relaxed">
+              Your saved API keys, Google OAuth settings, local bridge URL, workflows, and history stay
+              untouched. Only import links you created yourself.
+            </p>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingSnapshot(null);
+                  showToast('Snapshot import cancelled — your dashboard was not changed.');
+                }}
+                className="rounded-xl border border-hairline surface-card px-3 py-1.5 text-xs font-semibold text-ink hover:border-strong cursor-pointer"
+              >
+                Keep My Dashboard
+              </button>
+              <button
+                type="button"
+                onClick={confirmSnapshotImport}
+                className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500 cursor-pointer"
+              >
+                Import Snapshot
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Toast Notification */}

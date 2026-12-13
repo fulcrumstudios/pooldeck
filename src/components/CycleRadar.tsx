@@ -13,13 +13,15 @@ import { GOOGLE_CLAIM_CREDITS_URL } from '../data/plans';
 import type { CreditTranche, PoolState } from '../types/dashboard';
 import { computeCreditSummary } from '../utils/creditLedger';
 import { formatCountdown, getPoolResetInfo } from '../utils/resetTimers';
+import { useNow } from '../hooks/useNow';
 import { ACCENT_STYLES } from './ui/AccentStyles';
 
 interface CycleRadarProps {
   pools: PoolState[];
   billingDayOfMonth: number;
   creditTranches: CreditTranche[];
-  now: Date;
+  /** Fixed clock override (tests/snapshots). Omit to use the radar's own 1-second live clock. */
+  now?: Date;
   onSelectPool?: (poolId: string) => void;
   onOpenCredits?: () => void;
   onExportCalendar?: () => void;
@@ -40,11 +42,13 @@ export function CycleRadar({
   pools,
   billingDayOfMonth,
   creditTranches,
-  now,
+  now: nowOverride,
   onSelectPool,
   onOpenCredits,
   onExportCalendar,
 }: CycleRadarProps) {
+  const liveNow = useNow(1000);
+  const now = nowOverride ?? liveNow;
   const [expanded, setExpanded] = useState(false);
   const items: RadarItem[] = [];
 

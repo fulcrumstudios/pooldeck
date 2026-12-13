@@ -163,6 +163,46 @@ export async function buildZeroLoginSnapshotUrl(
 }
 
 /**
+ * Applies a decoded QR snapshot on top of the user's current local state.
+ * Only the snapshot's telemetry fields (tier, billing, family, pools, credits, perks) are taken;
+ * local API keys, OAuth client/project IDs, bridge URL, GitHub context, workflows, history and
+ * preferences are always preserved (snapshot IDs only fill in fields that are empty locally).
+ */
+export function mergeSnapshotIntoLocalState(
+  local: DashboardState,
+  snapshot: DashboardState
+): DashboardState {
+  const tierChanged = snapshot.selectedTier !== local.selectedTier;
+  return {
+    ...local,
+    onboarded: true,
+    isDemoData: false,
+    selectedTier: snapshot.selectedTier,
+    billingDayOfMonth: snapshot.billingDayOfMonth,
+    familySharingEnabled: snapshot.familySharingEnabled,
+    familyMemberCount: snapshot.familyMemberCount,
+    pools: snapshot.pools,
+    poolOrder: tierChanged ? snapshot.poolOrder : local.poolOrder,
+    creditTranches: snapshot.creditTranches,
+    perks: snapshot.perks,
+    stateUpdatedAt: snapshot.stateUpdatedAt,
+    githubContext: {
+      ...local.githubContext,
+      username: local.githubContext?.username || snapshot.githubContext?.username || '',
+    },
+    googleLiveSync: {
+      ...local.googleLiveSync,
+      oauthClientId: local.googleLiveSync?.oauthClientId || snapshot.googleLiveSync?.oauthClientId || '',
+      gcpProjectId: local.googleLiveSync?.gcpProjectId || snapshot.googleLiveSync?.gcpProjectId || '',
+    },
+    driveSyncConfig: {
+      ...local.driveSyncConfig,
+      oauthClientId: local.driveSyncConfig?.oauthClientId || snapshot.driveSyncConfig?.oauthClientId || '',
+    },
+  };
+}
+
+/**
  * Decodes a `#snapshot=...` hash value back into a full DashboardState.
  */
 export async function decodeSnapshotFromHashValue(rawValue: string): Promise<DashboardState> {

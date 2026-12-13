@@ -25,12 +25,17 @@ describe('providerTelemetry (Codex & Claude local adapters)', () => {
     const raw = extractLatestCodexRateLimitsFromText(sample);
     expect(raw).not.toBeNull();
 
-    // Live before reset
-    const live = normalizeCodexObservation(raw, 1797050000 * 1000);
+    // Live within the 5h-bucket freshness window (sampled 2h ago, before reset)
+    const live = normalizeCodexObservation(raw, Date.parse('2026-12-11T12:00:00Z'));
     expect(live.primaryRemainingPct).toBe(61);
     expect(live.weeklyRemainingPct).toBe(78);
     expect(live.planType).toBe('plus');
     expect(live.freshnessState).toBe('live');
+
+    // Sampled 7h ago (> CODEX_LIVE_WINDOW_MS) but before reset -> stale, not live
+    const old = normalizeCodexObservation(raw, Date.parse('2026-12-11T17:00:00Z'));
+    expect(old.freshnessState).toBe('stale');
+    expect(old.primaryRemainingPct).toBe(61);
 
     // Past 5h reset -> honest reset_expected instead of stale depleted quota
     const afterReset = normalizeCodexObservation(raw, 1797070000 * 1000);

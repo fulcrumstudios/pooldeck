@@ -729,6 +729,8 @@ export interface DashboardState {
   savedOptimizationReports: StructuredOptimizationReport[];
   usageHistory: UsageSnapshotPoint[];
   poolFlags?: Record<string, PoolDepletionFlag>;
+  /** poolId -> ISO time the user cleared that flag locally (tombstone so stale bridge flags aren't re-imported). */
+  clearedPoolFlags?: Record<string, string>;
   recipeProgress?: Record<string, Record<string, boolean>>;
   extensionLastSyncedAt?: string | null;
   apiBillingMode?: ApiBillingMode;

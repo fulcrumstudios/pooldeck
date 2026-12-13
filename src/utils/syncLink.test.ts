@@ -5,6 +5,7 @@ import {
   buildOAuthPhoneSetupUrl,
   buildZeroLoginSnapshotUrl,
   decodeSnapshotFromHashValue,
+  mergeSnapshotIntoLocalState,
 } from './syncLink';
 
 describe('syncLink & Drive cloud sanitization', () => {
@@ -46,6 +47,34 @@ describe('syncLink & Drive cloud sanitization', () => {
     expect(restored.pools['google-flow'].used).toBe(4200);
     expect(restored.advisorConfig.savedApiKey).toBe('');
     expect(restored.advisorConfig.rememberApiKeyLocally).toBe(false);
+  });
+
+  it('mergeSnapshotIntoLocalState takes snapshot telemetry but preserves local credentials & config', async () => {
+    const remote = buildDemoUltraState(new Date('2026-12-10T10:00:00Z'));
+    remote.pools['antigravity'].primaryRemainingPct = 12;
+    remote.googleLiveSync.oauthClientId = 'remote-client.apps.googleusercontent.com';
+    remote.googleLiveSync.gcpProjectId = 'remote-project';
+    const url = await buildZeroLoginSnapshotUrl('https://pooldeck.fulcrumstudios.dev/', remote);
+    const snapshot = await decodeSnapshotFromHashValue(url.split('#snapshot=')[1]);
+
+    const local = buildDemoUltraState(new Date('2026-12-10T10:00:00Z'));
+    local.advisorConfig.savedApiKey = 'AIza-LOCAL-KEY';
+    local.advisorConfig.rememberApiKeyLocally = true;
+    local.googleLiveSync.oauthClientId = 'local-client.apps.googleusercontent.com';
+    local.googleLiveSync.gcpProjectId = '';
+    local.agySyncConfig.bridgeUrl = 'http://localhost:5555';
+    local.theme = 'light';
+
+    const merged = mergeSnapshotIntoLocalState(local, snapshot);
+    expect(merged.pools['antigravity'].primaryRemainingPct).toBe(12);
+    expect(merged.selectedTier).toBe(snapshot.selectedTier);
+    expect(merged.advisorConfig.savedApiKey).toBe('AIza-LOCAL-KEY');
+    expect(merged.advisorConfig.rememberApiKeyLocally).toBe(true);
+    expect(merged.googleLiveSync.oauthClientId).toBe('local-client.apps.googleusercontent.com');
+    expect(merged.googleLiveSync.gcpProjectId).toBe('remote-project'); // only filled because local was empty
+    expect(merged.agySyncConfig.bridgeUrl).toBe('http://localhost:5555');
+    expect(merged.theme).toBe('light');
+    expect(merged.isDemoData).toBe(false);
   });
 
   it('strips savedApiKey before uploading state to Google Drive appDataFolder', () => {

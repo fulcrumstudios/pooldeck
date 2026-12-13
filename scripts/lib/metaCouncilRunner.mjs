@@ -10,12 +10,15 @@
  * - Runs strictly on demand (never silently burns high-effort quota).
  * - Zero credential file reads.
  * - Executes every CLI inside `os.tmpdir()` with read-only / sandboxed flags.
+ * - Strips OPENAI_API_KEY / ANTHROPIC_API_KEY from child envs so CLIs bill to subscriptions, never metered APIs.
+ * - Kills the whole child process tree on timeout (Windows `.cmd` shims would otherwise orphan the CLI).
  * - Stores living workflows & emerging tool radar outside git in `~/.pooldeck/workflows.json`.
  */
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { writeJsonFileAtomic } from './atomicJson.mjs';
 import { readTelemetryState } from './telemetryStore.mjs';
 
 const AGY_BIN = process.platform === 'win32' ? 'agy.exe' : 'agy';
@@ -23,7 +26,43 @@ const CODEX_BIN = process.platform === 'win32' ? 'codex.cmd' : 'codex';
 const CLAUDE_BIN = process.platform === 'win32' ? 'claude.cmd' : 'claude';
 const MAX_WORKFLOW_SNAPSHOTS = 10;
 
-function spawnStaticCli(bin, staticArgs, { stdinText = null, timeoutMs = 110_000, env = process.env } = {}) {
+/** Pay-as-you-go API keys that would silently re-route subscription CLIs onto metered billing. */
+const METERED_API_KEY_VARS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'];
+
+/** Child env for council CLIs: identical to ours minus metered API keys, so `codex` / `claude` bill to subscriptions. */
+export function buildSubscriptionCliEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of METERED_API_KEY_VARS) delete env[key];
+  return env;
+}
+
+/**
+ * Terminates a timed-out child. On Windows `.cmd` shims run under `cmd.exe`, so `child.kill()`
+ * would only end the shell and orphan the real CLI — `taskkill /T /F` ends the whole tree.
+ */
+export function killProcessTree(child) {
+  const fallbackKill = () => {
+    try {
+      child.kill();
+    } catch {
+      // Already exited
+    }
+  };
+  if (process.platform !== 'win32' || !child.pid) {
+    fallbackKill();
+    return;
+  }
+  execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, (err) => {
+    // Exit code 128 = process already gone; anything else falls back to a direct kill
+    if (err && child.exitCode === null) fallbackKill();
+  });
+}
+
+export function spawnStaticCli(
+  bin,
+  staticArgs,
+  { stdinText = null, timeoutMs = 110_000, env = buildSubscriptionCliEnv() } = {}
+) {
   return new Promise((resolve, reject) => {
     const needsCmdShell = process.platform === 'win32' && /\.cmd$/i.test(bin);
     let child;
@@ -54,11 +93,7 @@ function spawnStaticCli(bin, staticArgs, { stdinText = null, timeoutMs = 110_000
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
+      killProcessTree(child);
       reject(new Error(`${bin} timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
 
@@ -98,13 +133,6 @@ export function getWorkflowsStorePath() {
   const custom = process.env.POOLDECK_WORKFLOWS_FILE?.trim();
   if (custom) return path.resolve(custom);
   return path.join(os.homedir(), '.pooldeck', 'workflows.json');
-}
-
-async function writeJsonAtomic(filePath, data) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-  await fs.rename(tmp, filePath);
 }
 
 export async function readWorkflowsStore(filePath = getWorkflowsStorePath()) {
@@ -152,7 +180,7 @@ export async function writeWorkflowsStore(patch, summary = 'Updated PoolDeck liv
       : cur.councilSessions,
     snapshots: nextSnapshots,
   };
-  await writeJsonAtomic(filePath, next);
+  await writeJsonFileAtomic(filePath, next);
   return next;
 }
 
@@ -166,7 +194,7 @@ export async function rollbackWorkflowsStore(filePath = getWorkflowsStorePath())
     workflows: latest.workflows,
     snapshots: rest,
   };
-  await writeJsonAtomic(filePath, next);
+  await writeJsonFileAtomic(filePath, next);
   return { ok: true, restoredSummary: latest.summary, store: next };
 }
 
@@ -291,39 +319,30 @@ function buildSeatPrompt({ seatId, roleLabel, focusTopic, includeWebResearch, co
   ].join('\n');
 }
 
-function runAgyModel(model, prompt, timeoutMs = 110_000) {
-  return new Promise((resolve, reject) => {
-    execFile(
-      AGY_BIN,
-      [
-        '--print',
-        prompt,
-        '--model',
-        model,
-        '--output-format',
-        'json',
-        '--disable-slash-commands',
-        '--sandbox',
-        '--print-timeout',
-        '100s',
-      ],
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, cwd: os.tmpdir() },
-      (err, stdout, stderr) => {
-        if (err) {
-          const combined = (stderr || stdout || err.message || 'agy failed').trim();
-          const tail = combined.length > 340 ? `...${combined.slice(-340)}` : combined;
-          reject(new Error(tail));
-          return;
-        }
-        try {
-          const parsed = JSON.parse(stdout.trim());
-          resolve(typeof parsed.response === 'string' ? parsed.response : stdout.trim());
-        } catch {
-          resolve(stdout.trim());
-        }
-      }
-    );
-  });
+async function runAgyModel(model, prompt, timeoutMs = 110_000) {
+  // agy.exe is spawned without a shell, so passing the prompt as an argument is injection-safe
+  const stdout = await spawnStaticCli(
+    AGY_BIN,
+    [
+      '--print',
+      prompt,
+      '--model',
+      model,
+      '--output-format',
+      'json',
+      '--disable-slash-commands',
+      '--sandbox',
+      '--print-timeout',
+      '100s',
+    ],
+    { timeoutMs }
+  );
+  try {
+    const parsed = JSON.parse(stdout);
+    return typeof parsed.response === 'string' ? parsed.response : stdout;
+  } catch {
+    return stdout;
+  }
 }
 
 async function runCodexAstra(prompt, includeWebResearch, timeoutMs = 120_000) {
@@ -345,12 +364,9 @@ async function runCodexAstra(prompt, includeWebResearch, timeoutMs = 120_000) {
 }
 
 async function runClaudeProFallback(prompt, timeoutMs = 110_000) {
-  const cleanEnv = { ...process.env };
-  delete cleanEnv.ANTHROPIC_API_KEY;
   const stdout = await spawnStaticCli(CLAUDE_BIN, ['-p', '--output-format', 'json'], {
     stdinText: prompt,
     timeoutMs,
-    env: cleanEnv,
   });
   try {
     const parsed = JSON.parse(stdout);

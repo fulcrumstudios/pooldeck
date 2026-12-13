@@ -41,11 +41,12 @@ import {
 } from '../utils/adaptiveWorkflows';
 import { applyBoundedPolicyPatch, createDefaultPlaybookPolicy } from '../utils/metaCoach';
 import type { ValidatedExtensionTelemetry } from '../utils/extensionBridge';
-import type { LocalBridgeTelemetryState } from '../utils/bridgeTelemetry';
+import { isFlagClearedLocally, type LocalBridgeTelemetryState } from '../utils/bridgeTelemetry';
 import type { SelfAuditProposalItem } from '../utils/geminiSelfAudit';
 import { applySpendFifo, createMonthlyTranche, roundUsd } from '../utils/creditLedger';
 import {
   DEFAULT_AGY_BRIDGE_URL,
+  isAllowedLocalBridgeUrl,
   type ParsedAgyUsageSnapshot,
 } from '../utils/agyUsageParser';
 import type { ParsedDriveQuota } from '../utils/importers';
@@ -296,6 +297,7 @@ export function normalizeDashboardState(input: Partial<DashboardState> | undefin
     pools: mergedPools,
     poolOrder: existingOrder,
     poolFlags: input.poolFlags ?? {},
+    clearedPoolFlags: input.clearedPoolFlags ?? {},
     recipeProgress: input.recipeProgress ?? {},
     extensionLastSyncedAt: input.extensionLastSyncedAt ?? null,
     apiBillingMode: input.apiBillingMode ?? 'unknown',
@@ -336,11 +338,18 @@ export function normalizeDashboardState(input: Partial<DashboardState> | undefin
       lastMonitoringSyncAt: null,
       monitoringSnapshot: null,
     },
-    agySyncConfig: input.agySyncConfig ?? {
-      bridgeUrl: DEFAULT_AGY_BRIDGE_URL,
-      lastSyncedAt: null,
-      lastSource: null,
-    },
+    agySyncConfig: input.agySyncConfig
+      ? {
+          ...input.agySyncConfig,
+          bridgeUrl: isAllowedLocalBridgeUrl(input.agySyncConfig.bridgeUrl ?? '')
+            ? input.agySyncConfig.bridgeUrl
+            : DEFAULT_AGY_BRIDGE_URL,
+        }
+      : {
+          bridgeUrl: DEFAULT_AGY_BRIDGE_URL,
+          lastSyncedAt: null,
+          lastSource: null,
+        },
     githubContext: input.githubContext ?? {
       username: '',
       lastSyncedAt: null,
@@ -1122,7 +1131,10 @@ export const useDashboardStore = create<DashboardStore>()(
           }),
         })),
 
-      updateAgyBridgeUrl: (bridgeUrl) =>
+      updateAgyBridgeUrl: (bridgeUrl) => {
+        // Only loopback bridge URLs are ever stored (and therefore ever fetched)
+        const trimmed = bridgeUrl.trim();
+        if (trimmed && !isAllowedLocalBridgeUrl(trimmed)) return;
         set((s) => ({
           agySyncConfig: {
             ...(s.agySyncConfig ?? {
@@ -1130,9 +1142,10 @@ export const useDashboardStore = create<DashboardStore>()(
               lastSyncedAt: null,
               lastSource: null,
             }),
-            bridgeUrl,
+            bridgeUrl: trimmed || DEFAULT_AGY_BRIDGE_URL,
           },
-        })),
+        }));
+      },
 
       applyAgyUsageSync: (snapshot, source) =>
         set((s) => {
@@ -1345,6 +1358,7 @@ export const useDashboardStore = create<DashboardStore>()(
         let nextApiBillingMode = state.apiBillingMode;
         let nextPrepayBalanceUsd = state.prepayBalanceUsd;
         const nextPoolFlags = { ...(state.poolFlags ?? {}) };
+        const nextClearedFlags = { ...(state.clearedPoolFlags ?? {}) };
         let nextTranches = [...state.creditTranches];
         const nowIso = new Date().toISOString();
         const curMonth = getMonthString(new Date(nowIso));
@@ -1385,6 +1399,7 @@ export const useDashboardStore = create<DashboardStore>()(
                 };
               } else if (obs.prepayBalanceUsd !== null && obs.prepayBalanceUsd > 0) {
                 delete nextPoolFlags['cloud-credits'];
+                nextClearedFlags['cloud-credits'] = obs.capturedAt;
               }
             }
             if (typeof obs.activePromoUsd === 'number') {
@@ -1493,6 +1508,7 @@ export const useDashboardStore = create<DashboardStore>()(
             externalSubscriptions: nextExt,
             creditTranches: nextTranches,
             poolFlags: nextPoolFlags,
+            clearedPoolFlags: nextClearedFlags,
             apiBillingMode: nextApiBillingMode,
             prepayBalanceUsd: nextPrepayBalanceUsd,
             usageLogs: nextLogs,
@@ -1514,6 +1530,7 @@ export const useDashboardStore = create<DashboardStore>()(
         const nextFlags: Record<string, PoolDepletionFlag> = { ...(state.poolFlags ?? {}) };
         if (remote.poolFlags) {
           for (const [poolId, flag] of Object.entries(remote.poolFlags)) {
+            if (!flag || isFlagClearedLocally(flag, state.clearedPoolFlags?.[poolId])) continue;
             const existing = nextFlags[poolId];
             if (!existing || Date.parse(flag.flaggedAt) > Date.parse(existing.flaggedAt)) {
               nextFlags[poolId] = flag;
@@ -1540,7 +1557,8 @@ export const useDashboardStore = create<DashboardStore>()(
                   : {}),
                 ...(typeof rPool.used === 'number' ? { used: Math.max(0, rPool.used) } : {}),
                 verifiedSource: 'mcp_bridge',
-                lastVerifiedAt: rPool.lastUpdatedAt,
+                // Keep the bridge's original sample time so echoing it back never looks fresher than it is
+                lastVerifiedAt: rPool.lastVerifiedAt ?? rPool.lastUpdatedAt,
                 lastUpdatedAt: rPool.lastUpdatedAt,
               };
               updates++;
@@ -1758,15 +1776,21 @@ export const useDashboardStore = create<DashboardStore>()(
 
       setPoolDepletionFlag: (poolId, flag) =>
         set((s) => {
+          const nowIso = new Date().toISOString();
           const next = { ...(s.poolFlags ?? {}) };
+          // Tombstone clears so the next bridge pull can't resurrect an older remote flag
+          const cleared = { ...(s.clearedPoolFlags ?? {}) };
           if (!flag) {
             delete next[poolId];
+            cleared[poolId] = nowIso;
           } else {
             next[poolId] = flag;
+            delete cleared[poolId];
           }
           return {
             poolFlags: next,
-            stateUpdatedAt: new Date().toISOString(),
+            clearedPoolFlags: cleared,
+            stateUpdatedAt: nowIso,
           };
         }),
 
