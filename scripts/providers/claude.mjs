@@ -13,6 +13,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createTailParseCache } from './fileTailCache.mjs';
 
 const SEVEN_DAYS_MS = 7 * 24 * 3600 * 1000;
 const FIVE_HOURS_MS = 5 * 3600 * 1000;
@@ -20,24 +21,10 @@ const ONE_DAY_MS = 24 * 3600 * 1000;
 const MAX_FILES_TO_SCAN = 40;
 const TAIL_BYTES = 256 * 1024;
 
+const sessionParseCache = createTailParseCache({ tailBytes: TAIL_BYTES });
+
 function roundUsd(n) {
   return Math.round(Math.max(0, n) * 100) / 100;
-}
-
-async function readTailUtf8(filePath, size) {
-  let fh;
-  try {
-    fh = await fs.open(filePath, 'r');
-    const len = Math.min(size, TAIL_BYTES);
-    const start = Math.max(0, size - len);
-    const buf = Buffer.alloc(len);
-    const { bytesRead } = await fh.read(buf, 0, len, start);
-    return buf.subarray(0, bytesRead).toString('utf8');
-  } catch {
-    return '';
-  } finally {
-    if (fh) await fh.close().catch(() => {});
-  }
 }
 
 /**
@@ -191,8 +178,10 @@ export async function readClaudeTelemetry({
   const mergedBySession = new Map();
 
   for (const f of files.slice(0, MAX_FILES_TO_SCAN)) {
-    const tail = await readTailUtf8(f.full, f.size);
-    const extracted = extractClaudeCostStatesFromText(tail, f.fallbackSid, f.mtimeMs);
+    // Cache is keyed by mtime+size, and fallbackSid/mtimeMs derive from the same file, so hits stay exact
+    const extracted = await sessionParseCache.parse(f, (tail) =>
+      extractClaudeCostStatesFromText(tail, f.fallbackSid, f.mtimeMs)
+    );
     for (const [sid, rec] of extracted.entries()) {
       const prev = mergedBySession.get(sid);
       if (!prev || rec.totalCostUSD >= prev.totalCostUSD) {

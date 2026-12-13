@@ -24,6 +24,7 @@ import type {
 import { computeCreditSummary } from '../utils/creditLedger';
 import { formatCountdown, formatGb, getPoolResetInfo } from '../utils/resetTimers';
 import { routeTaskIntent } from '../utils/taskRouter';
+import { useNow } from '../hooks/useNow';
 
 const DIRECT_MODEL_KEYWORDS = [
   'nano banana',
@@ -57,7 +58,8 @@ interface FeatureFinderProps {
   billingDayOfMonth: number;
   creditTranches: CreditTranche[];
   monitoringSnapshot: LiveCloudMonitoringSnapshot | null;
-  now: Date;
+  /** Fixed clock override (tests/snapshots). Omit to use the finder's own 1-second live clock. */
+  now?: Date;
   activeFeatureId: string | null;
   filterDeckToFeature: boolean;
   onToggleFilterDeck: () => void;
@@ -142,7 +144,7 @@ export function FeatureFinder({
   billingDayOfMonth,
   creditTranches,
   monitoringSnapshot,
-  now,
+  now: nowOverride,
   activeFeatureId,
   filterDeckToFeature,
   onToggleFilterDeck,
@@ -151,6 +153,8 @@ export function FeatureFinder({
   onJumpToPool,
   onOpenLiveSync,
 }: FeatureFinderProps) {
+  const liveNow = useNow(1000);
+  const now = nowOverride ?? liveNow;
   const [query, setQuery] = useState('');
 
   const quickChips = FEATURE_ROUTING_CATALOG.filter((f) =>

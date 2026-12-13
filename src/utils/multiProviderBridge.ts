@@ -7,7 +7,7 @@ import type {
   ProjectSignalBundle,
   PromptOutcomeEvent,
 } from '../types/dashboard';
-import { DEFAULT_AGY_BRIDGE_URL } from './agyUsageParser';
+import { resolveLocalBridgeBase } from './agyUsageParser';
 
 export interface MultiProviderBridgeResponse {
   collectedAt: string;
@@ -35,15 +35,22 @@ export interface MultiProviderBridgeResponse {
   poolsPatch?: Record<string, Record<string, unknown>>;
 }
 
-function cleanBase(bridgeUrl?: string): string {
-  return (bridgeUrl?.trim() || DEFAULT_AGY_BRIDGE_URL).replace(/\/+$/, '');
-}
-
-async function fetchBridgeJson<T>(url: string, init?: RequestInit, timeoutMs = 4500): Promise<T | null> {
+/**
+ * Fetches `path` from the local loopback bridge. Returns `null` (without any network request)
+ * when the stored bridge URL is not an allowed 127.0.0.1 / localhost URL.
+ */
+async function fetchBridgeJson<T>(
+  bridgeUrl: string | undefined,
+  path: string,
+  init?: RequestInit,
+  timeoutMs = 4500
+): Promise<T | null> {
+  const base = resolveLocalBridgeBase(bridgeUrl);
+  if (!base) return null;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, { ...init, signal: controller.signal });
+    const resp = await fetch(`${base}${path}`, { ...init, signal: controller.signal });
     if (!resp.ok) return null;
     return (await resp.json()) as T;
   } catch {
@@ -53,14 +60,34 @@ async function fetchBridgeJson<T>(url: string, init?: RequestInit, timeoutMs = 4
   }
 }
 
+const JSON_GET: RequestInit = { headers: { Accept: 'application/json' } };
+
+function jsonPost(body: unknown): RequestInit {
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+}
+
+async function postBridgeOk(
+  bridgeUrl: string | undefined,
+  path: string,
+  body: unknown,
+  timeoutMs: number
+): Promise<boolean> {
+  const res = await fetchBridgeJson<{ ok?: boolean }>(bridgeUrl, path, jsonPost(body), timeoutMs);
+  return Boolean(res?.ok);
+}
+
 export async function fetchMultiProviderUsageFromBridge(
   bridgeUrl?: string,
   refreshAgy = true
 ): Promise<MultiProviderBridgeResponse | null> {
-  const base = cleanBase(bridgeUrl);
   return fetchBridgeJson<MultiProviderBridgeResponse>(
-    `${base}/multi-provider-usage?refreshAgy=${refreshAgy ? '1' : '0'}`,
-    { headers: { Accept: 'application/json' } },
+    bridgeUrl,
+    `/multi-provider-usage?refreshAgy=${refreshAgy ? '1' : '0'}`,
+    JSON_GET,
     refreshAgy ? 12_000 : 3_000
   );
 }
@@ -68,10 +95,10 @@ export async function fetchMultiProviderUsageFromBridge(
 export async function fetchLocalProjectSignalsFromBridge(
   bridgeUrl?: string
 ): Promise<{ configuredCount: number; projects: ProjectSignalBundle[] } | null> {
-  const base = cleanBase(bridgeUrl);
   return fetchBridgeJson<{ configuredCount: number; projects: ProjectSignalBundle[] }>(
-    `${base}/project-signals`,
-    { headers: { Accept: 'application/json' } },
+    bridgeUrl,
+    '/project-signals',
+    JSON_GET,
     8_000
   );
 }
@@ -80,51 +107,21 @@ export async function postOutcomeEventToBridge(
   event: PromptOutcomeEvent,
   bridgeUrl?: string
 ): Promise<boolean> {
-  const base = cleanBase(bridgeUrl);
-  const res = await fetchBridgeJson<{ ok?: boolean }>(
-    `${base}/prompt-outcomes`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(event),
-    },
-    2_500
-  );
-  return Boolean(res?.ok);
+  return postBridgeOk(bridgeUrl, '/prompt-outcomes', event, 2_500);
 }
 
 export async function postMetaPatchToBridge(
   proposal: MetaCoachPatchProposal,
   bridgeUrl?: string
 ): Promise<boolean> {
-  const base = cleanBase(bridgeUrl);
-  const res = await fetchBridgeJson<{ ok?: boolean }>(
-    `${base}/meta-review/apply`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ proposal }),
-    },
-    3_000
-  );
-  return Boolean(res?.ok);
+  return postBridgeOk(bridgeUrl, '/meta-review/apply', { proposal }, 3_000);
 }
 
 export async function postMetaRollbackToBridge(
   version: number | undefined,
   bridgeUrl?: string
 ): Promise<boolean> {
-  const base = cleanBase(bridgeUrl);
-  const res = await fetchBridgeJson<{ ok?: boolean }>(
-    `${base}/meta-review/rollback`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version }),
-    },
-    3_000
-  );
-  return Boolean(res?.ok);
+  return postBridgeOk(bridgeUrl, '/meta-review/rollback', { version }, 3_000);
 }
 
 export interface BridgeCouncilAvailability {
@@ -138,12 +135,7 @@ export interface BridgeCouncilAvailability {
 export async function fetchCouncilAvailabilityFromBridge(
   bridgeUrl?: string
 ): Promise<BridgeCouncilAvailability | null> {
-  const base = cleanBase(bridgeUrl);
-  return fetchBridgeJson<BridgeCouncilAvailability>(
-    `${base}/meta-council/status`,
-    { headers: { Accept: 'application/json' } },
-    4_000
-  );
+  return fetchBridgeJson<BridgeCouncilAvailability>(bridgeUrl, '/meta-council/status', JSON_GET, 4_000);
 }
 
 export async function runHighEffortCouncilViaBridge(
@@ -155,16 +147,7 @@ export async function runHighEffortCouncilViaBridge(
   },
   bridgeUrl?: string
 ): Promise<CouncilSessionRecord | null> {
-  const base = cleanBase(bridgeUrl);
-  return fetchBridgeJson<CouncilSessionRecord>(
-    `${base}/meta-council/run`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    },
-    130_000
-  );
+  return fetchBridgeJson<CouncilSessionRecord>(bridgeUrl, '/meta-council/run', jsonPost(payload), 130_000);
 }
 
 export async function syncLivingWorkflowsToBridge(
@@ -175,15 +158,5 @@ export async function syncLivingWorkflowsToBridge(
   },
   bridgeUrl?: string
 ): Promise<boolean> {
-  const base = cleanBase(bridgeUrl);
-  const res = await fetchBridgeJson<{ ok?: boolean }>(
-    `${base}/workflows/sync`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    },
-    3_500
-  );
-  return Boolean(res?.ok);
+  return postBridgeOk(bridgeUrl, '/workflows/sync', payload, 3_500);
 }

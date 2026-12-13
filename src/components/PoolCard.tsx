@@ -33,6 +33,7 @@ import { computeCreditSummary } from '../utils/creditLedger';
 import { formatUsdWhole, type PoolApiValueBreakdown } from '../utils/apiValueEstimator';
 import { getPoolSunsetNotice } from '../utils/planRadar';
 import { formatCountdown, formatGb, formatRelativeTime, getPoolResetInfo } from '../utils/resetTimers';
+import { useNow } from '../hooks/useNow';
 import { DualGauge } from './DualGauge';
 import { ACCENT_STYLES, healthColorHex } from './ui/AccentStyles';
 
@@ -45,7 +46,8 @@ interface PoolCardProps {
   driveLastSyncedAt?: string | null;
   matchedFeatureName?: string | null;
   apiValueBreakdown?: PoolApiValueBreakdown | null;
-  now: Date;
+  /** Fixed clock override (tests/snapshots). Omit to use the card's own 1-second live clock. */
+  now?: Date;
   highlighted?: boolean;
   onUpdatePercent: (primary: number, weekly?: number) => void;
   onUpdateNumeric: (used: number, secondaryUsed?: number) => void;
@@ -91,7 +93,7 @@ export function PoolCard({
   driveLastSyncedAt = null,
   matchedFeatureName = null,
   apiValueBreakdown = null,
-  now,
+  now: nowOverride,
   highlighted = false,
   onUpdatePercent,
   onUpdateNumeric,
@@ -105,6 +107,8 @@ export function PoolCard({
   onResetToDefault,
   onNavigateTab,
 }: PoolCardProps) {
+  const liveNow = useNow(1000);
+  const now = nowOverride ?? liveNow;
   const [editing, setEditing] = useState(false);
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [confirmRecalibrate, setConfirmRecalibrate] = useState(false);

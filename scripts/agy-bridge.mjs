@@ -10,6 +10,9 @@
  *                             Antigravity subscription quota (zero API key, zero AI Studio credits).
  *   - GET  /pool-telemetry -> reads local secret-free ~/.pooldeck/live-state.json mirror
  *   - POST /pool-telemetry -> merges sanitized web/extension/MCP telemetry into live-state.json
+ *                             (freshness-aware: stale browser echoes never overwrite live CLI readings)
+ *   - POST /pool-telemetry/clear-flags -> { poolIds: [...] } clears depletion flags
+ *   - POST /meta-council/run -> one in-flight council at a time (409 while a run is active)
  *
  * Zero dependencies. Never binds to LAN interfaces. No credentials stored.
  */
@@ -18,6 +21,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 
 // Load shared telemetryStore when running from repo; fall back gracefully for single-file zero-clone runs
 let telemetryMod = null;
@@ -50,20 +54,31 @@ try {
     mergeTelemetryPatch: async (patch) => {
       const p = defaultPath();
       const cur = await telemetryMod.readTelemetryState();
+      const poolFlags = { ...(cur.poolFlags || {}) };
+      for (const [id, flag] of Object.entries((patch && patch.poolFlags) || {})) {
+        if (flag === null || flag?.depleted === false) delete poolFlags[id];
+        else poolFlags[id] = flag;
+      }
       const next = scrub({
         ...cur,
         ...patch,
         pools: { ...(cur.pools || {}), ...((patch && patch.pools) || {}) },
-        poolFlags: { ...(cur.poolFlags || {}), ...((patch && patch.poolFlags) || {}) },
+        poolFlags,
         updatedAt: new Date().toISOString(),
       });
       await fs.mkdir(path.dirname(p), { recursive: true });
-      await fs.writeFile(p, JSON.stringify(next, null, 2), 'utf8');
+      const tmp = `${p}.${process.pid}.${randomUUID()}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8');
+      await fs.rename(tmp, p);
       return next;
     },
+    clearPoolFlags: (poolIds) =>
+      telemetryMod.mergeTelemetryPatch({
+        poolFlags: Object.fromEntries((Array.isArray(poolIds) ? poolIds : []).map((id) => [String(id), null])),
+      }),
   };
 }
-const { getTelemetryStatePath, mergeTelemetryPatch, readTelemetryState } = telemetryMod;
+const { getTelemetryStatePath, mergeTelemetryPatch, readTelemetryState, clearPoolFlags } = telemetryMod;
 
 // Optional v3 modules (multi-provider telemetry, local project scanner & Meta Coach) — graceful fallback for zero-clone runs
 let providersMod = null;
@@ -96,6 +111,9 @@ const PORT = Number(process.env.POOLDECK_BRIDGE_PORT || 47321);
 const AGY_BIN = process.platform === 'win32' ? 'agy.exe' : 'agy';
 const MAX_BODY_BYTES = 128 * 1024;
 const MAX_PROMPT_CHARS = 24_000;
+
+// In-flight council guard: one high-effort deliberation at a time (prevents duplicate quota burn)
+let councilRunStartedAt = null;
 
 const ALLOWED_MODELS = new Set([
   'gemini-4-hydrogen-low',
@@ -302,7 +320,6 @@ const server = http.createServer(async (req, res) => {
         version: '4.0.0',
         service: 'pooldeck-agy-bridge',
         command: `${AGY_BIN} usage --json`,
-        stateFile: getTelemetryStatePath(),
         features: [
           'agy-usage',
           'agy-chat',
@@ -478,6 +495,19 @@ const server = http.createServer(async (req, res) => {
       writeJson(res, 501, { error: 'High-Effort Council requires full repo bridge (`npm run agy-bridge`).' }, origin);
       return;
     }
+    if (councilRunStartedAt) {
+      writeJson(
+        res,
+        409,
+        {
+          error: 'A council deliberation is already running — wait for it to finish before starting another.',
+          runningSince: councilRunStartedAt,
+        },
+        origin
+      );
+      return;
+    }
+    councilRunStartedAt = new Date().toISOString();
     try {
       const body = await readJsonBody(req);
       const session = await councilMod.runHighEffortCouncil({
@@ -494,6 +524,8 @@ const server = http.createServer(async (req, res) => {
         { error: err instanceof Error ? err.message : 'High-effort council execution failed.' },
         origin
       );
+    } finally {
+      councilRunStartedAt = null;
     }
     return;
   }
@@ -556,6 +588,23 @@ const server = http.createServer(async (req, res) => {
         res,
         500,
         { error: err instanceof Error ? err.message : 'Unable to read local telemetry state.' },
+        origin
+      );
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/pool-telemetry/clear-flags') {
+    try {
+      const body = await readJsonBody(req);
+      const poolIds = Array.isArray(body.poolIds) ? body.poolIds : [];
+      const merged = await clearPoolFlags(poolIds);
+      writeJson(res, 200, { ok: true, state: merged }, origin);
+    } catch (err) {
+      writeJson(
+        res,
+        400,
+        { error: err instanceof Error ? err.message : 'Failed to clear pool flags.' },
         origin
       );
     }

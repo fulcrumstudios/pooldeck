@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import App from './App';
+import { buildDemoUltraState } from './data/plans';
 import { useDashboardStore } from './store/useDashboardStore';
+import { buildZeroLoginSnapshotUrl } from './utils/syncLink';
 
 describe('PoolDeck App integration', () => {
   beforeEach(() => {
@@ -92,6 +94,48 @@ describe('PoolDeck App integration', () => {
     expect(next.googleLiveSync.oauthClientId).toBe('test-client.apps.googleusercontent.com');
     expect(next.googleLiveSync.gcpProjectId).toBe('my-test-project');
     expect(window.location.hash).toBe('');
+  });
+
+  async function openWithSnapshotLink(remotePrimaryPct: number) {
+    const remote = buildDemoUltraState(new Date('2026-12-10T10:00:00Z'));
+    remote.pools['antigravity'].primaryRemainingPct = remotePrimaryPct;
+    const url = await buildZeroLoginSnapshotUrl('http://localhost/', remote);
+    window.history.replaceState(null, '', `#snapshot=${url.split('#snapshot=')[1]}`);
+    render(<App />);
+    return screen.findByRole('dialog', { name: /Import PoolDeck snapshot/i });
+  }
+
+  function seedLocalUser() {
+    useDashboardStore.getState().loadDemoProfile();
+    useDashboardStore.getState().updatePoolPercent('antigravity', 64, 70);
+    useDashboardStore.getState().updateAdvisorConfig({ rememberApiKeyLocally: true, savedApiKey: 'AIza-LOCAL-ONLY' });
+    useDashboardStore.getState().updateGoogleLiveSyncConfig({ oauthClientId: 'mine.apps.googleusercontent.com' });
+  }
+
+  it('asks for confirmation before applying a #snapshot= link and never overwrites state on load', async () => {
+    seedLocalUser();
+    await openWithSnapshotLink(12);
+
+    expect(window.location.hash).toBe('');
+    expect(useDashboardStore.getState().pools['antigravity'].primaryRemainingPct).toBe(64);
+
+    fireEvent.click(screen.getByRole('button', { name: /Keep My Dashboard/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(useDashboardStore.getState().pools['antigravity'].primaryRemainingPct).toBe(64);
+  });
+
+  it('imports a confirmed #snapshot= link while preserving local API keys & OAuth config', async () => {
+    seedLocalUser();
+    await openWithSnapshotLink(12);
+
+    fireEvent.click(screen.getByRole('button', { name: /Import Snapshot/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const next = useDashboardStore.getState();
+    expect(next.pools['antigravity'].primaryRemainingPct).toBe(12);
+    expect(next.advisorConfig.savedApiKey).toBe('AIza-LOCAL-ONLY');
+    expect(next.advisorConfig.rememberApiKeyLocally).toBe(true);
+    expect(next.googleLiveSync.oauthClientId).toBe('mine.apps.googleusercontent.com');
   });
 
   it('shows Load-Balance Banner on Pool Deck and runs Sample Structured Optimizer Report + Chat handoff', async () => {

@@ -93,7 +93,8 @@
         <strong>PoolDeck</strong> is a 100% client-side, static web application operated by
         <a href="https://fulcrumstudios.dev" target="_blank" rel="noreferrer">Fulcrum Studios</a>.
         There is <strong>no backend server, no database, no user tracking, and no analytics</strong>
-        operated by the developer.
+        operated by the developer. Optional add-ons (browser extension, local bridge, project scanner)
+        run entirely on your own device and are described below.
       </p>
 
       <h2>1. Data Stored Locally in Your Browser</h2>
@@ -135,15 +136,65 @@
         official Google APIs under your own GCP project.
       </p>
 
-      <h2>4. Companion Chrome Extension &amp; Local Bridge</h2>
+      <h2>4. Optional Companion Chrome Extension (DOM Observers)</h2>
+      <ul>
+        <li>
+          When installed, the extension runs read-only page observers on supported Google AI pages
+          (Google Flow / Labs, AI Studio billing, Gemini App, Jules, NotebookLM). Observers for
+          <code>claude.ai</code> and <code>chatgpt.com</code> run only after you grant those optional
+          site permissions in the extension popup, and you can revoke them at any time.
+        </li>
+        <li>
+          Observers parse visible quota text (remaining percentages, credit balances, reset times,
+          rate-limit banners). On chat pages they read only banner/notification regions — not your
+          conversation transcript — unless you are on a usage or settings page.
+        </li>
+        <li>
+          Parsed numbers are stored in the extension's local <code>chrome.storage</code> and passed to
+          an open PoolDeck tab via same-origin <code>window.postMessage</code>. The extension never
+          reads cookies or credentials and never sends data to any external server.
+        </li>
+      </ul>
+
+      <h2>5. Optional Local Bridge (<code>127.0.0.1:47321</code>) &amp; MCP Server</h2>
+      <ul>
+        <li>
+          If you run <code>npm run agy-bridge</code>, a small Node.js server listens only on your own
+          machine's loopback address (<code>127.0.0.1</code>, default port <code>47321</code>) and accepts
+          requests only from the PoolDeck site or <code>localhost</code> origins. The web app only ever
+          connects to <code>127.0.0.1</code> / <code>localhost</code> bridge URLs.
+        </li>
+        <li>
+          The bridge runs your installed CLIs on demand (<code>agy usage</code>, sandboxed
+          <code>agy --print</code>, and — only when you start a Meta Coach Council — <code>codex</code> /
+          <code>claude</code> using your subscriptions, with pay-as-you-go API key variables removed). It
+          reads Codex / Claude Code local session logs for usage percentages and activity only, never
+          their credential files.
+        </li>
+        <li>
+          Secret-free telemetry, workflow, and policy mirrors are written to <code>~/.pooldeck/</code> on
+          your computer so the optional <code>pooldeck-mcp</code> server can share pool status with your
+          local coding agents. Nothing is uploaded anywhere by the bridge.
+        </li>
+      </ul>
+
+      <h2>6. Optional Local Project Scanner</h2>
       <p>
-        The optional PoolDeck Chrome Extension reads only visible quota counters on supported AI
-        web tabs and passes them locally into PoolDeck via same-origin <code>window.postMessage</code>.
-        It never accesses cookies, credentials, or unrelated browser tabs, and never sends data to
-        external servers.
+        The bridge can scan local repositories <strong>only</strong> if you list them in
+        <code>~/.pooldeck/projects-config.json</code>. It reads git metadata, TODO counts, and README /
+        changelog excerpts to suggest next moves; it skips <code>.env</code> files, keys, and credentials,
+        refuses paths that escape the listed folders, and returns opaque project IDs instead of local file
+        paths. Results stay on your device unless you choose to include them in an AI request.
       </p>
 
-      <h2>5. Revoking Access &amp; Deleting Data</h2>
+      <h2>7. QR / Link Snapshots</h2>
+      <p>
+        Zero-login snapshot links carry only pool usage, credit tranches, and perk status inside the URL
+        <code>#fragment</code> (never sent to any server). Opening one asks for confirmation before
+        anything is imported, and your local API keys, OAuth settings, and bridge configuration are kept.
+      </p>
+
+      <h2>8. Revoking Access &amp; Deleting Data</h2>
       <ul>
         <li>
           Click <strong>Sign Out</strong> in PoolDeck to immediately revoke the active in-memory token.
@@ -157,7 +208,7 @@
         </li>
       </ul>
 
-      <h2>6. Open Source Verification &amp; Contact</h2>
+      <h2>9. Open Source Verification &amp; Contact</h2>
       <p>
         Every line of PoolDeck is publicly auditable at
         <a href="https://github.com/fulcrumstudios/pooldeck" target="_blank" rel="noreferrer">

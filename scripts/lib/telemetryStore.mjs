@@ -1,9 +1,16 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { withFileLock, writeFileAtomicUnlocked } from './atomicJson.mjs';
 
 const SENSITIVE_KEY_RE = /(api[_-]?key|token|secret|password|authorization|cookie|credential)/i;
 const MAX_STATE_BYTES = 128 * 1024;
+const FRESHNESS_TIE_MS = 1000;
+
+/** Local CLI readers are authoritative over browser/DOM observers when sample times tie. */
+const AUTHORITATIVE_SOURCES = new Set(['agy_cli_live', 'codex_local_live', 'claude_local_activity']);
+/** Fields that describe a usage *measurement*; stale patches may only touch the remaining metadata. */
+const POOL_METADATA_FIELDS = ['id', 'name', 'shortName', 'metering', 'officialUrl', 'visible', 'unit'];
 
 export function getTelemetryStatePath() {
   const custom = process.env.POOLDECK_STATE_FILE?.trim();
@@ -128,21 +135,78 @@ export async function readTelemetryState(filePath = getTelemetryStatePath()) {
   }
 }
 
-export async function writeTelemetryStateAtomic(state, filePath = getTelemetryStatePath()) {
+async function persistStateUnlocked(state, filePath) {
   const scrubbed = scrubSecretsDeep(state);
   const serialized = JSON.stringify(scrubbed, null, 2);
   if (Buffer.byteLength(serialized, 'utf8') > MAX_STATE_BYTES) {
     throw new Error('Telemetry snapshot exceeds 128 KB safety limit.');
   }
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmpPath, serialized, 'utf8');
-  await fs.rename(tmpPath, filePath);
+  await writeFileAtomicUnlocked(filePath, serialized);
   return scrubbed;
 }
 
-export async function mergeTelemetryPatch(patch, filePath = getTelemetryStatePath()) {
+export function writeTelemetryStateAtomic(state, filePath = getTelemetryStatePath()) {
+  return withFileLock(filePath, () => persistStateUnlocked(state, filePath));
+}
+
+/**
+ * Sample time of a pool reading. Verified readings (CLI / extension / bridge) are timed by when they
+ * were observed (`lastVerifiedAt`); unverified manual/MCP edits (`verifiedSource` null) by when they
+ * were written (`lastUpdatedAt`), since their `lastVerifiedAt` may describe an older verified value.
+ */
+function poolSampleMs(pool) {
+  const order = pool?.verifiedSource
+    ? [pool.lastVerifiedAt, pool.lastUpdatedAt]
+    : [pool?.lastUpdatedAt, pool?.lastVerifiedAt];
+  for (const iso of order) {
+    const ms = typeof iso === 'string' ? Date.parse(iso) : Number.NaN;
+    if (Number.isFinite(ms)) return ms;
+  }
+  return 0;
+}
+
+/**
+ * True when `incoming` must not overwrite the measurement in `existing`:
+ * it was sampled earlier, or at the same moment from a lower-precedence source
+ * (e.g. a browser DOM observer echo vs. live `agy` / Codex / Claude CLI telemetry).
+ */
+export function isStalePoolPatch(existing, incoming) {
+  const existingMs = poolSampleMs(existing);
+  if (!existingMs) return false;
+  const incomingMs = poolSampleMs(incoming);
+  if (incomingMs < existingMs - FRESHNESS_TIE_MS) return true;
+  if (incomingMs > existingMs + FRESHNESS_TIE_MS) return false;
+  return (
+    AUTHORITATIVE_SOURCES.has(existing.verifiedSource) &&
+    !AUTHORITATIVE_SOURCES.has(incoming.verifiedSource)
+  );
+}
+
+function pickPoolMetadata(pool) {
+  const out = {};
+  for (const key of POOL_METADATA_FIELDS) {
+    if (pool[key] !== undefined) out[key] = pool[key];
+  }
+  return out;
+}
+
+/** `null` or `{ depleted: false }` clears a pool flag; anything else (re)sets it. */
+function isFlagClear(flag) {
+  return flag === null || (typeof flag === 'object' && flag.depleted === false);
+}
+
+export function mergeTelemetryPatch(patch, filePath = getTelemetryStatePath()) {
+  return withFileLock(filePath, () => mergeTelemetryPatchUnlocked(patch, filePath));
+}
+
+export function clearPoolFlags(poolIds, filePath = getTelemetryStatePath()) {
+  const ids = (Array.isArray(poolIds) ? poolIds : [poolIds])
+    .filter((id) => typeof id === 'string' && id.trim())
+    .slice(0, 40);
+  return mergeTelemetryPatch({ poolFlags: Object.fromEntries(ids.map((id) => [id.trim(), null])) }, filePath);
+}
+
+async function mergeTelemetryPatchUnlocked(patch, filePath) {
   const current = await readTelemetryState(filePath);
   const scrubbedPatch = scrubSecretsDeep(patch) || {};
   const nowIso = new Date().toISOString();
@@ -151,23 +215,23 @@ export async function mergeTelemetryPatch(patch, filePath = getTelemetryStatePat
   if (scrubbedPatch.pools && typeof scrubbedPatch.pools === 'object') {
     for (const [poolId, rawPool] of Object.entries(scrubbedPatch.pools)) {
       const sanitized = sanitizePoolPatch(poolId, rawPool);
-      if (sanitized) {
-        nextPools[poolId] = {
-          ...(nextPools[poolId] || {}),
-          ...sanitized,
-        };
-      }
+      if (!sanitized) continue;
+      const existing = nextPools[poolId];
+      nextPools[poolId] = {
+        ...(existing || {}),
+        ...(existing && isStalePoolPatch(existing, sanitized) ? pickPoolMetadata(sanitized) : sanitized),
+      };
     }
   }
 
   const nextFlags = { ...current.poolFlags };
   if (scrubbedPatch.poolFlags && typeof scrubbedPatch.poolFlags === 'object') {
     for (const [poolId, flag] of Object.entries(scrubbedPatch.poolFlags)) {
-      if (flag === null) {
+      if (isFlagClear(flag)) {
         delete nextFlags[poolId];
       } else if (flag && typeof flag === 'object') {
         nextFlags[poolId] = {
-          depleted: Boolean(flag.depleted),
+          depleted: true,
           note: typeof flag.note === 'string' ? flag.note.slice(0, 240) : '',
           flaggedAt: typeof flag.flaggedAt === 'string' ? flag.flaggedAt : nowIso,
           source: typeof flag.source === 'string' ? flag.source : 'mcp_agent',
@@ -227,5 +291,5 @@ export async function mergeTelemetryPatch(patch, filePath = getTelemetryStatePat
     agentLogs: nextAgentLogs,
   };
 
-  return writeTelemetryStateAtomic(merged, filePath);
+  return persistStateUnlocked(merged, filePath);
 }

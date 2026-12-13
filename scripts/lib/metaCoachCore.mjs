@@ -17,6 +17,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { writeFileAtomic, writeJsonFileAtomic } from './atomicJson.mjs';
 
 const MAX_PLAYBOOK_BYTES = 6 * 1024;
 const MAX_SNAPSHOTS = 10;
@@ -181,10 +182,8 @@ export async function writePlaybookPolicyBounded(policy, summary = 'Policy updat
 
   const policyPath = getPlaybookOverridesPath(baseDir);
   const snapPath = getPolicySnapshotsPath(baseDir);
-  await fs.writeFile(`${snapPath}.tmp`, JSON.stringify(nextSnapshots, null, 2), 'utf8');
-  await fs.rename(`${snapPath}.tmp`, snapPath);
-  await fs.writeFile(`${policyPath}.tmp`, serialized, 'utf8');
-  await fs.rename(`${policyPath}.tmp`, policyPath);
+  await writeJsonFileAtomic(snapPath, nextSnapshots);
+  await writeFileAtomic(policyPath, serialized);
 
   return { policy: safePolicy, snapshots: nextSnapshots };
 }
@@ -203,8 +202,7 @@ export async function rollbackPlaybookPolicy(targetVersion, baseDir = getPoolDec
     updatedAt: new Date().toISOString(),
   };
   const policyPath = getPlaybookOverridesPath(baseDir);
-  await fs.writeFile(`${policyPath}.tmp`, JSON.stringify(restored, null, 2), 'utf8');
-  await fs.rename(`${policyPath}.tmp`, policyPath);
+  await writeJsonFileAtomic(policyPath, restored);
   return { policy: restored, restoredFromVersion: match.version };
 }
 

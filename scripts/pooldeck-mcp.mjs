@@ -17,8 +17,6 @@
  *   - pooldeck://status
  *   - pooldeck://recipes
  */
-import os from 'node:os';
-import { execFile } from 'node:child_process';
 import readline from 'node:readline';
 import {
   getTelemetryStatePath,
@@ -51,7 +49,6 @@ const SERVER_INFO = {
   version: '4.0.0',
 };
 const PROTOCOL_VERSION = '2024-11-05';
-const AGY_BIN = process.platform === 'win32' ? 'agy.exe' : 'agy';
 
 const TOOLS = [
   {
@@ -251,88 +248,6 @@ const RESOURCES = [
     mimeType: 'application/json',
   },
 ];
-
-function parseAgyUsageJsonLightweight(rawJson) {
-  const parsed = JSON.parse(rawJson);
-  const dataObj = parsed?.command?.data || parsed;
-  const groups = Array.isArray(dataObj?.groups) ? dataObj.groups : [];
-  const poolsPatch = {};
-
-  for (const grp of groups) {
-    const lowerName = String(grp?.name || '').toLowerCase();
-    const buckets = Array.isArray(grp?.buckets) ? grp.buckets : [];
-    const bucketIds = buckets.map((b) => String(b?.id || '').toLowerCase());
-    const poolId =
-      lowerName.includes('claude') ||
-      lowerName.includes('gpt') ||
-      lowerName.includes('partner') ||
-      bucketIds.some((id) => id.startsWith('3p-'))
-        ? 'antigravity-partner'
-        : lowerName.includes('gemini') || bucketIds.some((id) => id.startsWith('gemini-'))
-          ? 'antigravity'
-          : null;
-    if (!poolId) continue;
-
-    let primaryRemainingPct = 100;
-    let weeklyRemainingPct = 100;
-    let exactPrimaryResetAt = null;
-    let exactWeeklyResetAt = null;
-
-    for (const b of buckets) {
-      const frac = typeof b?.remaining_fraction === 'number' ? b.remaining_fraction : 1;
-      const pct = Math.min(100, Math.max(0, Math.round(frac <= 1 ? frac * 100 : frac)));
-      const win = String(b?.window || b?.name || b?.id || '').toLowerCase();
-      const resetIso = typeof b?.reset_time === 'string' && !Number.isNaN(Date.parse(b.reset_time))
-        ? new Date(b.reset_time).toISOString()
-        : null;
-      if (win.includes('week')) {
-        weeklyRemainingPct = pct;
-        exactWeeklyResetAt = resetIso;
-      } else if (win.includes('5h') || win.includes('five')) {
-        primaryRemainingPct = pct;
-        exactPrimaryResetAt = resetIso;
-      }
-    }
-
-    const nowIso = new Date().toISOString();
-    poolsPatch[poolId] = {
-      primaryRemainingPct,
-      weeklyRemainingPct,
-      exactPrimaryResetAt,
-      exactWeeklyResetAt,
-      verifiedSource: 'agy_cli_live',
-      lastVerifiedAt: nowIso,
-      lastUpdatedAt: nowIso,
-    };
-  }
-
-  return poolsPatch;
-}
-
-function tryFetchLiveAgyPools() {
-  if (process.env.POOLDECK_DISABLE_LIVE_AGY === '1') {
-    return Promise.resolve({ live: false, poolsPatch: null, note: 'Disabled via POOLDECK_DISABLE_LIVE_AGY=1' });
-  }
-  return new Promise((resolve) => {
-    execFile(
-      AGY_BIN,
-      ['usage', '--json'],
-      { timeout: 8_000, windowsHide: true, maxBuffer: 512 * 1024, cwd: os.tmpdir() },
-      (err, stdout) => {
-        if (err || !stdout) {
-          resolve({ live: false, poolsPatch: null, note: 'agy CLI unavailable; using cached state' });
-          return;
-        }
-        try {
-          const poolsPatch = parseAgyUsageJsonLightweight(stdout.trim());
-          resolve({ live: Object.keys(poolsPatch).length > 0, poolsPatch, note: 'Live agy usage --json' });
-        } catch {
-          resolve({ live: false, poolsPatch: null, note: 'Could not parse agy output; using cached state' });
-        }
-      }
-    );
-  });
-}
 
 async function loadEffectiveState(refreshAgy = true) {
   const multi = await collectMultiProviderTelemetry({ refreshAgy, persist: true });
