@@ -20,6 +20,11 @@
       "id": "intent-video",
       "label": "Make a video / trailer",
       "query": "make a video trailer clip"
+    },
+    {
+      "id": "intent-colab-gpu",
+      "label": "Offload to Colab GPU",
+      "query": "offload 4k render, whisper voice qa, blender 3d, or ocr to colab gpu"
     }
   ],
   "rules": [
@@ -85,6 +90,12 @@
           "toolHint": "Google Flow · Veo & 4K Upscale",
           "basePriority": 95,
           "reasonPattern": "Dedicated monthly creative credits ({{status}}{{extraComma}}) — resets on billing day so burn here first!"
+        },
+        {
+          "poolId": "google-colab",
+          "toolHint": "Google Colab L4 GPU · NVENC 4K, Auto-Blur & Shorts (via colab-mcp)",
+          "basePriority": 82,
+          "reasonPattern": "Offloads 4K rendering, face-tracked vertical shorts, upscaling, and easyocr API-key auto-blurring to bundled Colab GPUs ({{status}}) for pennies."
         },
         {
           "poolId": "cloud-credits",
@@ -258,6 +269,60 @@
           "toolHint": "Gemini CLI (Daily UTC Pool)",
           "basePriority": 72,
           "reasonPattern": "Quick one-off CLI pipes ({{status}}) on the daily request allowance."
+        }
+      ]
+    },
+    {
+      "id": "gpu_offload",
+      "label": "Cloud GPU Offload (4K Render, Voice QA, 3D, OCR & ML)",
+      "keywords": [
+        "colab",
+        "colab-mcp",
+        "gpu",
+        "a100",
+        "l4",
+        "t4",
+        "h100",
+        "tpu",
+        "cuda",
+        "pytorch",
+        "whisper",
+        "faster-whisper",
+        "demucs",
+        "voice clone",
+        "voicestudio",
+        "audio qa",
+        "pronunciation",
+        "auto-blur",
+        "easyocr",
+        "ocr",
+        "anonymize",
+        "blender",
+        "3d",
+        "unirig",
+        "trellis",
+        "4k render",
+        "vertical shorts",
+        "fine-tune"
+      ],
+      "candidates": [
+        {
+          "poolId": "google-colab",
+          "toolHint": "Google Colab GPU via colab-mcp (T4 / L4 24GB / A100 / TPU v6e)",
+          "basePriority": 98,
+          "reasonPattern": "Uses bundled Colab Compute Units ({{status}}{{extraComma}}) with auto-shutdown — costs pennies per job, keeps your local GPU free, and works from Antigravity, Claude, and Codex."
+        },
+        {
+          "poolId": "cloud-credits",
+          "toolHint": "Vertex AI / Gemini API (12-mo Credits)",
+          "basePriority": 74,
+          "reasonPattern": "Fallback for managed API transcription, vision, or Vertex jobs ({{status}}) when Colab GPUs are busy."
+        },
+        {
+          "poolId": "google-flow",
+          "toolHint": "Google Flow (Veo / 4K Creative Studio)",
+          "basePriority": 65,
+          "reasonPattern": "Alternative for generative video clips and studio upscaling ({{status}})."
         }
       ]
     }

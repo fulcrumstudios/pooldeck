@@ -57,7 +57,7 @@ const TOOLS = [
   {
     name: 'pooldeck_status',
     description:
-      'Returns live Antigravity quotas (via official `agy usage --json` when installed) merged with cached PoolDeck balances for Google Flow, Gemini App, Jules, NotebookLM, Cloud Credits, and Drive Storage.',
+      'Returns live Antigravity quotas (via official `agy usage --json` when installed) merged with cached PoolDeck balances for Google Flow, Google Colab Compute Units, Gemini App, Jules, NotebookLM, Cloud Credits, and Drive Storage.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -97,7 +97,7 @@ const TOOLS = [
       properties: {
         poolId: {
           type: 'string',
-          description: 'Target pool ID (e.g. "google-flow", "cloud-credits", "jules", "gemini-app", "antigravity", "antigravity-partner").',
+          description: 'Target pool ID (e.g. "google-flow", "google-colab", "cloud-credits", "jules", "gemini-app", "antigravity", "antigravity-partner").',
         },
         label: {
           type: 'string',
@@ -132,7 +132,7 @@ const TOOLS = [
       properties: {
         recipeId: {
           type: 'string',
-          enum: ['launch_video', 'feature_ship', 'game_assets', 'research_hub', 'emergency_failover'],
+          enum: ['launch_video', 'feature_ship', 'game_assets', 'research_hub', 'colab_gpu_offload', 'emergency_failover'],
           description: 'Workflow recipe identifier.',
         },
         projectName: {
@@ -352,6 +352,7 @@ function buildStatusSummary(state, agyStatus) {
     'claude-code',
     'gemini-app',
     'google-flow',
+    'google-colab',
     'jules',
     'notebooklm',
     'gemini-cli',

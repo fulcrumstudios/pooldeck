@@ -40,6 +40,15 @@ const DEFAULT_POOL_META = {
     used: 0,
     limit: 25000,
   },
+  'google-colab': {
+    name: 'Google Colab Compute Units',
+    shortName: 'Colab GPU',
+    metering: 'numeric_credits',
+    officialUrl: 'https://colab.research.google.com/',
+    unit: 'CU',
+    used: 0,
+    limit: 2000,
+  },
   jules: {
     name: 'Jules Coding Agent',
     shortName: 'Jules',
@@ -179,7 +188,12 @@ export function scorePoolForMcp(pool, state, now = new Date(), preferZeroCost = 
     usable: left > 0,
     availabilityBonus: Math.round(remPct * 0.25) + urgency - (remPct <= 10 ? 35 : 0),
     statusText: `${left.toLocaleString()} / ${limit.toLocaleString()} ${pool.unit || 'units'} left`,
-    extraHint: pool.id === 'google-flow' ? `resets in ${daysLeft}d` : undefined,
+    extraHint:
+      pool.id === 'google-flow'
+        ? `resets in ${daysLeft}d`
+        : pool.id === 'google-colab'
+          ? '90d rollover · auto-shutdown'
+          : undefined,
   };
 }
 
@@ -309,6 +323,21 @@ export function computeClaimRemindersForMcp(state, now = new Date()) {
     }
   }
 
+  const colab = getMergedPool(state, 'google-colab');
+  if (colab && Number(colab.limit || 0) > 0) {
+    const left = Math.max(0, Number(colab.limit) - Number(colab.used || 0));
+    const remPct = Math.round((left / Number(colab.limit)) * 100);
+    if (remPct >= 85) {
+      reminders.push({
+        severity: 'low',
+        poolId: 'google-colab',
+        title: `${left.toLocaleString()} Colab Compute Units sitting idle`,
+        detail: `${remPct}% of your Colab GPU pool is untouched (unused deposits expire after 90 days). Offload 4K video rendering, API-key auto-blur, Whisper voice QA, or Blender 3D via colab-mcp.`,
+        actionUrl: 'https://colab.research.google.com/',
+      });
+    }
+  }
+
   return reminders;
 }
 
@@ -346,12 +375,12 @@ const MCP_RECIPES = {
       },
       {
         step: 4,
-        phase: 'Final Edit, Loudness & Assembly',
-        primaryPoolId: 'antigravity',
-        tool: 'Antigravity (Remotion / FFmpeg)',
-        fallbackPoolId: 'antigravity-partner',
-        fallbackTool: 'Antigravity · Claude Sonnet 5.5',
-        action: 'Assemble clips, normalize audio to -14 LUFS, and render 1080p MP4 for {{project}}.',
+        phase: 'Final Edit, Auto-Blur & 4K Render',
+        primaryPoolId: 'google-colab',
+        tool: 'Google Colab L4 GPU via colab-mcp (NVENC + easyocr + demucs)',
+        fallbackPoolId: 'antigravity',
+        fallbackTool: 'Antigravity (Remotion / FFmpeg local)',
+        action: 'Offload 4K/1080p NVENC render, -14 LUFS loudness mastering, API-key auto-blurring, and 3 vertical shorts for {{project}} to Colab L4 (~10c).',
       },
     ],
   },
@@ -478,6 +507,39 @@ const MCP_RECIPES = {
         fallbackPoolId: 'antigravity',
         fallbackTool: 'Antigravity',
         action: 'Commit structured markdown briefs directly into {{project}}.',
+      },
+    ],
+  },
+  colab_gpu_offload: {
+    id: 'colab_gpu_offload',
+    title: 'Cloud GPU Offload via colab-mcp (4K Video, Voice QA, 3D & OCR)',
+    steps: [
+      {
+        step: 1,
+        phase: 'Connect Colab Runtime & Verify Auto-Shutdown',
+        primaryPoolId: 'google-colab',
+        tool: 'colab-mcp (open_colab_browser_connection · T4 / L4 / A100)',
+        fallbackPoolId: 'cloud-credits',
+        fallbackTool: 'Vertex AI / Gemini API',
+        action: 'Open Colab MCP browser bridge for {{project}}, select T4 (audio/OCR) or L4/A100 (4K/3D), retry 10–15m on demand spikes, and verify auto-shutdown.',
+      },
+      {
+        step: 2,
+        phase: 'Run Heavy CUDA / Audio / 3D Pipeline',
+        primaryPoolId: 'google-colab',
+        tool: 'Colab CUDA (faster-whisper, demucs, easyocr, Dual NVENC, Blender)',
+        fallbackPoolId: 'cloud-credits',
+        fallbackTool: 'Gemini API Multimodal / Batch',
+        action: 'Execute l4_demo_video_factory.py or voice_5gate_qa.py on Colab GPU for {{project}} (upload large inputs via Google Drive for datacenter pull).',
+      },
+      {
+        step: 3,
+        phase: 'Pull Artifacts, Disconnect Runtime & Log CUs',
+        primaryPoolId: 'google-colab',
+        tool: 'pooldeck_log_usage (google-colab) + local QC',
+        fallbackPoolId: 'antigravity',
+        fallbackTool: 'Antigravity local verification',
+        action: 'Inspect output contact sheets or 5-gate JSON report for {{project}}, verify Colab runtime disconnected, and log exact CUs + cents spent.',
       },
     ],
   },
