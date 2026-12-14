@@ -1,0 +1,12 @@
+---
+description: Enforce multi-session Git worktree isolation and Git Cleanup Protocol from AGENTS.md
+alwaysApply: true
+---
+
+Before editing any file or running Git commands in this repository, read and strictly follow the **Git & Multi-Session Workflow** and **Git Cleanup Protocol** in `AGENTS.md` at the repository root.
+
+Key rules (full specification in `AGENTS.md`):
+- **Never work directly on `main`:** Verify `git branch --show-current` and `git worktree list` before editing. If on `main` or in the primary root folder, create and switch to a sibling worktree (`../<repo-name>-<short-name>`) on `feat/<short-name>`, `fix/<short-name>`, or `chore/<short-name>` from `origin/main`.
+- **Checkpoints & sync:** Commit logical milestones (named files only), push via `git push -u origin <branch>`, and sync with `git fetch origin` + `git merge origin/main` (never `rebase`).
+- **No destructive Git:** Never run `git push --force`, `git reset --hard`, `git clean -fd`, or delete unmerged branches/worktrees without explicit user approval.
+- **Cleanup trigger:** On `"Run the Git Cleanup Protocol"`, follow the 6-step protocol in `AGENTS.md`.
