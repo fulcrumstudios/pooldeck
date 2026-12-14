@@ -14,11 +14,11 @@ Shared instructions for all AI coding agents (`AGENTS.md` is canonical; [`CLAUDE
 
 Every agent and concurrent session MUST follow these mandatory rules:
 
-- **Never work directly on `main`:** Every task or concurrent session MUST run on its own branch (`feat/<short-name>`, `fix/<short-name>`, or `chore/<short-name>`) inside an isolated sibling Git worktree (`../<repo-name>-<short-name>`, e.g., `../pooldeck-<short-name>`).
+- **Never work directly on `main`:** Every task or concurrent session MUST run on its own branch (`feat/<short-name>`, `fix/<short-name>`, or `chore/<short-name>`) inside an isolated Git worktree under `../worktrees/pooldeck-<short-name>`.
 - **Start-of-session check:** Before editing any file, verify the current branch (`git branch --show-current`) and worktree (`git worktree list`). If on `main` or in the primary root folder, automatically create a new worktree and branch from the latest `origin/main` and switch all work to it:
   ```powershell
   git fetch origin --prune
-  git worktree add --no-track -b <type>/<short-name> ../pooldeck-<short-name> origin/main
+  git worktree add --no-track -b <type>/<short-name> ../worktrees/pooldeck-<short-name> origin/main
   ```
 - **Frequent checkpoints:** Stage named files only (`git add <file1> <file2>`), commit logical milestones with clear, concise messages, and push the branch to `origin` (`git push -u origin <branch>`) after completing any working unit of code.
 - **No destructive Git commands:** Never run `git push --force`, `git reset --hard`, `git clean -fd`, or delete branches/worktrees with unmerged commits without explicit user approval.
@@ -28,7 +28,7 @@ Every agent and concurrent session MUST follow these mandatory rules:
 
 ## Git Cleanup Protocol
 
-Triggered by saying: **`"Run the Git Cleanup Protocol"`**
+Triggered by saying: **"Run the Git Cleanup Protocol"**
 
 When triggered, execute these steps in order:
 
@@ -36,7 +36,7 @@ When triggered, execute these steps in order:
 2. Check each branch for build/lint/test health using the repository's existing scripts (`npm run typecheck`, `npm run test:run`, `npm run build`, and `npm run build:extension` if extension files changed).
 3. Merge `origin/main` into each ready branch (`git merge origin/main`) to surface conflicts early. If a conflict is trivial (e.g., lockfiles, imports, non-overlapping additions), resolve it and re-verify; if two branches intentionally changed the same logic, pause and ask the user which behavior to keep in plain English.
 4. Squash-and-merge each approved, passing branch into `main`:
-   - If `gh` is authenticated (`gh auth status`), use `gh pr create` + `gh pr merge --squash --delete-branch` (or omit `--delete-branch` if a sibling worktree currently holds the branch checked out, then delete the branch right after step 5).
-   - Otherwise, from the clean primary `main` checkout, run `git merge --squash <branch>`, commit, and `git push origin main`.
+   - If `gh` is authenticated (`gh auth status`) and an `origin` remote exists, use `gh pr create` + `gh pr merge --squash --delete-branch` (or omit `--delete-branch` if a worktree currently holds the branch checked out, then delete the branch right after step 5).
+   - Otherwise, from the clean primary `main` checkout, run `git merge --squash <branch>`, commit, and `git push origin main` (if `origin` exists).
 5. Remove the merged worktrees (`git worktree remove <path>`), prune stale references (`git worktree prune`), and delete any remaining merged branch ref.
-6. Leave `main` clean, pushed, and verified (`git pull --ff-only origin main` and `git status`), and output a short summary of what was merged and what is still in progress.
+6. Leave `main` clean, verified, and pushed (if `origin` exists), and output a short summary of what was merged and what is still in progress.
