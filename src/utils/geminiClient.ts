@@ -1,0 +1,157 @@
+/**
+ * Ultra-lean native fetch client for Google Gemini GA v1 Interactions API & Antigravity local bridge.
+ * Replaces the ~479 KB `@google/genai` browser SDK bundle with zero runtime dependencies.
+ */
+import type { AdvisorModelId, AgyAdvisorModelId } from '../types/dashboard';
+import { resolveLocalBridgeBase } from './localBridge';
+
+const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1/interactions';
+
+let sessionGeminiApiKey = '';
+export const getSessionGeminiApiKey = (): string => sessionGeminiApiKey;
+export const setSessionGeminiApiKey = (key: string): void => { sessionGeminiApiKey = key.trim(); };
+
+function formatApiError(status: number, body: string): Error {
+  if (status === 401 || status === 403 || /api key/i.test(body)) {
+    return new Error(`Gemini API rejected the key (${status}). Verify your AI Studio API key at aistudio.google.com/apikey.`);
+  }
+  if (status === 429 || /resource_exhausted|quota/i.test(body)) {
+    return new Error('Gemini API rate limit reached (429). Try Gemini 3.5 Flash-Lite or wait a minute.');
+  }
+  return new Error(`Gemini API error (${status}): ${body.slice(0, 180)}`);
+}
+
+export async function callGeminiInteraction(options: {
+  apiKey: string;
+  model: AdvisorModelId;
+  input: string | Array<Record<string, unknown>>;
+  systemInstruction?: string;
+  previousInteractionId?: string | null;
+  enableUrlContext?: boolean;
+  jsonSchema?: Record<string, unknown>;
+  store?: boolean;
+}): Promise<{ interactionId: string | null; outputText: string; totalTokens?: number }> {
+  const apiKey = options.apiKey.trim();
+  if (!apiKey) throw new Error('Enter your AI Studio Gemini API key first (or switch to Antigravity CLI).');
+
+  const body: Record<string, unknown> = {
+    model: options.model,
+    input: options.input,
+    store: options.store ?? false,
+  };
+  if (options.systemInstruction) body.system_instruction = options.systemInstruction;
+  if (options.previousInteractionId) body.previous_interaction_id = options.previousInteractionId;
+  if (options.enableUrlContext) body.tools = [{ type: 'url_context' }];
+  if (options.jsonSchema) body.response_format = { type: 'text', mime_type: 'application/json', schema: options.jsonSchema };
+
+  const resp = await fetch(INTERACTIONS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify(body),
+  });
+  const text = await resp.text();
+  if (!resp.ok) throw formatApiError(resp.status, text);
+  const data = JSON.parse(text) as { id?: string; output_text?: string; outputs?: Array<{ text?: string }>; usage?: { total_tokens?: number } };
+  const outputText = data.output_text ?? data.outputs?.map((o) => o.text ?? '').join('') ?? '';
+  return { interactionId: data.id ?? null, outputText, totalTokens: data.usage?.total_tokens };
+}
+
+export async function streamGeminiInteraction(options: {
+  apiKey: string;
+  model: AdvisorModelId;
+  userMessage: string;
+  systemInstruction: string;
+  previousInteractionId?: string | null;
+  enableUrlContext?: boolean;
+  onDelta: (chunk: string) => void;
+}): Promise<{ interactionId: string | null; fullText: string; totalTokens?: number }> {
+  const apiKey = options.apiKey.trim();
+  if (!apiKey) throw new Error('Enter your AI Studio Gemini API key first (or switch to Antigravity CLI).');
+
+  const body: Record<string, unknown> = {
+    model: options.model,
+    input: options.userMessage,
+    system_instruction: options.systemInstruction,
+    stream: true,
+    store: true,
+  };
+  if (options.previousInteractionId) body.previous_interaction_id = options.previousInteractionId;
+  if (options.enableUrlContext) body.tools = [{ type: 'url_context' }];
+
+  const resp = await fetch(INTERACTIONS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'x-goog-api-key': apiKey },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok || !resp.body) throw formatApiError(resp.status, await resp.text());
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '', fullText = '', interactionId: string | null = null;
+  let totalTokens: number | undefined;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const ev = JSON.parse(payload) as {
+          event_type?: string;
+          delta?: { type?: string; text?: string };
+          interaction?: { id?: string; usage?: { total_tokens?: number } };
+        };
+        if (ev.event_type === 'interaction.created') interactionId = ev.interaction?.id ?? interactionId;
+        else if (ev.event_type === 'step.delta' && ev.delta?.type === 'text' && ev.delta.text) {
+          fullText += ev.delta.text;
+          options.onDelta(ev.delta.text);
+        } else if (ev.event_type === 'interaction.completed') {
+          interactionId = ev.interaction?.id ?? interactionId;
+          totalTokens = ev.interaction?.usage?.total_tokens;
+        }
+      } catch { /* ignore partial SSE chunk */ }
+    }
+  }
+  return { interactionId, fullText, totalTokens };
+}
+
+export async function runAntigravityBridgeChat(options: {
+  bridgeUrl?: string;
+  model: AgyAdvisorModelId;
+  prompt: string;
+  systemInstruction?: string;
+  conversationId?: string | null;
+  jsonSchema?: Record<string, unknown>;
+}): Promise<{ conversationId: string | null; fullText: string; model: string; totalTokens?: number }> {
+  const base = resolveLocalBridgeBase(options.bridgeUrl);
+  if (!base) throw new Error('Local bridge URL must point to http://127.0.0.1 or http://localhost.');
+  let resp: Response;
+  try {
+    resp = await fetch(`${base}/agy-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        prompt: options.prompt,
+        systemInstruction: options.conversationId ? undefined : options.systemInstruction,
+        model: options.model,
+        conversationId: options.conversationId ?? undefined,
+        jsonSchema: options.jsonSchema,
+      }),
+    });
+  } catch {
+    throw new Error('Local Antigravity bridge is offline. Start `npm run agy-bridge` in your repo terminal.');
+  }
+  const raw = await resp.text();
+  if (!resp.ok) {
+    let msg = `Antigravity bridge error (${resp.status})`;
+    try { const parsed = JSON.parse(raw) as { error?: string }; if (parsed.error) msg = parsed.error; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const data = JSON.parse(raw) as { conversationId?: string | null; response?: string; model?: string; totalTokens?: number };
+  return { conversationId: data.conversationId ?? options.conversationId ?? null, fullText: (data.response ?? '').trim(), model: data.model ?? options.model, totalTokens: data.totalTokens };
+}

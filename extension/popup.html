@@ -1,268 +1,58 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PoolDeck HUD</title>
-    <style>
-      :root {
-        color-scheme: dark;
-        --bg: #0b1120;
-        --card: #131c31;
-        --elevated: #1b2640;
-        --border: rgba(148, 163, 184, 0.16);
-        --text: #f8fafc;
-        --muted: #94a3b8;
-        --blue: #3b82f6;
-        --emerald: #10b981;
-        --amber: #f59e0b;
-        --rose: #f43f5e;
-      }
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        width: 348px;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
-        background: var(--bg);
-        color: var(--text);
-        font-size: 12px;
-      }
-      .wrap {
-        padding: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-      }
-      .header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .brand {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .logo {
-        width: 26px;
-        height: 26px;
-        border-radius: 8px;
-        background: linear-gradient(135deg, #2563eb, #10b981);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-weight: 800;
-        font-size: 13px;
-        color: #fff;
-      }
-      .title {
-        font-weight: 800;
-        font-size: 13px;
-        letter-spacing: -0.01em;
-      }
-      .sub {
-        color: var(--muted);
-        font-size: 10px;
-      }
-      .pill {
-        background: rgba(59, 130, 246, 0.16);
-        border: 1px solid rgba(59, 130, 246, 0.35);
-        color: #93c5fd;
-        border-radius: 999px;
-        padding: 3px 8px;
-        font-size: 10px;
-        font-weight: 700;
-      }
-      .kpi-grid {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 6px;
-      }
-      .kpi {
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 8px;
-      }
-      .kpi-label {
-        font-size: 10px;
-        color: var(--muted);
-        margin-bottom: 2px;
-      }
-      .kpi-val {
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-weight: 800;
-        font-size: 14px;
-      }
-      .section-label {
-        font-size: 10px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: var(--muted);
-        margin-bottom: 4px;
-      }
-      .list {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-      .row {
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 8px 10px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .row-name {
-        font-weight: 700;
-        font-size: 11.5px;
-      }
-      .row-meta {
-        font-size: 10px;
-        color: var(--muted);
-      }
-      .row-link {
-        color: #60a5fa;
-        text-decoration: none;
-        font-weight: 700;
-        font-size: 10.5px;
-        white-space: nowrap;
-      }
-      .row-link:hover {
-        text-decoration: underline;
-      }
-      .router-grid {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 6px;
-      }
-      .route-btn {
-        background: var(--elevated);
-        border: 1px solid var(--border);
-        color: var(--text);
-        border-radius: 9px;
-        padding: 7px 9px;
-        text-align: left;
-        cursor: pointer;
-        transition: border-color 0.15s;
-      }
-      .route-btn:hover {
-        border-color: var(--blue);
-      }
-      .route-title {
-        font-weight: 700;
-        font-size: 11px;
-      }
-      .route-target {
-        font-size: 10px;
-        color: #34d399;
-        margin-top: 2px;
-      }
-      .footer {
-        display: flex;
-        gap: 6px;
-      }
-      .cta {
-        flex: 1;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        background: var(--blue);
-        color: #fff;
-        text-decoration: none;
-        font-weight: 700;
-        font-size: 11.5px;
-        border-radius: 10px;
-        padding: 8px 10px;
-      }
-      .cta:hover {
-        background: #2563eb;
-      }
-      .cta-secondary {
-        background: var(--elevated);
-        border: 1px solid var(--border);
-        color: #cbd5e1;
-      }
-      .cta-secondary:hover {
-        border-color: #60a5fa;
-        background: var(--elevated);
-      }
-      .badge-ok { color: var(--emerald); }
-      .badge-warn { color: var(--amber); }
-      .badge-hot { color: var(--rose); }
-    </style>
-  </head>
-  <body>
-    <div class="wrap">
-      <div class="header">
-        <div class="brand">
-          <div class="logo">PD</div>
-          <div>
-            <div class="title">PoolDeck HUD</div>
-            <div class="sub" id="sync-subtitle">Read-only companion · Zero backend</div>
-          </div>
-        </div>
-        <span class="pill" id="tier-pill">Google AI</span>
-      </div>
-
-      <div class="kpi-grid">
-        <div class="kpi">
-          <div class="kpi-label">AGY 5h</div>
-          <div class="kpi-val" id="kpi-agy">--</div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Flow Credits</div>
-          <div class="kpi-val" id="kpi-flow">--</div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Cloud Vault</div>
-          <div class="kpi-val" id="kpi-cloud">--</div>
-        </div>
-      </div>
-
-      <div>
-        <div class="section-label">Auto-Observed Google AI Surfaces</div>
-        <div class="list" id="surface-list"></div>
-      </div>
-
-      <div>
-        <div class="section-label">Optional Multi-Lab Capture (Opt-In Host Access)</div>
-        <div class="list" id="optional-surface-list"></div>
-      </div>
-
-      <div>
-        <div class="section-label">1-Click Best Open Pool</div>
-        <div class="router-grid" id="router-grid"></div>
-      </div>
-
-      <div class="footer">
-        <a
-          class="cta"
-          href="https://pooldeck.fulcrumstudios.dev/"
-          target="_blank"
-          rel="noreferrer"
-        >
-          Open PoolDeck ↗
-        </a>
-        <a
-          class="cta cta-secondary"
-          id="audit-cta"
-          href="https://pooldeck.fulcrumstudios.dev/#open_gemini_audit=1"
-          target="_blank"
-          rel="noreferrer"
-        >
-          Ask My Gemini
-        </a>
-      </div>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PoolDeck HUD</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0b1120; --card:#131c31; --el:#1b2640; --bd:rgba(148,163,184,.16); --tx:#f8fafc; --mu:#94a3b8; --bl:#3b82f6; }
+    * { box-sizing:border-box; }
+    body { margin:0; width:348px; font:12px -apple-system,BlinkMacSystemFont,'Segoe UI',Inter,sans-serif; background:var(--bg); color:var(--tx); }
+    .wrap { padding:12px; display:flex; flex-direction:column; gap:10px; }
+    .header,.brand,.act-wrap,.footer { display:flex; align-items:center; gap:8px; }
+    .header,.row { justify-content:space-between; }
+    .logo { width:26px; height:26px; border-radius:8px; background:linear-gradient(135deg,#2563eb,#10b981); display:grid; place-items:center; font:800 13px/1 sans-serif; color:#fff; }
+    .title { font:800 13px/1.2 sans-serif; }
+    .sub,.row-meta,.kpi-label { color:var(--mu); font-size:10px; }
+    .pill { background:rgba(59,130,246,.16); border:1px solid rgba(59,130,246,.35); color:#93c5fd; border-radius:999px; padding:3px 8px; font:700 10px/1 sans-serif; }
+    .kpi-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+    .kpi,.row { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:8px 10px; }
+    .kpi-val { font:800 14px/1.2 ui-monospace,monospace; margin-top:2px; }
+    .sec { font:700 10px/1 sans-serif; text-transform:uppercase; letter-spacing:.06em; color:var(--mu); margin-bottom:4px; }
+    .list { display:flex; flex-direction:column; gap:6px; }
+    .row { display:flex; align-items:center; gap:8px; }
+    .row-name,.route-title { font:700 11.5px/1.2 sans-serif; }
+    .row-link { color:#60a5fa; text-decoration:none; font:700 10.5px/1 sans-serif; white-space:nowrap; }
+    .opt-btn { background:rgba(59,130,246,.14); border:1px solid rgba(59,130,246,.35); color:#93c5fd; border-radius:8px; padding:3px 8px; font:700 10px/1 sans-serif; cursor:pointer; }
+    .opt-btn.on { background:rgba(16,185,129,.14); border-color:rgba(16,185,129,.35); color:#6ee7b7; }
+    .router-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:6px; }
+    .route-btn { background:var(--el); border:1px solid var(--bd); color:var(--tx); border-radius:9px; padding:7px 9px; text-align:left; cursor:pointer; }
+    .route-btn:hover { border-color:var(--bl); }
+    .route-target { font-size:10px; color:#34d399; margin-top:2px; }
+    .cta { flex:1; text-align:center; background:var(--bl); color:#fff; text-decoration:none; font:700 11.5px/1 sans-serif; border-radius:10px; padding:8px 10px; }
+    .cta.sec-btn { background:var(--el); border:1px solid var(--bd); color:#cbd5e1; }
+    .badge-ok { color:#10b981; } .badge-warn { color:#f59e0b; } .badge-hot { color:#f43f5e; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div class="brand"><div class="logo">PD</div><div><div class="title">PoolDeck HUD</div><div class="sub" id="sync-subtitle">Read-only companion · Zero backend</div></div></div>
+      <span class="pill" id="tier-pill">Google AI</span>
     </div>
-    <script type="module" src="popup.js"></script>
-  </body>
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-label">AGY 5h</div><div class="kpi-val" id="kpi-agy">--</div></div>
+      <div class="kpi"><div class="kpi-label">Flow Credits</div><div class="kpi-val" id="kpi-flow">--</div></div>
+      <div class="kpi"><div class="kpi-label">Cloud Vault</div><div class="kpi-val" id="kpi-cloud">--</div></div>
+    </div>
+    <div><div class="sec">Auto-Observed Google AI Surfaces</div><div class="list" id="surface-list"></div></div>
+    <div><div class="sec">Optional Multi-Lab Capture</div><div class="list" id="optional-surface-list"></div></div>
+    <div><div class="sec">1-Click Best Open Pool</div><div class="router-grid" id="router-grid"></div></div>
+    <div class="footer">
+      <a class="cta" href="https://pooldeck.fulcrumstudios.dev/" target="_blank" rel="noreferrer">Open PoolDeck ↗</a>
+      <a class="cta sec-btn" id="audit-cta" href="https://pooldeck.fulcrumstudios.dev/#open_gemini_audit=1" target="_blank" rel="noreferrer">Ask My Gemini</a>
+    </div>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
 </html>

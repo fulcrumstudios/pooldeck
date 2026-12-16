@@ -1,1214 +1,274 @@
-import type {
-  CreditTranche,
-  DashboardState,
-  PerkItem,
-  PlanTierId,
-  PlanTierSpec,
-  PoolState,
-  UsageLogEntry,
-} from '../types/dashboard';
+import { createDefaultLivingWorkflowsShared, createDefaultToolRadarShared } from '../shared/pooldeckDefaults.mjs';
+import type { CreditTranche, DashboardState, PerkItem, PlanTierId, PlanTierSpec, PoolState } from '../types/dashboard';
+import { createDefaultPlaybookPolicy } from '../utils/metaCoach';
 
 export const SPECS_LAST_VERIFIED = 'December 2026';
 export const GOOGLE_CLAIM_CREDITS_URL = 'https://aistudio.google.com/billing';
 export const GOOGLE_DEV_PROGRAM_URL = 'https://developers.google.com/program';
+export const JULES_SUNSET_ISO = '2026-12-31T23:59:59Z';
 
-export const TIER_ORDER: PlanTierId[] = [
-  'free',
-  'ai_plus',
-  'ai_pro',
-  'ai_ultra_5x',
-  'ai_ultra_20x',
+export const TIER_ORDER: PlanTierId[] = ['free', 'ai_plus', 'ai_pro', 'ai_ultra_5x', 'ai_ultra_20x'];
+
+const TIER_ROWS: Array<[PlanTierId, string, string, number, number | null, string, PlanTierSpec['badgeColor'], string, string, PlanTierSpec['antigravityCadence'], number, number, number, number, number, number, number, number, PlanTierSpec['youtubePerk'], boolean, boolean, boolean, number]> = [
+  ['free', 'Google Account (Free)', 'Free', 0, 0, 'Baseline Gemini, 15 GB storage, weekly Antigravity starter.', 'blue', '1x baseline', '32K tokens', 'weekly_only', 0, 0, 0, 15, 3, 3, 1000, 15, 'none', false, false, false, 0],
+  ['ai_plus', 'Google AI Plus', 'AI Plus', 4.99, 49.99, '2x Gemini, 400 GB storage, 200 monthly Flow credits.', 'blue', '2x baseline', '128K tokens', 'weekly_only', 200, 0, 0, 15, 3, 6, 1000, 400, 'none', false, false, false, 5],
+  ['ai_pro', 'Google AI Pro', 'AI Pro', 19.99, 199.99, '4x Gemini + 1M context, 5 TB, 1k Flow, $10/mo Cloud, AGY 5h refills.', 'emerald', '4x (Neon)', '1M tokens', 'rolling_5h_weekly', 1000, 100, 10, 100, 15, 20, 1500, 5120, 'lite', true, false, false, 42],
+  ['ai_ultra_5x', 'Google AI Ultra (5x)', 'Ultra 5x', 99.99, null, '5x Pro limits, 10k Flow, 500 Colab CU, $40/mo Cloud, 20 TB, YT Family.', 'amber', '5x Pro (Carbon)', '1M tokens', 'rolling_5h_weekly', 10000, 500, 40, 300, 60, 100, 2000, 20480, 'family', true, true, true, 128],
+  ['ai_ultra_20x', 'Google AI Ultra (20x)', 'Ultra 20x', 199.99, null, '20x Pro frontier compute, 25k Flow, 2k Colab CU, $100/mo Cloud, 30 TB, YT Family.', 'violet', '20x Pro (Max Carbon)', '1M tokens', 'rolling_5h_weekly', 25000, 2000, 100, 300, 60, 200, 2000, 30720, 'family', true, true, true, 156],
 ];
 
-export const PLAN_TIERS: Record<PlanTierId, PlanTierSpec> = {
-  free: {
-    id: 'free',
-    name: 'Google Account (Free)',
-    shortName: 'Free',
-    monthlyPriceUsd: 0,
-    annualPriceUsd: 0,
-    tagline: 'Baseline Gemini access, 15 GB storage, and weekly Antigravity starter quota.',
-    badgeColor: 'blue',
-    geminiMultiplierLabel: '1x baseline',
-    contextWindowLabel: '32K tokens',
-    antigravityCadence: 'weekly_only',
-    antigravityLabel: 'Weekly starter (Hydrogen)',
-    flowMonthlyCredits: 0,
-    cloudMonthlyCreditUsd: 0,
-    julesDailyTasks: 15,
-    julesConcurrentTasks: 3,
-    notebookLmAudioDailyApprox: 3,
-    notebookLmMaxSources: 50,
-    notebookLmMaxNotebooks: 100,
-    notebookLmCinematicVideo: false,
-    geminiCliDailyRequests: 1000,
-    storageGb: 15,
-    youtubePerk: 'none',
-    healthPremium: false,
-    homePremium: 'none',
-    projectMariner: false,
-    projectGenie: false,
-    workspaceAi: false,
-    estimatedBundleValueUsd: 0,
-  },
-  ai_plus: {
-    id: 'ai_plus',
-    name: 'Google AI Plus',
-    shortName: 'AI Plus',
-    monthlyPriceUsd: 4.99,
-    annualPriceUsd: 49.99,
-    tagline: '2x Gemini compute, 400 GB Google One storage, and 200 monthly Flow credits.',
-    badgeColor: 'blue',
-    geminiMultiplierLabel: '2x baseline',
-    contextWindowLabel: '128K tokens',
-    antigravityCadence: 'weekly_only',
-    antigravityLabel: 'Weekly starter (Hydrogen)',
-    flowMonthlyCredits: 200,
-    cloudMonthlyCreditUsd: 0,
-    julesDailyTasks: 15,
-    julesConcurrentTasks: 3,
-    notebookLmAudioDailyApprox: 6,
-    notebookLmMaxSources: 100,
-    notebookLmMaxNotebooks: 200,
-    notebookLmCinematicVideo: false,
-    geminiCliDailyRequests: 1000,
-    storageGb: 400,
-    youtubePerk: 'none',
-    healthPremium: false,
-    homePremium: 'none',
-    projectMariner: false,
-    projectGenie: false,
-    workspaceAi: false,
-    estimatedBundleValueUsd: 5,
-  },
-  ai_pro: {
-    id: 'ai_pro',
-    name: 'Google AI Pro',
-    shortName: 'AI Pro',
-    monthlyPriceUsd: 19.99,
-    annualPriceUsd: 199.99,
-    tagline: '4x Gemini + 1M context, 5 TB storage, 1,000 Flow credits, $10/mo Cloud credits, and Antigravity 5h refills.',
-    badgeColor: 'emerald',
-    geminiMultiplierLabel: '4x baseline (Neon)',
-    contextWindowLabel: '1M tokens',
-    antigravityCadence: 'rolling_5h_weekly',
-    antigravityLabel: '5h + Weekly (Neon/Carbon/Partner)',
-    flowMonthlyCredits: 1000,
-    cloudMonthlyCreditUsd: 10,
-    julesDailyTasks: 100,
-    julesConcurrentTasks: 15,
-    notebookLmAudioDailyApprox: 20,
-    notebookLmMaxSources: 300,
-    notebookLmMaxNotebooks: 500,
-    notebookLmCinematicVideo: false,
-    geminiCliDailyRequests: 1500,
-    storageGb: 5120, // 5 TB
-    youtubePerk: 'lite',
-    healthPremium: true,
-    homePremium: 'standard',
-    projectMariner: false,
-    projectGenie: false,
-    workspaceAi: true,
-    estimatedBundleValueUsd: 42,
-  },
-  ai_ultra_5x: {
-    id: 'ai_ultra_5x',
-    name: 'Google AI Ultra (5x)',
-    shortName: 'Ultra 5x',
-    monthlyPriceUsd: 99.99,
-    annualPriceUsd: null,
-    tagline: '5x Pro limits across Gemini & Antigravity, 10,000 Flow credits, $40/mo Cloud credits, 20 TB storage, YouTube Family, Mariner & Genie 4.',
-    badgeColor: 'amber',
-    geminiMultiplierLabel: '5x Pro (Carbon frontier)',
-    contextWindowLabel: '1M tokens',
-    antigravityCadence: 'rolling_5h_weekly',
-    antigravityLabel: '5x Pro 5h + Weekly',
-    flowMonthlyCredits: 10000,
-    cloudMonthlyCreditUsd: 40,
-    julesDailyTasks: 300,
-    julesConcurrentTasks: 60,
-    notebookLmAudioDailyApprox: 100,
-    notebookLmMaxSources: 500,
-    notebookLmMaxNotebooks: 500,
-    notebookLmCinematicVideo: true,
-    geminiCliDailyRequests: 2000,
-    storageGb: 20480, // 20 TB
-    youtubePerk: 'family',
-    healthPremium: true,
-    homePremium: 'premium',
-    projectMariner: true,
-    projectGenie: true,
-    workspaceAi: true,
-    estimatedBundleValueUsd: 128,
-  },
-  ai_ultra_20x: {
-    id: 'ai_ultra_20x',
-    name: 'Google AI Ultra (20x)',
-    shortName: 'Ultra 20x',
-    monthlyPriceUsd: 199.99,
-    annualPriceUsd: null,
-    tagline: '20x Pro frontier compute, 25,000 Flow credits, $100/mo Cloud credits, 30 TB storage, YouTube Family, Mariner & Genie 4.',
-    badgeColor: 'violet',
-    geminiMultiplierLabel: '20x Pro (Max Carbon)',
-    contextWindowLabel: '1M tokens',
-    antigravityCadence: 'rolling_5h_weekly',
-    antigravityLabel: '20x Pro 5h + Weekly (Max)',
-    flowMonthlyCredits: 25000,
-    cloudMonthlyCreditUsd: 100,
-    julesDailyTasks: 300,
-    julesConcurrentTasks: 60,
-    notebookLmAudioDailyApprox: 200,
-    notebookLmMaxSources: 600,
-    notebookLmMaxNotebooks: 500,
-    notebookLmCinematicVideo: true,
-    geminiCliDailyRequests: 2000,
-    storageGb: 30720, // 30 TB
-    youtubePerk: 'family',
-    healthPremium: true,
-    homePremium: 'premium',
-    projectMariner: true,
-    projectGenie: true,
-    workspaceAi: true,
-    estimatedBundleValueUsd: 215,
-  },
-};
+export const PLAN_TIERS: Record<PlanTierId, PlanTierSpec> = Object.fromEntries(
+  TIER_ROWS.map(([id, name, shortName, monthlyPriceUsd, annualPriceUsd, tagline, badgeColor, geminiMultiplierLabel, contextWindowLabel, antigravityCadence, flowMonthlyCredits, colabMonthlyCu, cloudMonthlyCreditUsd, julesDailyTasks, julesConcurrentTasks, notebookLmAudioDailyApprox, geminiCliDailyRequests, storageGb, youtubePerk, workspaceAi, projectMariner, projectGenie, estimatedBundleValueUsd]) => [
+    id,
+    { id, name, shortName, monthlyPriceUsd, annualPriceUsd, tagline, badgeColor, geminiMultiplierLabel, contextWindowLabel, antigravityCadence, flowMonthlyCredits, colabMonthlyCu, cloudMonthlyCreditUsd, julesDailyTasks, julesConcurrentTasks, notebookLmAudioDailyApprox, geminiCliDailyRequests, storageGb, youtubePerk, workspaceAi, projectMariner, projectGenie, estimatedBundleValueUsd },
+  ])
+) as Record<PlanTierId, PlanTierSpec>;
+
+export const isTierAtLeast = (current: PlanTierId, min: PlanTierId): boolean =>
+  TIER_ORDER.indexOf(current) >= TIER_ORDER.indexOf(min);
+
+export const getMonthString = (date: Date = new Date()): string =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+
+export function buildExpiryIsoForMonth(grantMonth: string): string {
+  const [y, m] = grantMonth.split('-').map(Number);
+  return new Date(Date.UTC(y + 1, m || 1, 0, 23, 59, 59)).toISOString();
+}
 
 export const POOL_ORDER_DEFAULT = [
-  'gemini-app',
-  'antigravity',
-  'antigravity-partner',
-  'openai-codex',
-  'claude-code',
-  'google-flow',
-  'cloud-credits',
-  'topup-credits',
-  'jules',
-  'notebooklm',
-  'gemini-cli',
-  'google-one-storage',
-  'labs-frontier',
+  'antigravity', 'antigravity-partner', 'openai-codex', 'claude-code',
+  'gemini-app', 'google-flow', 'google-colab', 'cloud-credits',
+  'jules', 'notebooklm', 'gemini-cli', 'google-one-storage', 'labs-workspace',
 ];
 
-export function tierRank(tier: PlanTierId): number {
-  return TIER_ORDER.indexOf(tier);
-}
-
-export function isTierAtLeast(current: PlanTierId, required: PlanTierId): boolean {
-  return tierRank(current) >= tierRank(required);
-}
-
-export function buildInitialPoolsForTier(
-  tierId: PlanTierId,
-  now: Date = new Date()
-): Record<string, PoolState> {
-  const spec = PLAN_TIERS[tierId];
-  const nowIso = now.toISOString();
-
+export function getPoolSunsetNotice(poolId: string, now: Date = new Date()): { daysLeft: number; expired: boolean; text: string } | null {
+  if (poolId !== 'jules') return null;
+  const daysLeft = Math.ceil((Date.parse(JULES_SUNSET_ISO) - now.getTime()) / (24 * 3600 * 1000));
+  if (daysLeft > 45) return null;
   return {
-    'gemini-app': {
-      id: 'gemini-app',
-      name: 'Gemini App & Web',
-      shortName: 'Gemini App',
-      category: 'compute',
-      accent: 'blue',
-      metering: 'dual_percent',
-      cadence: 'rolling_5h_weekly',
-      sharing: 'individual',
-      sharingNote: 'Individual quota per Google account (does not drain family members). Separate from Antigravity.',
-      officialUrl: 'https://gemini.google.com/',
-      officialUrlLabel: 'Open Gemini',
-      description: 'Compute-based rolling 5-hour pool inside a weekly cap for Gemini Web, Mobile, Chrome, Deep Research, Canvas, Nano Banana 3, and Live.',
-      tierHighlight: `${spec.geminiMultiplierLabel} · ${spec.contextWindowLabel}`,
-      includedModels: ['Gemini 4 Neon/Carbon', 'Nano Banana 3', 'Deep Research', 'Veo Clips', 'Gemini Live'],
-      liveCheckPath: 'gemini.google.com → Settings (⚙️) → Usage limits',
-      liveSyncSupport: 'manual_ui',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 5,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: 100,
-      unit: '%',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'gem-chat', label: 'Heavy Chat (-10%)', delta: 10, hint: 'Long 1M-context reasoning session' },
-        { id: 'gem-banana', label: 'Nano Banana 3 (-15%)', delta: 15, hint: 'High-res / batch image generation' },
-        { id: 'gem-deep', label: 'Deep Research (-25%)', delta: 25, hint: 'Recursive web synthesis report' },
-        { id: 'gem-veo', label: 'Veo Clip (-20%)', delta: 20, hint: 'In-app video generation' },
-        { id: 'gem-cap', label: 'Hit 5h Limit', delta: 100, hint: 'Mark 5h window depleted & start timer' },
-      ],
-    },
-    antigravity: {
-      id: 'antigravity',
-      name: 'Antigravity · Gemini Models',
-      shortName: 'AGY Gemini',
-      category: 'developer',
-      accent: 'emerald',
-      metering: 'dual_percent',
-      cadence: spec.antigravityCadence,
-      sharing: 'family_shared',
-      sharingNote: 'Separate from Gemini App & Antigravity Claude/GPT, BUT shared across your Google One Family Group!',
-      officialUrl: 'https://antigravity.google/',
-      officialUrlLabel: 'Antigravity',
-      description: 'Gemini model quota inside Antigravity Desktop, Mobile, IDE, and agy CLI (Neon, Carbon, Hydrogen, Orchestrator). Paid tiers refill every 5h under a weekly ceiling.',
-      tierHighlight: spec.antigravityLabel,
-      includedModels: ['Gemini 4 Neon', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen', 'Orchestrator'],
-      liveCheckPath: 'Run `agy usage --json` or open Antigravity Settings → Usage',
-      liveSyncSupport: 'agy_cli',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: spec.antigravityCadence === 'rolling_5h_weekly' ? 5 : 0,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: 100,
-      unit: '%',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'agy-task', label: 'Agent Task (-10%)', delta: 10, hint: 'Standard multi-file feature run' },
-        { id: 'agy-swarm', label: 'Swarm / Deep (-25%)', delta: 25, hint: 'Heavy frontier or parallel subagent run' },
-        { id: 'agy-cap', label: 'Hit 5h Limit', delta: 100, hint: 'Mark quota depleted & track refill' },
-      ],
-    },
-    'antigravity-partner': {
-      id: 'antigravity-partner',
-      name: 'Antigravity · Claude & GPT',
-      shortName: 'AGY Claude/GPT',
-      category: 'developer',
-      accent: 'violet',
-      metering: 'dual_percent',
-      cadence: spec.antigravityCadence,
-      sharing: 'family_shared',
-      sharingNote: 'Independent 5h + weekly pool from Antigravity Gemini Models! Shared across your Google One Family Group.',
-      officialUrl: 'https://antigravity.google/',
-      officialUrlLabel: 'Antigravity',
-      description: 'Separate partner-model quota pool inside Antigravity (Claude Opus/Sonnet & GPT models). Use this pool to keep shipping when Gemini Models runs hot.',
-      tierHighlight: spec.antigravityLabel,
-      includedModels: ['Claude Opus 5.5', 'Claude Sonnet 5.5', 'Partner Models'],
-      liveCheckPath: 'Run `agy usage --json` or open Antigravity Settings → Usage',
-      liveSyncSupport: 'agy_cli',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: spec.antigravityCadence === 'rolling_5h_weekly' ? 5 : 0,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: 100,
-      unit: '%',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'agy-3p-task', label: 'Partner Task (-10%)', delta: 10, hint: 'Standard Claude/GPT agent task' },
-        { id: 'agy-3p-deep', label: 'Deep Audit (-25%)', delta: 25, hint: 'Heavy Claude Opus architectural run' },
-        { id: 'agy-3p-cap', label: 'Hit 5h Limit', delta: 100, hint: 'Mark partner 5h quota depleted' },
-      ],
-    },
-    'openai-codex': {
-      id: 'openai-codex',
-      name: 'OpenAI Codex · GPT-6.3-Astra',
-      shortName: 'Codex Astra',
-      provider: 'openai',
-      subscriptionLabel: 'ChatGPT Plus ($20/mo)',
-      category: 'developer',
-      accent: 'emerald',
-      metering: 'dual_percent',
-      cadence: 'rolling_5h_weekly',
-      sharing: 'individual',
-      sharingNote: 'Separate OpenAI ChatGPT / Codex subscription allowance (shared across Codex CLI, Codex Web & ChatGPT coding). Live-synced locally from ~/.codex/sessions/.',
-      officialUrl: 'https://chatgpt.com/codex/settings/usage',
-      officialUrlLabel: 'Codex Usage',
-      description: 'Dedicated OpenAI Codex CLI & cloud coding quota powering GPT-6.3-Astra and GPT-6.2-Sol. Great for independent cross-lab architecture reviews, edge-case audits, and finishing touches.',
-      tierHighlight: '5h + 7d Rolling Quota (GPT-6.3-Astra)',
-      includedModels: ['GPT-6.3-Astra', 'GPT-6.2-Sol', 'Codex Auto Review'],
-      liveCheckPath: 'Auto-reads ~/.codex/sessions/*.jsonl via agy-bridge or chatgpt.com/codex/settings/usage',
-      liveSyncSupport: 'agy_cli',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 5,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: 100,
-      unit: '%',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: false,
-      quickActions: [
-        { id: 'codex-review', label: 'Code Review (-10%)', delta: 10, hint: 'Independent GPT-6.3-Astra diff audit' },
-        { id: 'codex-sprint', label: 'Feature Sprint (-25%)', delta: 25, hint: 'Multi-file Codex execution run' },
-        { id: 'codex-cap', label: 'Hit 5h Limit', delta: 100, hint: 'Mark Codex 5h quota depleted' },
-      ],
-    },
-    'claude-code': {
-      id: 'claude-code',
-      name: 'Claude Code · Anthropic Direct',
-      shortName: 'Claude Code',
-      provider: 'anthropic',
-      subscriptionLabel: 'Claude Pro ($20/mo)',
-      category: 'developer',
-      accent: 'rose',
-      metering: 'dual_percent',
-      cadence: 'rolling_5h_weekly',
-      sharing: 'individual',
-      sharingNote: 'Standalone Anthropic Claude Pro/Max subscription — completely separate from Google-hosted Antigravity Claude (3p)! Local bridge tracks observed API-equivalent $ activity; match % via claude.ai/settings/usage.',
-      officialUrl: 'https://claude.ai/settings/usage',
-      officialUrlLabel: 'Claude Usage',
-      description: 'Standalone Anthropic Claude Code & Claude.ai subscription quota (Opus 5.5 / Sonnet 5.5). Use after Google-included Antigravity Claude 3P or for dedicated deep refactors.',
-      tierHighlight: '5h + 7d Shared Claude Allowance',
-      includedModels: ['Claude Opus 5.5', 'Claude Sonnet 5.5', 'Claude Code CLI'],
-      liveCheckPath: 'Activity via ~/.claude/projects/*.jsonl · % via claude.ai/settings/usage',
-      liveSyncSupport: 'manual_ui',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 5,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: 100,
-      unit: '%',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: false,
-      quickActions: [
-        { id: 'claude-task', label: 'Claude Task (-10%)', delta: 10, hint: 'Scoped refactor or debugging pass' },
-        { id: 'claude-deep', label: 'Opus Audit (-25%)', delta: 25, hint: 'Heavy Opus 5.5 deep reasoning session' },
-        { id: 'claude-cap', label: 'Hit 5h Limit', delta: 100, hint: 'Mark Claude 5h quota depleted' },
-      ],
-    },
-    'google-flow': {
-      id: 'google-flow',
-      name: 'Google Flow Credits',
-      shortName: 'Flow Credits',
-      category: 'creative',
-      accent: 'amber',
-      metering: 'numeric_credits',
-      cadence: 'monthly_billing',
-      sharing: 'family_shared',
-      sharingNote: 'Monthly pool resets on your billing date (use-it-or-refresh). Pooled across Family Group.',
-      officialUrl: 'https://flow.google.com/',
-      officialUrlLabel: 'Open Flow',
-      description: 'Monthly creative credit pool powering Google Flow, Veo video scenes, Nano Banana 3 studio layers, 4K upscaling, and Whisk image workflows.',
-      tierHighlight: spec.flowMonthlyCredits > 0
-        ? `${spec.flowMonthlyCredits.toLocaleString()} credits / mo`
-        : 'Limited trial on Free',
-      includedModels: ['Veo Cinema', 'Nano Banana 3 Studio', 'Whisk', '4K Upscale'],
-      liveCheckPath: 'flow.google.com → top-right credit balance',
-      liveSyncSupport: 'manual_ui',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 0,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: spec.flowMonthlyCredits,
-      unit: 'credits',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'flow-banana', label: 'Nano Banana 3 (-15)', delta: 15, hint: 'Studio layer edit / storyboard frame' },
-        { id: 'flow-whisk', label: 'Whisk Set (-10)', delta: 10, hint: 'Image remix batch' },
-        { id: 'flow-veo-fast', label: 'Veo Fast (-20)', delta: 20, hint: 'Fast video generation' },
-        { id: 'flow-veo-hq', label: 'Veo HQ (-100)', delta: 100, hint: 'High-fidelity cinema render' },
-      ],
-    },
-    'cloud-credits': {
-      id: 'cloud-credits',
-      name: 'Cloud / AI Studio Credits',
-      shortName: 'AI Studio $',
-      category: 'developer',
-      accent: 'emerald',
-      metering: 'cloud_vault',
-      cadence: 'monthly_accumulating_12m',
-      sharing: 'individual',
-      sharingNote: 'Individual linked Google Developer / GCP billing account. Each monthly grant accumulates for 12 months (FIFO expiry)!',
-      officialUrl: GOOGLE_CLAIM_CREDITS_URL,
-      officialUrlLabel: 'Claim Credits',
-      description: 'Recurring monthly Google Cloud / Gemini API promotional credits. Claim each month so they stack up to 12 months. Live API requests sync via Cloud Monitoring OAuth.',
-      tierHighlight: spec.cloudMonthlyCreditUsd > 0
-        ? `$${spec.cloudMonthlyCreditUsd}/mo (12-mo stacking)`
-        : 'Requires AI Pro or Ultra',
-      includedModels: ['Gemini 4 API', 'Nano Banana 3 API', 'Veo API', 'Genie 4 Live', 'Vertex AI'],
-      liveCheckPath: 'Connect Google OAuth (Cloud Monitoring) or console.cloud.google.com/billing',
-      liveSyncSupport: 'official_api',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 0,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: spec.cloudMonthlyCreditUsd,
-      unit: 'USD',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'gcp-5', label: 'API Spend ($5)', delta: 5, hint: 'Log $5 Gemini API / Vertex spend' },
-        { id: 'gcp-15', label: 'API Spend ($15)', delta: 15, hint: 'Log $15 API batch spend' },
-        { id: 'gcp-25', label: 'API Spend ($25)', delta: 25, hint: 'Log $25 heavy API session' },
-      ],
-    },
-    'topup-credits': {
-      id: 'topup-credits',
-      name: 'Top-Up AI Credits',
-      shortName: 'Top-Up Overflow',
-      category: 'creative',
-      accent: 'amber',
-      metering: 'numeric_credits',
-      cadence: 'pay_as_you_go',
-      sharing: 'family_shared',
-      sharingNote: 'Pay-as-you-go overflow balance on Google One. Keeps Gemini, Antigravity, and Flow running when base pools hit 0.',
-      officialUrl: 'https://one.google.com/',
-      officialUrlLabel: 'Google One',
-      description: 'Optional purchased overflow AI credits managed by the Google One plan manager. Does not wipe on 5h/monthly resets.',
-      tierHighlight: isTierAtLeast(tierId, 'ai_pro') ? 'Overflow top-ups enabled' : 'Available on Pro / Ultra',
-      includedModels: ['Gemini Overflow', 'Antigravity Overflow', 'Flow Overflow'],
-      liveCheckPath: 'one.google.com → AI Credits Activity',
-      liveSyncSupport: 'manual_ui',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 0,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: 0,
-      unit: 'credits',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: isTierAtLeast(tierId, 'ai_pro'),
-      quickActions: [
-        { id: 'topup-use-50', label: 'Use 50', delta: 50, hint: 'Overflow compute/render burn' },
-        { id: 'topup-use-250', label: 'Use 250', delta: 250, hint: 'Heavy overflow session' },
-      ],
-    },
-    jules: {
-      id: 'jules',
-      name: 'Jules Coding Agent',
-      shortName: 'Jules',
-      category: 'developer',
-      accent: 'emerald',
-      metering: 'daily_tasks',
-      cadence: 'rolling_24h',
-      sharing: 'individual',
-      sharingNote: 'Individual async coding agent tasks on a rolling 24-hour window plus concurrent task slots.',
-      officialUrl: 'https://jules.google/',
-      officialUrlLabel: 'Open Jules',
-      description: 'Autonomous GitHub repo coding agent with daily task caps and parallel execution slots.',
-      tierHighlight: `${spec.julesDailyTasks} tasks/day · ${spec.julesConcurrentTasks} concurrent`,
-      includedModels: ['Async GitHub PRs', 'Repo Bugfixes', 'Parallel Slots'],
-      liveCheckPath: 'jules.google → active task queue',
-      liveSyncSupport: 'manual_ui',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 24,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: spec.julesDailyTasks,
-      unit: 'tasks',
-      secondaryUsed: 0,
-      secondaryLimit: spec.julesConcurrentTasks,
-      secondaryUnit: 'active slots',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'jules-1', label: '+1 Task', delta: 1, hint: 'Log 1 async repo task' },
-        { id: 'jules-5', label: '+5 Tasks', delta: 5, hint: 'Batch PR / bugfix sweep' },
-        { id: 'jules-10', label: '+10 Tasks', delta: 10, hint: 'Heavy autonomous sprint' },
-      ],
-    },
-    notebooklm: {
-      id: 'notebooklm',
-      name: 'NotebookLM',
-      shortName: 'NotebookLM',
-      category: 'compute',
-      accent: 'blue',
-      metering: 'dual_percent',
-      cadence: 'rolling_5h_weekly',
-      sharing: 'individual',
-      sharingNote: 'Individual research notebooks & compute budget for Audio and Cinematic Video Overviews.',
-      officialUrl: 'https://notebooklm.google.com/',
-      officialUrlLabel: 'NotebookLM',
-      description: 'Rolling 5-hour/weekly compute pool for Audio & Video Overviews plus expanded notebook and source capacity.',
-      tierHighlight: `~${spec.notebookLmAudioDailyApprox} Audio/d · ${spec.notebookLmMaxSources} sources/NB${spec.notebookLmCinematicVideo ? ' · Cinematic Video' : ''}`,
-      includedModels: ['Audio Overviews', 'Cinematic Video (Veo)', 'Multi-Source Q&A'],
-      liveCheckPath: 'notebooklm.google.com',
-      liveSyncSupport: 'manual_ui',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 5,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: 100,
-      unit: '%',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'nlm-audio', label: 'Audio Overview (-10%)', delta: 10, hint: 'Generate podcast-style audio overview' },
-        { id: 'nlm-video', label: 'Video Overview (-20%)', delta: 20, hint: 'Generate Cinematic Video Overview' },
-        { id: 'nlm-research', label: 'Deep Synthesis (-15%)', delta: 15, hint: 'Multi-source query session' },
-      ],
-    },
-    'gemini-cli': {
-      id: 'gemini-cli',
-      name: 'Gemini CLI & Code Assist',
-      shortName: 'Gemini CLI',
-      category: 'developer',
-      accent: 'emerald',
-      metering: 'daily_requests',
-      cadence: 'daily_utc',
-      sharing: 'individual',
-      sharingNote: 'Individual daily request quota (depends on Code Assist / Workspace / API auth path; Antigravity CLI agy uses Antigravity pool).',
-      officialUrl: 'https://geminicli.com/',
-      officialUrlLabel: 'Gemini CLI Docs',
-      description: 'Daily request allowance for Gemini Code Assist & supported Gemini CLI developer sign-in tiers.',
-      tierHighlight: `${spec.geminiCliDailyRequests.toLocaleString()} req / day`,
-      includedModels: ['Gemini CLI', 'Code Assist IDE'],
-      liveCheckPath: 'geminicli.com / IDE status bar',
-      liveSyncSupport: 'manual_ui',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 0,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: spec.geminiCliDailyRequests,
-      unit: 'reqs',
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'cli-25', label: '+25 Reqs', delta: 25, hint: 'Short terminal session' },
-        { id: 'cli-100', label: '+100 Reqs', delta: 100, hint: 'Active coding session' },
-        { id: 'cli-250', label: '+250 Reqs', delta: 250, hint: 'Heavy agent loop' },
-      ],
-    },
-    'google-one-storage': {
-      id: 'google-one-storage',
-      name: 'Google One Cloud Storage',
-      shortName: 'Storage',
-      category: 'storage',
-      accent: 'violet',
-      metering: 'storage_gb',
-      cadence: 'persistent',
-      sharing: 'family_shared',
-      sharingNote: 'Shared across Drive, Gmail, and Google Photos for up to 5 family members.',
-      officialUrl: 'https://one.google.com/storage',
-      officialUrlLabel: 'Storage',
-      description: 'Unified cloud storage across Google Drive, Gmail, and Google Photos. Sync live via official Google Drive OAuth.',
-      tierHighlight: spec.storageGb >= 1024 ? `${Math.round(spec.storageGb / 1024)} TB total` : `${spec.storageGb} GB total`,
-      includedModels: ['Google Drive', 'Google Photos', 'Gmail'],
-      liveCheckPath: 'Connect Google OAuth (Drive API) or one.google.com/storage',
-      liveSyncSupport: 'official_api',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 0,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: spec.storageGb,
-      unit: 'GB',
-      storageBreakdownGb: {
-        drive: 0,
-        gmail: 0,
-        photos: 0,
-      },
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [
-        { id: 'st-50', label: '+50 GB', delta: 50, hint: 'Log 50 GB added media/files' },
-        { id: 'st-250', label: '+250 GB', delta: 250, hint: 'Log 250 GB backup upload' },
-      ],
-    },
-    'labs-frontier': {
-      id: 'labs-frontier',
-      name: 'Labs, Frontier & Workspace AI',
-      shortName: 'Labs & Workspace',
-      category: 'labs',
-      accent: 'rose',
-      metering: 'entitlement',
-      cadence: 'persistent',
-      sharing: 'individual',
-      sharingNote: 'Feature entitlements unlocked by your active plan tier (Mariner & Genie 4 require Ultra).',
-      officialUrl: 'https://labs.google/',
-      officialUrlLabel: 'Google Labs',
-      description: 'Quick status of frontier Labs products and Workspace AI integrations unlocked by your subscription.',
-      tierHighlight: spec.projectGenie
-        ? 'Mariner · Genie 4 · Workspace AI'
-        : spec.workspaceAi
-          ? 'Workspace AI · Deep Research · Flow'
-          : 'Standard Google Labs',
-      includedModels: ['Project Genie 4', 'Project Mariner', 'Workspace AI', 'Google Vids'],
-      liveCheckPath: 'labs.google & workspace.google.com',
-      liveSyncSupport: 'manual_ui',
-      primaryRemainingPct: 100,
-      weeklyRemainingPct: 100,
-      rollingWindowHours: 0,
-      windowStartedAt: null,
-      weeklyAnchorAt: nowIso,
-      used: 0,
-      limit: 4,
-      unit: 'entitlements',
-      entitlements: [
-        {
-          id: 'ent-workspace',
-          name: 'Workspace AI (Gmail, Docs, Sheets, Slides, Vids)',
-          available: spec.workspaceAi,
-          note: spec.workspaceAi ? 'Active on Pro & Ultra' : 'Requires AI Pro+',
-        },
-        {
-          id: 'ent-mariner',
-          name: 'Project Mariner (Browser Agent)',
-          available: spec.projectMariner,
-          note: spec.projectMariner ? 'Unlocked on Ultra' : 'Requires AI Ultra',
-        },
-        {
-          id: 'ent-genie',
-          name: 'Project Genie (Genie 4 Interactive Worlds)',
-          available: spec.projectGenie,
-          note: spec.projectGenie ? 'Immediate access on Ultra' : 'Waitlist on Pro / Ultra required',
-        },
-        {
-          id: 'ent-video-nlm',
-          name: 'NotebookLM Cinematic Video Overviews',
-          available: spec.notebookLmCinematicVideo,
-          note: spec.notebookLmCinematicVideo ? 'Powered by Veo on Ultra' : 'Requires AI Ultra',
-        },
-      ],
-      lastResetAt: nowIso,
-      lastUpdatedAt: nowIso,
-      visible: true,
-      quickActions: [],
-    },
+    daysLeft: Math.max(0, daysLeft),
+    expired: daysLeft <= 0,
+    text: daysLeft <= 0 ? 'Jules wound down Dec 31, 2026 — shift to AGY Partner or Gemini CLI.' : `Jules winds down Dec 31, 2026 (${daysLeft}d left).`,
   };
 }
 
-export function buildInitialPerks(tierId: PlanTierId): PerkItem[] {
-  const spec = PLAN_TIERS[tierId];
-  return [
-    {
-      id: 'perk-claim-cloud',
-      title: `Claim Monthly AI Studio / GCP Credit ($${spec.cloudMonthlyCreditUsd}/mo)`,
-      description: 'Open AI Studio Billing to link your Google Developer Program profile and claim your recurring monthly developer credit (stacks 12 months).',
-      category: 'monthly_claim',
-      minTier: 'ai_pro',
-      estimatedMonthlyValueUsd: spec.cloudMonthlyCreditUsd,
-      url: GOOGLE_CLAIM_CREDITS_URL,
-      urlLabel: 'Claim Credits on Google',
-      completed: false,
-      proTip: 'Each monthly credit grant lasts 12 months — import a GCP Billing CSV in Integrations & Data to auto-verify credit usage.',
-    },
-    {
-      id: 'perk-sweep-flow',
-      title: `Use Expiring Google Flow Credits (${spec.flowMonthlyCredits.toLocaleString()}/mo)`,
-      description: 'Monthly Flow credits refresh on your billing date rather than stacking indefinitely—batch Veo or Whisk renders before reset.',
-      category: 'monthly_claim',
-      minTier: 'ai_plus',
-      estimatedMonthlyValueUsd: Math.min(40, Math.round(spec.flowMonthlyCredits * 0.002)),
-      url: 'https://labs.google/fx/tools/flow',
-      urlLabel: 'Open Google Flow',
-      completed: false,
-    },
-    {
-      id: 'perk-check-tranches',
-      title: 'Audit 12-Month Cloud Credit Expiry Dates',
-      description: 'Check Google Cloud Billing promotions for any older credit grants nearing their 12-month expiration cliff.',
-      category: 'monthly_claim',
-      minTier: 'ai_pro',
-      estimatedMonthlyValueUsd: 0,
-      url: 'https://console.cloud.google.com/billing',
-      urlLabel: 'GCP Billing',
-      completed: false,
-    },
-    {
-      id: 'perk-audit-overflow',
-      title: 'Review Top-Up AI Credits & Overflow Rules',
-      description: 'Confirm whether pay-as-you-go AI credit overflow is toggled on or off in Google One and Antigravity settings.',
-      category: 'monthly_claim',
-      minTier: 'ai_pro',
-      estimatedMonthlyValueUsd: 0,
-      url: 'https://one.google.com/',
-      urlLabel: 'Google One',
-      completed: false,
-    },
-    {
-      id: 'perk-yt-premium',
-      title:
-        spec.youtubePerk === 'family'
-          ? 'Activate YouTube Premium Family Plan (Cancel Duplicate Sub!)'
-          : 'Activate YouTube Premium Lite',
-      description:
-        spec.youtubePerk === 'family'
-          ? 'Ultra bundles full YouTube Premium Family (ad-free YouTube + YouTube Music for up to 6 members). Cancel any standalone subscription!'
-          : 'AI Pro includes individual YouTube Premium Lite—verify it is active under your Google account memberships.',
-      category: 'one_time_activation',
-      minTier: 'ai_pro',
-      estimatedMonthlyValueUsd: spec.youtubePerk === 'family' ? 22.99 : 7.99,
-      url: 'https://www.youtube.com/paid_memberships',
-      urlLabel: 'YouTube Memberships',
-      completed: false,
-      proTip: 'One of the highest-value perks in Ultra—worth ~$23/mo alone if you cancel an existing YouTube Premium Family plan.',
-    },
-    {
-      id: 'perk-health',
-      title: 'Activate Google Health Premium (Health Coach)',
-      description: 'Included with AI Pro & Ultra—unlocks AI Health Coach and Fitbit/Health insights.',
-      category: 'one_time_activation',
-      minTier: 'ai_pro',
-      estimatedMonthlyValueUsd: 9.99,
-      url: 'https://one.google.com/benefits',
-      urlLabel: 'Google One Benefits',
-      completed: false,
-    },
-    {
-      id: 'perk-home',
-      title:
-        spec.homePremium === 'premium'
-          ? 'Activate Google Home Premium (Advanced)'
-          : 'Activate Google Home Premium Standard',
-      description: 'Includes Nest camera event history and Gemini-powered smart home routines.',
-      category: 'one_time_activation',
-      minTier: 'ai_pro',
-      estimatedMonthlyValueUsd: spec.homePremium === 'premium' ? 15 : 8,
-      url: 'https://home.google.com/',
-      urlLabel: 'Google Home',
-      completed: false,
-    },
-    {
-      id: 'perk-workspace',
-      title: 'Enable Gemini in Gmail, Docs, Sheets, Slides & Vids',
-      description: 'Verify the Gemini side panel is enabled across your personal Google Workspace apps.',
-      category: 'one_time_activation',
-      minTier: 'ai_pro',
-      estimatedMonthlyValueUsd: 10,
-      url: 'https://workspace.google.com/',
-      urlLabel: 'Workspace Apps',
-      completed: false,
-    },
-    {
-      id: 'perk-genie-mariner',
-      title: 'Unlock Project Genie (Genie 4) & Project Mariner in Labs',
-      description: 'Ultra subscribers get immediate access to Genie 4 interactive world simulation and Project Mariner browser agent.',
-      category: 'one_time_activation',
-      minTier: 'ai_ultra_5x',
-      estimatedMonthlyValueUsd: 15,
-      url: 'https://labs.google/fx/projectgenie',
-      urlLabel: 'Project Genie',
-      completed: false,
-    },
-    {
-      id: 'perk-family-group',
-      title: 'Configure Google One Family Group (Up to 5 Members)',
-      description: 'Share storage, YouTube Family, Flow credits, and Antigravity quota—while knowing Gemini App remains per-user.',
-      category: 'family_sharing',
-      minTier: 'ai_plus',
-      estimatedMonthlyValueUsd: 0,
-      url: 'https://families.google.com/',
-      urlLabel: 'Family Group',
-      completed: false,
-      proTip: 'Heads up: Antigravity quota is shared across the family group, while Gemini App chat limits stay individual.',
-    },
+export function buildInitialPoolsForTier(tierId: PlanTierId, now: Date = new Date()): Record<string, PoolState> {
+  const s = PLAN_TIERS[tierId];
+  const nowIso = now.toISOString();
+  const base = (p: Partial<PoolState> & Pick<PoolState, 'id' | 'name' | 'shortName' | 'category' | 'accent' | 'metering' | 'cadence' | 'description' | 'officialUrl'>): PoolState => ({
+    provider: 'google',
+    sharing: 'individual',
+    visible: true,
+    unit: '%',
+    used: 0,
+    limit: 100,
+    primaryRemainingPct: 100,
+    weeklyRemainingPct: 100,
+    windowStartedAt: null,
+    weeklyAnchorAt: nowIso,
+    lastResetAt: nowIso,
+    lastUpdatedAt: nowIso,
+    quickActions: [],
+    ...p,
+  });
+
+  const pools: PoolState[] = [
+    base({
+      id: 'antigravity', name: 'Antigravity (Gemini Models)', shortName: 'AGY Gemini', category: 'developer', accent: 'violet',
+      metering: 'dual_percent', cadence: s.antigravityCadence, sharing: 'shared', rollingWindowHours: s.antigravityCadence === 'rolling_5h_weekly' ? 5 : undefined,
+      description: 'Agentic IDE/CLI quota for Gemini 4 Neon, Hydrogen & Carbon.', officialUrl: 'https://antigravity.google/',
+      includedModels: ['Gemini 4 Neon', 'Gemini 4 Hydrogen', 'Gemini 4 Carbon'],
+      quickActions: [{ id: 'a-10', label: '-10% sprint', delta: 10 }, { id: 'a-25', label: '-25% heavy', delta: 25 }],
+    }),
+    base({
+      id: 'antigravity-partner', name: 'Antigravity (Claude & GPT)', shortName: 'AGY 3P', category: 'developer', accent: 'cyan',
+      metering: 'dual_percent', cadence: s.antigravityCadence, sharing: 'shared', rollingWindowHours: s.antigravityCadence === 'rolling_5h_weekly' ? 5 : undefined,
+      description: 'Separate Antigravity 3P bucket for Claude Sonnet/Opus 5.5 & partner models.', officialUrl: 'https://antigravity.google/',
+      includedModels: ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+      quickActions: [{ id: 'ap-10', label: '-10% review', delta: 10 }, { id: 'ap-25', label: '-25% audit', delta: 25 }],
+    }),
+    base({
+      id: 'openai-codex', name: 'OpenAI Codex · GPT-6.3-Astra', shortName: 'Codex Astra', category: 'developer', provider: 'openai', accent: 'emerald',
+      metering: 'dual_percent', cadence: 'rolling_5h_weekly', visible: false, rollingWindowHours: 5,
+      description: 'Local read-only telemetry from ~/.codex/sessions rollout logs.', officialUrl: 'https://chatgpt.com/codex',
+      includedModels: ['GPT-6.3-Astra'],
+      quickActions: [{ id: 'cx-10', label: '-10% pass', delta: 10 }],
+    }),
+    base({
+      id: 'claude-code', name: 'Claude Code · Anthropic Direct', shortName: 'Claude Code', category: 'developer', provider: 'anthropic', accent: 'amber',
+      metering: 'dual_percent', cadence: 'rolling_5h_weekly', visible: false, rollingWindowHours: 5,
+      description: 'Local read-only activity & rolling window tracking from ~/.claude/projects.', officialUrl: 'https://claude.ai/settings/usage',
+      includedModels: ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+      quickActions: [{ id: 'cc-10', label: '-10% session', delta: 10 }],
+    }),
+    base({
+      id: 'gemini-app', name: 'Gemini App & Web', shortName: 'Gemini App', category: 'compute', accent: 'blue',
+      metering: 'dual_percent', cadence: 'rolling_5h_weekly', rollingWindowHours: 5,
+      description: `Individual Gemini web/mobile pool (${s.geminiMultiplierLabel}, ${s.contextWindowLabel}).`, officialUrl: 'https://gemini.google.com/app',
+      includedModels: ['Gemini 4 Neon', 'Deep Research', 'Nano Banana 3', 'Lyria'],
+      quickActions: [{ id: 'g-5', label: '-5% chat', delta: 5 }, { id: 'g-15', label: '-15% Deep Research', delta: 15 }],
+    }),
+    base({
+      id: 'google-flow', name: 'Google Flow Credits', shortName: 'Google Flow', category: 'creative', accent: 'amber',
+      metering: 'numeric_credits', cadence: 'monthly_billing', sharing: 'shared', unit: 'credits', limit: s.flowMonthlyCredits, visible: s.flowMonthlyCredits > 0,
+      description: 'Monthly Veo 3.1 video, Whisk & Nano Banana 3 studio credits (no rollover).', officialUrl: 'https://labs.google/fx/tools/flow',
+      includedModels: ['Veo 3.1', 'Nano Banana 3', 'Whisk'],
+      quickActions: [{ id: 'fl-20', label: '+20 Veo Fast', delta: 20 }, { id: 'fl-100', label: '+100 Veo Quality', delta: 100 }],
+    }),
+    base({
+      id: 'google-colab', name: 'Google Colab Compute Units', shortName: 'Colab GPU', category: 'compute', accent: 'amber',
+      metering: 'numeric_credits', cadence: 'monthly_billing', unit: 'CU', limit: s.colabMonthlyCu, visible: s.colabMonthlyCu > 0,
+      description: 'Cloud T4/L4/A100 GPU units (90-day rollover) via colab-mcp.', officialUrl: 'https://colab.research.google.com/',
+      includedModels: ['L4 GPU', 'A100 GPU', 'T4 GPU'],
+      quickActions: [{ id: 'cb-5', label: '+5 CU L4', delta: 5 }, { id: 'cb-25', label: '+25 CU A100', delta: 25 }],
+    }),
+    base({
+      id: 'cloud-credits', name: 'Cloud / AI Studio Credits', shortName: 'Cloud Credits', category: 'developer', accent: 'emerald',
+      metering: 'cloud_vault', cadence: 'credit_tranches_12m', unit: 'USD', limit: s.cloudMonthlyCreditUsd, visible: s.cloudMonthlyCreditUsd > 0,
+      description: 'Monthly AI Studio / GCP promo grants that stack up to 12 months (FIFO).', officialUrl: GOOGLE_CLAIM_CREDITS_URL,
+      includedModels: ['Gemini API', 'Vertex AI', 'TTS & Lyria API'],
+      quickActions: [{ id: 'cl-1', label: '+$1 API run', delta: 1 }, { id: 'cl-5', label: '+$5 batch eval', delta: 5 }],
+    }),
+    base({
+      id: 'jules', name: 'Jules Coding Agent', shortName: 'Jules', category: 'developer', accent: 'cyan',
+      metering: 'daily_tasks', cadence: 'daily_utc', unit: 'tasks', limit: s.julesDailyTasks, secondaryUsed: 0, secondaryLimit: s.julesConcurrentTasks,
+      description: 'Autonomous GitHub PR agent (separate daily UTC cap).', officialUrl: 'https://jules.google.com/',
+      includedModels: ['Jules Agent'],
+      quickActions: [{ id: 'j-1', label: '+1 PR task', delta: 1 }, { id: 'j-5', label: '+5 batch tasks', delta: 5 }],
+    }),
+    base({
+      id: 'notebooklm', name: 'NotebookLM', shortName: 'NotebookLM', category: 'compute', accent: 'emerald',
+      metering: 'daily_requests', cadence: 'daily_utc', unit: 'overviews', limit: s.notebookLmAudioDailyApprox,
+      description: 'Grounded notebooks, Audio Overviews, and Veo Video Overviews.', officialUrl: 'https://notebooklm.google.com/',
+      includedModels: ['Audio Overviews', 'Video Overviews'],
+      quickActions: [{ id: 'nb-1', label: '+1 Audio Overview', delta: 1 }],
+    }),
+    base({
+      id: 'gemini-cli', name: 'Gemini CLI & Code Assist', shortName: 'Gemini CLI', category: 'developer', accent: 'blue',
+      metering: 'daily_requests', cadence: 'daily_utc', unit: 'reqs', limit: s.geminiCliDailyRequests,
+      description: 'Daily UTC request budget for terminal Gemini CLI & IDE Code Assist.', officialUrl: 'https://github.com/google-gemini/gemini-cli',
+      includedModels: ['Gemini CLI'],
+      quickActions: [{ id: 'gc-25', label: '+25 reqs', delta: 25 }],
+    }),
+    base({
+      id: 'google-one-storage', name: 'Google One Storage', shortName: 'Storage', category: 'storage', accent: 'blue',
+      metering: 'storage_gb', cadence: 'none', sharing: 'shared', unit: 'GB', limit: s.storageGb,
+      description: 'Shared Drive, Gmail & Photos cloud storage quota (live OAuth syncable).', officialUrl: 'https://one.google.com/storage',
+      quickActions: [{ id: 'st-50', label: '+50 GB', delta: 50 }],
+    }),
+    base({
+      id: 'labs-workspace', name: 'Google Labs & Workspace AI', shortName: 'Labs & WS', category: 'labs', accent: 'rose',
+      metering: 'entitlement', cadence: 'none', unit: 'features', limit: 3, used: [s.workspaceAi, s.projectMariner, s.projectGenie].filter(Boolean).length,
+      description: 'Bundled Workspace AI, Project Mariner & Genie 4 entitlements.', officialUrl: 'https://labs.google/',
+      entitlements: [
+        { name: 'Workspace AI (Docs/Gmail/Sheets)', available: s.workspaceAi, note: 'AI Pro+' },
+        { name: 'Project Mariner Web Agent', available: s.projectMariner, note: 'Ultra 5x+' },
+        { name: 'Project Genie 4 Worlds', available: s.projectGenie, note: 'Ultra 5x+' },
+      ],
+    }),
   ];
+
+  return Object.fromEntries(pools.map((p) => [p.id, p]));
 }
 
-export function getMonthString(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}`;
+export function buildInitialPerks(tierId: PlanTierId): PerkItem[] {
+  const rows: Array<[string, string, PerkItem['category'], PlanTierId, number, string, string]> = [
+    ['perk-claim-cloud', 'Claim monthly AI Studio / GCP Credit Grant', 'monthly_claim', 'ai_pro', PLAN_TIERS[tierId].cloudMonthlyCreditUsd || 10, GOOGLE_CLAIM_CREDITS_URL, 'Must be activated once to auto-stack up to 12 months.'],
+    ['perk-yt-premium', tierId.startsWith('ai_ultra') ? 'YouTube Premium Family (6 seats)' : 'YouTube Premium Lite', 'subscription', 'ai_pro', tierId.startsWith('ai_ultra') ? 22.99 : 7.99, 'https://www.youtube.com/premium', 'Included at $0 extra in Google One benefits.'],
+    ['perk-workspace-ai', 'Gemini in Gmail, Docs, Sheets & Slides', 'subscription', 'ai_pro', 15, 'https://workspace.google.com/', 'Enabled automatically on primary Google account.'],
+    ['perk-colab-mcp', 'Connect Google Colab GPU via colab-mcp', 'labs', 'ai_pro', 20, 'https://colab.research.google.com/', 'Offload 4K renders, Whisper QA & Blender 3D to cloud GPUs.'],
+    ['perk-mariner-genie', 'Activate Project Mariner & Genie 4 Labs', 'labs', 'ai_ultra_5x', 20, 'https://labs.google/', 'Early-access web agent & interactive world simulation.'],
+    ['perk-dev-program', 'Link Google Developer Program Premium', 'subscription', 'ai_pro', 10, GOOGLE_DEV_PROGRAM_URL, 'Unlocks monthly GCP billing credits & developer perks.'],
+  ];
+  return rows.map(([id, title, category, minTier, estimatedMonthlyValueUsd, actionUrl, note]) => ({
+    id, title, category, minTier, completed: false, estimatedMonthlyValueUsd, actionUrl, note,
+  }));
 }
 
-export function addMonthsToMonthStr(monthStr: string, deltaMonths: number): string {
-  const [yStr, mStr] = monthStr.split('-');
-  const d = new Date(Number(yStr), Number(mStr) - 1 + deltaMonths, 1);
-  return getMonthString(d);
+export function buildInitialCreditTranches(tierId: PlanTierId, now: Date = new Date()): CreditTranche[] {
+  const grant = PLAN_TIERS[tierId].cloudMonthlyCreditUsd;
+  if (grant <= 0) return [];
+  const curMonth = getMonthString(now);
+  return [{
+    id: `tranche-${curMonth}`,
+    grantMonth: curMonth,
+    grantedUsd: grant,
+    spentUsd: 0,
+    expiresAt: buildExpiryIsoForMonth(curMonth),
+    claimed: false,
+    source: 'monthly_grant',
+    note: `${PLAN_TIERS[tierId].shortName} monthly grant (ready to claim)`,
+  }];
 }
 
-export function buildExpiryIsoForMonth(grantMonth: string): string {
-  const [yStr, mStr] = grantMonth.split('-');
-  // Last day of the month 12 months later in UTC so YYYY-MM-DD never shifts across timezones
-  const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1 + 12 + 1, 0, 23, 59, 59));
-  return d.toISOString();
-}
-
-export function buildFreshState(
-  tierId: PlanTierId = 'ai_pro',
-  billingDayOfMonth = 15,
-  familySharingEnabled = false,
-  now: Date = new Date()
-): DashboardState {
-  const pools = buildInitialPoolsForTier(tierId, now);
-  const spec = PLAN_TIERS[tierId];
-  const currentMonth = getMonthString(now);
-
-  const creditTranches: CreditTranche[] =
-    spec.cloudMonthlyCreditUsd > 0
-      ? [
-          {
-            id: `tranche-${currentMonth}`,
-            grantMonth: currentMonth,
-            grantedUsd: spec.cloudMonthlyCreditUsd,
-            spentUsd: 0,
-            expiresAt: buildExpiryIsoForMonth(currentMonth),
-            claimed: false,
-            source: 'monthly_grant',
-            note: `${spec.shortName} monthly AI Studio / GCP grant (unclaimed)`,
-          },
-        ]
-      : [];
-
+export function buildFreshState(tierId: PlanTierId = 'ai_pro', billingDay = 15, onboarded = false, now: Date = new Date()): DashboardState {
+  const nowIso = now.toISOString();
   return {
     schemaVersion: 9,
-    onboarded: false,
+    stateUpdatedAt: nowIso,
+    onboarded,
     isDemoData: false,
     theme: 'dark',
+    valueDisplayMode: 'usage',
     selectedTier: tierId,
+    billingDayOfMonth: billingDay,
     billingCycle: 'monthly',
-    billingDayOfMonth,
-    familySharingEnabled,
-    familyMemberCount: familySharingEnabled ? 3 : 1,
     customMonthlyPriceUsd: null,
-    pools,
+    familySharingEnabled: false,
+    familyMemberCount: 1,
     poolOrder: [...POOL_ORDER_DEFAULT],
-    creditTranches,
-    usageLogs: [],
+    pools: buildInitialPoolsForTier(tierId, now),
+    creditTranches: buildInitialCreditTranches(tierId, now),
     perks: buildInitialPerks(tierId),
-    hubLastChecked: {},
-    driveSyncConfig: {
-      oauthClientId: '',
-      lastSyncedAt: null,
-      connectedEmail: null,
-    },
-    googleLiveSync: {
-      oauthClientId: '',
-      gcpProjectId: '',
-      connectedEmail: null,
-      lastDriveSyncAt: null,
-      lastMonitoringSyncAt: null,
-      lastCloudSyncAt: null,
-      monitoringSnapshot: null,
-    },
-    agySyncConfig: {
-      bridgeUrl: 'http://127.0.0.1:47321',
-      lastSyncedAt: null,
-      lastSource: null,
-    },
-    githubContext: {
-      username: '',
-      lastSyncedAt: null,
-      repos: [],
-    },
-    advisorConfig: {
-      engine: 'gemini_api',
-      model: 'gemini-4-hydrogen',
-      agyModel: 'gemini-4-hydrogen-medium',
-      rememberApiKeyLocally: false,
-      savedApiKey: '',
-    },
-    savedOptimizationReports: [],
+    usageLogs: [],
     usageHistory: [],
-    externalSubscriptions: {
-      claudeEnabled: false,
-      claudeTier: 'pro',
-      codexEnabled: false,
-      codexTier: 'plus',
-    },
+    poolFlags: {},
+    apiBillingMode: 'unknown',
+    prepayBalanceUsd: null,
+    externalSubscriptions: { codexEnabled: false, codexTier: 'plus', claudeEnabled: false, claudeTier: 'pro' },
     localProjectSignals: [],
+    localProjectsLastSyncedAt: null,
+    projectDecisionNotes: {},
     promptOutcomes: [],
-    autoSyncEnabled: false,
-    refillAlertsEnabled: false,
-    stateUpdatedAt: now.toISOString(),
+    playbookPolicy: createDefaultPlaybookPolicy(nowIso),
+    playbookSnapshots: [],
+    livingWorkflows: createDefaultLivingWorkflowsShared(nowIso),
+    workflowSnapshots: [],
+    toolRadar: createDefaultToolRadarShared(nowIso),
+    councilSessions: [],
+    googleLiveSync: { oauthClientId: '', gcpProjectId: '', connectedEmail: null, lastDriveSyncAt: null, lastMonitoringSyncAt: null, monitoringSnapshot: null, autoSyncEnabled: false, refillAlertsEnabled: false },
+    agySyncConfig: { bridgeUrl: 'http://127.0.0.1:47321', lastSyncedAt: null, lastSyncSource: null, lastRawSummary: null },
+    driveSyncConfig: { oauthClientId: '', lastSyncedAt: null, connectedEmail: null },
+    githubContext: { username: '', lastSyncedAt: null, repos: [] },
+    advisorConfig: { engine: 'gemini_api', model: 'gemini-4-hydrogen', agyModel: 'gemini-4-hydrogen-medium', rememberApiKeyLocally: false, savedApiKey: '' },
+    savedOptimizationReports: [],
   };
 }
 
 export function buildDemoUltraState(now: Date = new Date()): DashboardState {
-  const base = buildFreshState('ai_ultra_20x', 18, true, now);
-  base.onboarded = true;
-  base.isDemoData = true;
-  base.familyMemberCount = 4;
-
-  const twoHoursAgo = new Date(now.getTime() - 2 * 3600 * 1000 - 14 * 60 * 1000).toISOString();
-  const threeHalfHoursAgo = new Date(now.getTime() - 3.6 * 3600 * 1000).toISOString();
-  const sixHoursAgo = new Date(now.getTime() - 6 * 3600 * 1000).toISOString();
-  const threeDaysAgo = new Date(now.getTime() - 3 * 24 * 3600 * 1000).toISOString();
-
-  base.pools['gemini-app'] = {
-    ...base.pools['gemini-app'],
-    primaryRemainingPct: 68,
-    weeklyRemainingPct: 81,
-    windowStartedAt: twoHoursAgo,
-    weeklyAnchorAt: threeDaysAgo,
-  };
-
-  base.pools['antigravity'] = {
-    ...base.pools['antigravity'],
-    primaryRemainingPct: 34,
-    weeklyRemainingPct: 62,
-    windowStartedAt: threeHalfHoursAgo,
-    weeklyAnchorAt: threeDaysAgo,
-  };
-
-  base.pools['antigravity-partner'] = {
-    ...base.pools['antigravity-partner'],
-    primaryRemainingPct: 100,
-    weeklyRemainingPct: 100,
-    windowStartedAt: null,
-    weeklyAnchorAt: threeDaysAgo,
-  };
-
-  base.pools['google-flow'] = {
-    ...base.pools['google-flow'],
-    used: 8450,
-    limit: 25000,
-  };
-
-  base.pools['topup-credits'] = {
-    ...base.pools['topup-credits'],
-    used: 450,
-    limit: 2500,
-    visible: true,
-  };
-
-  base.pools['jules'] = {
-    ...base.pools['jules'],
-    used: 42,
-    secondaryUsed: 4,
-    windowStartedAt: sixHoursAgo,
-  };
-
-  base.pools['notebooklm'] = {
-    ...base.pools['notebooklm'],
-    primaryRemainingPct: 84,
-    weeklyRemainingPct: 90,
-    windowStartedAt: twoHoursAgo,
-    weeklyAnchorAt: threeDaysAgo,
-  };
-
-  base.pools['gemini-cli'] = {
-    ...base.pools['gemini-cli'],
-    used: 315,
-  };
-
-  base.pools['google-one-storage'] = {
-    ...base.pools['google-one-storage'],
-    used: 7420,
-    limit: 30720,
-    storageBreakdownGb: {
-      drive: 4120,
-      photos: 2980,
-      gmail: 320,
-    },
-  };
-
-  // Build 4 months of Cloud/AI Studio credit tranches + 1 older tranche expiring in ~35 days
-  const curMonth = getMonthString(now);
-  const m1 = addMonthsToMonthStr(curMonth, -1);
-  const m2 = addMonthsToMonthStr(curMonth, -2);
-  const m11 = addMonthsToMonthStr(curMonth, -11);
-
-  base.creditTranches = [
-    {
-      id: `tranche-${m11}`,
-      grantMonth: m11,
-      grantedUsd: 100,
-      spentUsd: 64.5,
-      expiresAt: buildExpiryIsoForMonth(m11),
-      claimed: true,
-      source: 'monthly_grant',
-      note: 'Expiring soon — prioritize Gemini API / Vertex runs',
-    },
-    {
-      id: `tranche-${m2}`,
-      grantMonth: m2,
-      grantedUsd: 100,
-      spentUsd: 18.2,
-      expiresAt: buildExpiryIsoForMonth(m2),
-      claimed: true,
-      source: 'monthly_grant',
-      note: 'Ultra 20x monthly grant',
-    },
-    {
-      id: `tranche-${m1}`,
-      grantMonth: m1,
-      grantedUsd: 100,
-      spentUsd: 0,
-      expiresAt: buildExpiryIsoForMonth(m1),
-      claimed: true,
-      source: 'monthly_grant',
-      note: 'Ultra 20x monthly grant',
-    },
-    {
-      id: `tranche-${curMonth}`,
-      grantMonth: curMonth,
-      grantedUsd: 100,
-      spentUsd: 0,
-      expiresAt: buildExpiryIsoForMonth(curMonth),
-      claimed: false,
-      source: 'monthly_grant',
-      note: 'Ready to claim in AI Studio billing',
-    },
+  const s = buildFreshState('ai_ultra_20x', 15, true, now);
+  s.isDemoData = true;
+  s.familySharingEnabled = true;
+  s.familyMemberCount = 3;
+  const twoHrsAgo = new Date(now.getTime() - 2 * 3600 * 1000).toISOString();
+  s.pools['antigravity'].primaryRemainingPct = 35;
+  s.pools['antigravity'].weeklyRemainingPct = 62;
+  s.pools['antigravity'].windowStartedAt = twoHrsAgo;
+  s.pools['antigravity-partner'].primaryRemainingPct = 100;
+  s.pools['antigravity-partner'].weeklyRemainingPct = 92;
+  s.pools['gemini-app'].primaryRemainingPct = 82;
+  s.pools['gemini-app'].weeklyRemainingPct = 88;
+  s.pools['gemini-app'].windowStartedAt = twoHrsAgo;
+  s.pools['google-flow'].used = 1200;
+  s.pools['google-colab'].used = 120;
+  s.pools['jules'].used = 8;
+  s.pools['google-one-storage'].used = 2460;
+  s.pools['google-one-storage'].storageBreakdownGb = { drive: 1400, photos: 820, gmail: 240 };
+  const prevMonth = getMonthString(new Date(now.getFullYear(), now.getMonth() - 1, 15));
+  s.creditTranches = [
+    { id: `tranche-${prevMonth}`, grantMonth: prevMonth, grantedUsd: 100, spentUsd: 35, expiresAt: buildExpiryIsoForMonth(prevMonth), claimed: true, source: 'monthly_grant', note: 'Prior month stacked grant' },
+    ...s.creditTranches,
   ];
-
-  // Mark some perks completed for realism
-  base.perks = base.perks.map((p) => {
-    if (['perk-yt-premium', 'perk-workspace', 'perk-genie-mariner', 'perk-family-group'].includes(p.id)) {
-      return { ...p, completed: true };
-    }
-    return p;
-  });
-
-  const logs: UsageLogEntry[] = [
-    {
-      id: 'demo-log-1',
-      timestamp: new Date(now.getTime() - 25 * 60 * 1000).toISOString(),
-      poolId: 'antigravity',
-      poolName: 'Google Antigravity',
-      label: 'Swarm / Deep (-25%)',
-      delta: 25,
-      unit: '%',
-      source: 'quick_action',
-    },
-    {
-      id: 'demo-log-2',
-      timestamp: new Date(now.getTime() - 95 * 60 * 1000).toISOString(),
-      poolId: 'google-flow',
-      poolName: 'Google Flow Credits',
-      label: 'Veo HQ (-100)',
-      delta: 100,
-      unit: 'credits',
-      source: 'quick_action',
-    },
-    {
-      id: 'demo-log-3',
-      timestamp: new Date(now.getTime() - 3 * 3600 * 1000).toISOString(),
-      poolId: 'gemini-app',
-      poolName: 'Gemini App & Web',
-      label: 'Deep Research (-25%)',
-      delta: 25,
-      unit: '%',
-      source: 'quick_action',
-    },
-    {
-      id: 'demo-log-4',
-      timestamp: new Date(now.getTime() - 5 * 3600 * 1000).toISOString(),
-      poolId: 'jules',
-      poolName: 'Jules Coding Agent',
-      label: '+5 Tasks',
-      delta: 5,
-      unit: 'tasks',
-      source: 'quick_action',
-    },
-  ];
-
-  base.usageLogs = logs;
-  base.hubLastChecked = {
-    'hub-one': threeDaysAgo,
-    'hub-aistudio': sixHoursAgo,
-    'hub-flow': twoHoursAgo,
-  };
-
-  base.googleLiveSync = {
-    oauthClientId: '',
-    gcpProjectId: 'demo-ai-studio-prod',
-    connectedEmail: 'demo@gmail.com',
-    lastDriveSyncAt: twoHoursAgo,
-    lastMonitoringSyncAt: twoHoursAgo,
-    monitoringSnapshot: {
-      projectId: 'demo-ai-studio-prod',
-      syncedAt: twoHoursAgo,
-      geminiApiRequests24h: 412,
-      geminiApiRequests7d: 2680,
-      vertexApiRequests24h: 38,
-      vertexApiRequests7d: 215,
-      source: 'sample',
-      quotaMetrics: [
-        {
-          metricKey: 'generativelanguage.googleapis.com/generate_content_paid_tier_requests',
-          label: 'Gemini API Paid Tier Requests',
-          service: 'generativelanguage.googleapis.com',
-          kind: 'requests',
-          last24hTotal: 348,
-          last7dTotal: 2290,
-          modelHint: 'Gemini 4 Neon / Carbon',
-        },
-        {
-          metricKey: 'generativelanguage.googleapis.com/generate_images_paid_tier_requests',
-          label: 'Image Generation Requests (Nano Banana 3 API)',
-          service: 'generativelanguage.googleapis.com',
-          kind: 'requests',
-          last24hTotal: 64,
-          last7dTotal: 390,
-          modelHint: 'Nano Banana 3',
-        },
-        {
-          metricKey: 'generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count',
-          label: 'Paid Tier Input Tokens',
-          service: 'generativelanguage.googleapis.com',
-          kind: 'tokens',
-          last24hTotal: 1_840_000,
-          last7dTotal: 11_420_000,
-          modelHint: 'Gemini 4 API',
-        },
-      ],
-    },
-  };
-
-  base.usageHistory = [
-    {
-      timestamp: new Date(now.getTime() - 72 * 3600 * 1000).toISOString(),
-      agyGemini5h: 100,
-      agyGeminiWk: 96,
-      agyPartnerWk: 100,
-      geminiApp5h: 95,
-      flowRemaining: 23500,
-      cloudBalanceUsd: 268,
-    },
-    {
-      timestamp: new Date(now.getTime() - 48 * 3600 * 1000).toISOString(),
-      agyGemini5h: 82,
-      agyGeminiWk: 85,
-      agyPartnerWk: 100,
-      geminiApp5h: 88,
-      flowRemaining: 21200,
-      cloudBalanceUsd: 252,
-    },
-    {
-      timestamp: new Date(now.getTime() - 24 * 3600 * 1000).toISOString(),
-      agyGemini5h: 64,
-      agyGeminiWk: 74,
-      agyPartnerWk: 100,
-      geminiApp5h: 76,
-      flowRemaining: 18400,
-      cloudBalanceUsd: 234,
-    },
-    {
-      timestamp: new Date(now.getTime() - 6 * 3600 * 1000).toISOString(),
-      agyGemini5h: 52,
-      agyGeminiWk: 66,
-      agyPartnerWk: 100,
-      geminiApp5h: 72,
-      flowRemaining: 17100,
-      cloudBalanceUsd: 221,
-    },
-    {
-      timestamp: now.toISOString(),
-      agyGemini5h: 34,
-      agyGeminiWk: 62,
-      agyPartnerWk: 100,
-      geminiApp5h: 68,
-      flowRemaining: 16550,
-      cloudBalanceUsd: 217.3,
-    },
-  ];
-
-  return base;
+  s.perks = s.perks.map((p) => (p.id === 'perk-youtube' || p.id === 'perk-workspace-ai' ? { ...p, completed: true, verifiedVia: 'self_confirmed' } : p));
+  return s;
 }

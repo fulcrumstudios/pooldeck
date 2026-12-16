@@ -3,17 +3,16 @@ import { useDashboardStore } from '../store/useDashboardStore';
 import { buildDemoUltraState } from '../data/plans';
 import {
   DEFAULT_AGY_BRIDGE_URL,
+  clearBridgePoolFlags,
+  fetchMultiProviderUsageFromBridge,
   isAllowedLocalBridgeUrl,
   parseAgyUsageOutput,
-  resolveLocalBridgeBase,
-} from './agyUsageParser';
-import { clearBridgePoolFlags, syncLocalBridgeTelemetry } from './bridgeTelemetry';
-import {
-  fetchMultiProviderUsageFromBridge,
   postOutcomeEventToBridge,
+  resolveLocalBridgeBase,
   runHighEffortCouncilViaBridge,
-} from './multiProviderBridge';
-import { polishTopNextMoveCards } from './promptPolisher';
+  syncLocalBridgeTelemetry,
+} from './localBridge';
+import { polishTopNextMoveCards } from './aiAdvisor';
 // @ts-expect-error ESM script module without TS declaration
 import { parseAgyUsageJson } from '../../scripts/providers/normalize.mjs';
 import type { NextMoveCard, PromptOutcomeEvent } from '../types/dashboard';

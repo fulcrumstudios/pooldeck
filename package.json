@@ -16,7 +16,6 @@
     "test:run": "vitest run"
   },
   "dependencies": {
-    "@google/genai": "^3.8.0",
     "lucide-react": "^0.511.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",

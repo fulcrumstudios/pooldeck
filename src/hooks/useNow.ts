@@ -7,51 +7,52 @@ interface Ticker {
 }
 
 const tickers = new Map<number, Ticker>();
+let visHooked = false;
+
+function ensureVisibilityHook() {
+  if (visHooked || typeof document === 'undefined') return;
+  visHooked = true;
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      const fresh = new Date();
+      for (const t of tickers.values()) {
+        t.now = fresh;
+        for (const l of t.listeners) l();
+      }
+    }
+  });
+}
 
 function getTicker(intervalMs: number): Ticker {
-  let ticker = tickers.get(intervalMs);
-  if (!ticker) {
-    ticker = { now: new Date(), listeners: new Set(), timer: null };
-    tickers.set(intervalMs, ticker);
-  }
-  return ticker;
+  let t = tickers.get(intervalMs);
+  if (!t) { t = { now: new Date(), listeners: new Set(), timer: null }; tickers.set(intervalMs, t); }
+  return t;
 }
 
 function subscribe(intervalMs: number, listener: () => void): () => void {
-  const ticker = getTicker(intervalMs);
-  ticker.listeners.add(listener);
-  if (ticker.timer === null) {
-    ticker.timer = setInterval(() => {
-      ticker.now = new Date();
-      for (const l of ticker.listeners) l();
+  ensureVisibilityHook();
+  const t = getTicker(intervalMs);
+  t.listeners.add(listener);
+  if (t.timer === null) {
+    t.timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      t.now = new Date();
+      for (const l of t.listeners) l();
     }, intervalMs);
   }
   return () => {
-    ticker.listeners.delete(listener);
-    if (ticker.listeners.size === 0 && ticker.timer !== null) {
-      clearInterval(ticker.timer);
-      ticker.timer = null;
-    }
+    t.listeners.delete(listener);
+    if (t.listeners.size === 0 && t.timer !== null) { clearInterval(t.timer); t.timer = null; }
   };
 }
 
 function readSnapshot(intervalMs: number): Date {
-  const ticker = getTicker(intervalMs);
-  // An idle ticker's Date goes stale between mounts — refresh it before the first subscriber reads it
-  if (ticker.timer === null && Date.now() - ticker.now.getTime() >= intervalMs) {
-    ticker.now = new Date();
-  }
-  return ticker.now;
+  const t = getTicker(intervalMs);
+  if (t.timer === null && Date.now() - t.now.getTime() >= intervalMs) t.now = new Date();
+  return t.now;
 }
 
-/**
- * Live clock shared by every component using the same interval (one timer per interval).
- * Use it in leaf countdown components so only they re-render on each tick — not the whole app tree.
- */
-export function useNow(intervalMs = 1000): Date {
-  return useSyncExternalStore(
-    (listener) => subscribe(intervalMs, listener),
-    () => readSnapshot(intervalMs),
-    () => readSnapshot(intervalMs)
-  );
+/** Shared clock per interval that automatically pauses while the browser tab is hidden. */
+export function useNow(intervalMs = 60_000): Date {
+  return useSyncExternalStore((l) => subscribe(intervalMs, l), () => readSnapshot(intervalMs), () => readSnapshot(intervalMs));
 }

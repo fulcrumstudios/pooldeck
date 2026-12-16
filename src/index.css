@@ -127,3 +127,8 @@ input[type='range'].pool-slider::-moz-range-thumb {
     radial-gradient(ellipse 65% 45% at 15% 0%, rgba(76, 141, 246, 0.08), transparent 70%),
     radial-gradient(ellipse 50% 40% at 85% 0%, rgba(52, 211, 153, 0.06), transparent 70%);
 }
+
+.pool-card-opt {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 230px;
+}
