@@ -9,13 +9,13 @@ import {
   useVideoConfig,
 } from 'remotion';
 
-interface Beat5MetaFlowRevealProps {
+interface Beat6MetaFlowRevealProps {
   durationFrames: number;
   hasMetaVideo: boolean;
   metaVideoFile: string | null;
 }
 
-export const Beat5MetaFlowReveal: React.FC<Beat5MetaFlowRevealProps> = ({
+export const Beat6MetaFlowReveal: React.FC<Beat6MetaFlowRevealProps> = ({
   durationFrames,
   hasMetaVideo,
   metaVideoFile,
@@ -29,7 +29,7 @@ export const Beat5MetaFlowReveal: React.FC<Beat5MetaFlowRevealProps> = ({
     extrapolateRight: 'clamp',
   });
 
-  const badgeSpring = spring({ frame: Math.max(0, frame - 22), fps, config: { damping: 16 } });
+  const badgeSpring = spring({ frame: Math.max(0, frame - 20), fps, config: { damping: 16 } });
 
   // Graceful 3D parallax fallback only if real Google Flow MP4 is not supplied
   const tiltY = interpolate(frame, [0, durationFrames], [-11, 9]);
@@ -101,7 +101,7 @@ export const Beat5MetaFlowReveal: React.FC<Beat5MetaFlowRevealProps> = ({
           gap: 10,
           padding: '10px 20px',
           borderRadius: 999,
-          background: 'rgba(8, 12, 22, 0.78)',
+          background: 'rgba(8, 12, 22, 0.8)',
           border: '1px solid rgba(251, 191, 36, 0.5)',
           boxShadow: '0 12px 34px rgba(0, 0, 0, 0.5)',
           backdropFilter: 'blur(10px)',
@@ -110,7 +110,7 @@ export const Beat5MetaFlowReveal: React.FC<Beat5MetaFlowRevealProps> = ({
         <span style={{ color: '#FBBF24', fontSize: 18 }}>✦</span>
         <span style={{ color: '#F8FAFC', fontSize: 17, fontWeight: 700 }}>
           {hasMetaVideo
-            ? 'Generated live in Google Flow (Veo) from the prompt above'
+            ? 'Generated live in Google Flow (Veo) from that exact decision'
             : 'PoolDeck · 3D Product Showcase'}
         </span>
       </div>

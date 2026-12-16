@@ -110,9 +110,9 @@ async function main() {
   );
   console.log('\nFinal MP4 metadata:\n', probe);
 
-  // Extract 8 representative inspection keyframes across the timeline
+  // Extract 14 representative inspection keyframes covering every beat, click, and spotlight
   const durationSec = Number(JSON.parse(probe).format.duration);
-  const ratios = [0.05, 0.2, 0.37, 0.52, 0.65, 0.78, 0.88, 0.96];
+  const ratios = [0.05, 0.21, 0.26, 0.3, 0.36, 0.4, 0.46, 0.5, 0.57, 0.65, 0.75, 0.83, 0.89, 0.96];
   for (let i = 0; i < ratios.length; i += 1) {
     const ts = Math.max(0.2, Math.min(durationSec - 0.2, durationSec * ratios[i])).toFixed(2);
     const framePath = path.join(FRAMES_DIR, `keyframe-${i + 1}.png`);

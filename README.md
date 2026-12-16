@@ -1,7 +1,7 @@
 # PoolDeck — Personal AI Command Center
 
 [![Live Interactive Demo](https://img.shields.io/badge/Live_Demo-Launch_Now_(No_Sign--In)-2563EB?style=for-the-badge)](https://pooldeck.fulcrumstudios.dev/?demo=1)
-[![Watch 70s Video](https://img.shields.io/badge/Explainer_Video-70s_1080p_MP4-10B981?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-explainer-1080p.mp4)
+[![Watch 98s Video](https://img.shields.io/badge/Explainer_Video-98s_1080p_MP4-10B981?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-explainer-1080p.mp4)
 [![Chrome Extension](https://img.shields.io/badge/Chrome_Extension-PoolDeck_v2.2_MV3_.zip-F59E0B?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-extension-v2.zip)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=for-the-badge)](LICENSE)
 

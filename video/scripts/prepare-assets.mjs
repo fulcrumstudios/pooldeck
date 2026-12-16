@@ -12,74 +12,85 @@ const FPS = 30;
 const BEAT_DEFS = [
   {
     id: 'beat-1',
-    title: 'The 11-Bucket Problem',
+    title: 'Multi-Lab Quota Chaos',
     padBeforeSec: 0.3,
     padAfterSec: 0.55,
-    fallbackSec: 9.8,
+    fallbackSec: 14.0,
     captions: [
-      { atRatio: 0.0, text: "If you pay for Google AI, you don't have one usage limit." },
-      { atRatio: 0.42, text: 'You have eleven — all resetting on different timers.' },
-      { atRatio: 0.76, text: "It's way too easy to lose track." },
+      { atRatio: 0.0, text: "If you pay for Google AI — plus Codex or Claude — you don't have one limit." },
+      { atRatio: 0.4, text: 'You have over a dozen separate pools on different timers.' },
+      { atRatio: 0.72, text: "It's easy to lose track — or leave your best tools untouched." },
     ],
   },
   {
     id: 'beat-2',
-    title: 'One Calm Glance + 1-Click Credit Claim',
+    title: 'One Calm View + API Value Mode',
     padBeforeSec: 0.25,
     padAfterSec: 0.55,
-    fallbackSec: 13.5,
+    fallbackSec: 15.0,
     captions: [
-      { atRatio: 0.0, text: 'So I built PoolDeck — a free, local dashboard' },
-      { atRatio: 0.26, text: 'putting your whole Google AI plan in one calm view.' },
-      { atRatio: 0.52, text: 'Every live gauge, every reset timer —' },
-      { atRatio: 0.68, text: 'plus a 1-click link to claim monthly credits you might not even know you had.' },
+      { atRatio: 0.0, text: 'So I built PoolDeck — a free, local command center for every AI plan.' },
+      { atRatio: 0.48, text: 'Flip on API $ Value Mode to see $16.5K/mo in monthly headroom —' },
+      { atRatio: 0.76, text: 'plus live reset timers and one-click credit claims.' },
     ],
   },
   {
     id: 'beat-3',
-    title: 'Q1: Instant Task Router',
+    title: 'Instant Task Router + Colab GPU & Flow',
     padBeforeSec: 0.3,
-    padAfterSec: 0.7,
-    fallbackSec: 13.5,
+    padAfterSec: 0.65,
+    fallbackSec: 10.0,
     captions: [
-      { atRatio: 0.0, text: "Not sure which tool to open? Just type what you're doing —" },
-      { atRatio: 0.34, text: 'like "generate game icons."' },
-      { atRatio: 0.56, text: 'PoolDeck points you to Google Flow — saving your 5-hour Gemini window.' },
+      { atRatio: 0.0, text: "Not sure which tool to open? Just type what you're building —" },
+      { atRatio: 0.34, text: 'like "veo" clips or a 4K "colab" GPU render.' },
+      { atRatio: 0.64, text: 'PoolDeck checks live balances and routes you to the coolest open pool.' },
     ],
   },
   {
     id: 'beat-4',
-    title: 'Q2: Cold Pool Coach',
+    title: 'One-Click Session Awareness',
     padBeforeSec: 0.3,
-    padAfterSec: 0.55,
-    fallbackSec: 14.5,
+    padAfterSec: 0.6,
+    fallbackSec: 17.0,
     captions: [
-      { atRatio: 0.0, text: "Click any pool you're barely using and ask Gemini:" },
-      { atRatio: 0.32, text: '"What can I use these credits for on my project?"' },
-      { atRatio: 0.64, text: 'It reads your real balances — like using Flow to make a launch video.' },
+      { atRatio: 0.0, text: 'Click once to make your coding sessions automatically aware of your plan.' },
+      { atRatio: 0.31, text: 'Antigravity, Claude Code, Cursor, Gemini CLI & Codex — wired in 1 click.' },
+      { atRatio: 0.58, text: 'Every new session gets a Turn-0 brief with your Flow, Colab & open pools.' },
     ],
   },
   {
     id: 'beat-5',
+    title: 'Multi-Lab Council & Predictive Next Moves',
+    padBeforeSec: 0.3,
+    padAfterSec: 0.5,
+    fallbackSec: 15.0,
+    captions: [
+      { atRatio: 0.0, text: 'Convene a high-effort council across Gemini, Codex & Claude.' },
+      { atRatio: 0.47, text: 'Scan local repos for Next Moves with Where-It-Left-Off briefs —' },
+      { atRatio: 0.76, text: 'like using idle Flow credits for a 1080p launch reveal clip.' },
+    ],
+  },
+  {
+    id: 'beat-6',
     title: 'Meta Flow Punchline',
     padBeforeSec: 0.25,
-    padAfterSec: 1.8,
-    fallbackSec: 6.5,
+    padAfterSec: 2.1,
+    fallbackSec: 5.8,
     captions: [
       { atRatio: 0.0, text: "Wait… that's actually not a bad idea." },
       { atRatio: 0.48, text: "In fact, that's how we made this shot right here." },
     ],
   },
   {
-    id: 'beat-6',
-    title: 'Phone Sync & Open Source CTA',
+    id: 'beat-7',
+    title: 'Phone Sync QR & Open Source CTA',
     padBeforeSec: 0.25,
-    padAfterSec: 1.8,
-    fallbackSec: 9.2,
+    padAfterSec: 1.9,
+    fallbackSec: 10.8,
     captions: [
-      { atRatio: 0.0, text: 'Sync PC to phone with a QR code or private Google Drive.' },
-      { atRatio: 0.42, text: 'No servers, no tracking — free and open source.' },
-      { atRatio: 0.76, text: 'Try PoolDeck at pooldeck.fulcrumstudios.dev' },
+      { atRatio: 0.0, text: 'Sync desktop to phone with an instant QR code or private Google Drive.' },
+      { atRatio: 0.44, text: 'No backend, no tracking — completely free and open source.' },
+      { atRatio: 0.82, text: 'Try PoolDeck at pooldeck.fulcrumstudios.dev' },
     ],
   },
 ];
@@ -310,8 +321,8 @@ function main() {
     const hasAudio = fs.existsSync(wavPath);
     const audioSec = hasAudio ? probeDurationSec(wavPath) : def.fallbackSec;
     const minSec =
-      def.id === 'beat-5'
-        ? Math.min(metaVideoDurationSec, Math.max(metaVideoDurationSec - 0.1, def.padBeforeSec + audioSec + def.padAfterSec))
+      def.id === 'beat-6'
+        ? Math.min(metaVideoDurationSec - 0.05, Math.max(def.padBeforeSec + audioSec + 0.9, def.padBeforeSec + audioSec + def.padAfterSec))
         : def.padBeforeSec + audioSec + def.padAfterSec;
     const durationFrames = Math.ceil(minSec * FPS);
     const audioStartFrame = Math.round(def.padBeforeSec * FPS);

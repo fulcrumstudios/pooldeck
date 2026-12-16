@@ -1,11 +1,11 @@
 import React from 'react';
 import { Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 
-export const Beat6PhoneAndCta: React.FC<{ durationFrames: number }> = ({ durationFrames }) => {
+export const Beat7PhoneAndCta: React.FC<{ durationFrames: number }> = ({ durationFrames }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const ctaCutFrame = Math.round(durationFrames * 0.46);
+  const ctaCutFrame = Math.round(durationFrames * 0.39);
 
   const phoneEnter = spring({ frame: Math.max(0, frame - 2), fps, config: { damping: 16, stiffness: 90 } });
   const splitOpacity = interpolate(frame, [0, 10, ctaCutFrame - 12, ctaCutFrame + 4], [0, 1, 1, 0], {
@@ -57,7 +57,7 @@ export const Beat6PhoneAndCta: React.FC<{ durationFrames: number }> = ({ duratio
               transform: `translateX(${interpolate(phoneEnter, [0, 1], [-45, 0])}px)`,
               display: 'flex',
               flexDirection: 'column',
-              gap: 20,
+              gap: 18,
             }}
           >
             <div
@@ -75,32 +75,43 @@ export const Beat6PhoneAndCta: React.FC<{ durationFrames: number }> = ({ duratio
             >
               PC ↔ Phone · Zero Backend
             </div>
-            <div style={{ fontSize: 48, fontWeight: 800, color: '#FFFFFF', lineHeight: 1.1, letterSpacing: '-0.025em' }}>
-              Carry your live dashboard to your phone.
+            <div
+              style={{
+                fontSize: 46,
+                fontWeight: 800,
+                color: '#FFFFFF',
+                lineHeight: 1.1,
+                letterSpacing: '-0.025em',
+              }}
+            >
+              Carry your live deck to your phone.
             </div>
-            <div style={{ fontSize: 22, color: '#94A3B8', lineHeight: 1.45 }}>
-              Two-way private Google Drive AppData sync — or scan a compressed, secret-free Instant QR code with zero login.
+            <div style={{ fontSize: 21, color: '#94A3B8', lineHeight: 1.45 }}>
+              Two-way private Google Drive AppData sync — or scan a compact, secret-free Instant QR code with zero login.
             </div>
             <div
               style={{
-                marginTop: 8,
-                width: 560,
-                height: 360,
+                marginTop: 4,
+                width: 484,
+                height: 440,
                 borderRadius: 22,
                 overflow: 'hidden',
-                border: '1.5px solid rgba(148, 163, 184, 0.24)',
-                boxShadow: '0 24px 60px rgba(0, 0, 0, 0.6)',
+                border: '1.5px solid rgba(148, 163, 184, 0.28)',
+                boxShadow: '0 24px 60px rgba(0, 0, 0, 0.65)',
                 position: 'relative',
+                background: '#0F172A',
               }}
             >
+              {/* Exact center crop of the 596x544 QR modal in 1920x1080 09-phone-sync-qr.png */}
               <Img
-                src={staticFile('ui/07-phone-sync-qr.png')}
+                src={staticFile('ui/09-phone-sync-qr.png')}
                 style={{
-                  width: '195%',
-                  height: '195%',
-                  objectFit: 'cover',
-                  objectPosition: '50% 50%',
-                  transform: 'translate(-24.5%, -23%)',
+                  position: 'absolute',
+                  width: 1500,
+                  height: 844,
+                  left: -508,
+                  top: -202,
+                  maxWidth: 'none',
                 }}
               />
             </div>
@@ -129,7 +140,7 @@ export const Beat6PhoneAndCta: React.FC<{ durationFrames: number }> = ({ duratio
               }}
             >
               <Img
-                src={staticFile('ui/08-mobile-deck.png')}
+                src={staticFile('ui/10-mobile-deck.png')}
                 style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'top' }}
               />
             </div>
@@ -189,14 +200,14 @@ export const Beat6PhoneAndCta: React.FC<{ durationFrames: number }> = ({ duratio
 
           <div
             style={{
-              fontSize: 36,
+              fontSize: 34,
               fontWeight: 600,
               color: '#CBD5E1',
               marginBottom: 38,
               letterSpacing: '-0.015em',
             }}
           >
-            Your entire Google AI plan, in one calm view.
+            Every AI subscription you pay for, in one calm view.
           </div>
 
           {/* URL Pill */}
@@ -218,10 +229,19 @@ export const Beat6PhoneAndCta: React.FC<{ durationFrames: number }> = ({ duratio
           </div>
 
           {/* Trust Pills */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 18, color: '#94A3B8', fontSize: 20, fontWeight: 600 }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 18,
+              color: '#94A3B8',
+              fontSize: 20,
+              fontWeight: 600,
+            }}
+          >
             <span style={{ color: '#34D399' }}>● 100% Client-Side</span>
             <span>·</span>
-            <span>Zero Tracking</span>
+            <span>1-Click Session Awareness</span>
             <span>·</span>
             <span>Free &amp; MIT Open Source</span>
           </div>

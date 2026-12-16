@@ -4,16 +4,17 @@ import { CaptionBar } from './components/CaptionBar';
 import { Beat1Hook } from './scenes/Beat1Hook';
 import { Beat2PoolDeck } from './scenes/Beat2PoolDeck';
 import { Beat3TaskRouter } from './scenes/Beat3TaskRouter';
-import { Beat4ColdPoolCoach } from './scenes/Beat4ColdPoolCoach';
-import { Beat5MetaFlowReveal } from './scenes/Beat5MetaFlowReveal';
-import { Beat6PhoneAndCta } from './scenes/Beat6PhoneAndCta';
+import { Beat4SessionAwareness } from './scenes/Beat4SessionAwareness';
+import { Beat5NextMovesCouncil } from './scenes/Beat5NextMovesCouncil';
+import { Beat6MetaFlowReveal } from './scenes/Beat6MetaFlowReveal';
+import { Beat7PhoneAndCta } from './scenes/Beat7PhoneAndCta';
 import type { TimingConfig } from './types';
 
 export const PoolDeckExplainer: React.FC<{ timing: TimingConfig }> = ({ timing }) => {
   const frame = useCurrentFrame();
 
-  // Compute gentle background music envelope: duck softly under narration, swell gracefully on Beat 5 visual savor & outro
-  const beat5 = timing.beats.find((b) => b.id === 'beat-5');
+  // Gentle background music envelope: duck softly under narration, swell gracefully on Beat 6 visual savor & outro
+  const beat6 = timing.beats.find((b) => b.id === 'beat-6');
   const musicVolume = (f: number) => {
     const fadeIn = interpolate(f, [0, 30], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
     const fadeOut = interpolate(f, [timing.totalFrames - 45, timing.totalFrames], [1, 0], {
@@ -21,14 +22,19 @@ export const PoolDeckExplainer: React.FC<{ timing: TimingConfig }> = ({ timing }
       extrapolateRight: 'clamp',
     });
     let baseVol = 0.13;
-    if (beat5) {
-      const swellStart = beat5.startFrame + beat5.audioStartFrame + beat5.audioFrames - 6;
-      const swellEnd = beat5.startFrame + beat5.durationFrames;
-      if (f >= swellStart && f <= swellEnd) {
-        baseVol = interpolate(f, [swellStart, swellStart + 18, swellEnd - 15, swellEnd], [0.13, 0.3, 0.3, 0.14], {
-          extrapolateLeft: 'clamp',
-          extrapolateRight: 'clamp',
-        });
+    if (beat6) {
+      const swellStart = beat6.startFrame + beat6.audioStartFrame + beat6.audioFrames - 6;
+      const swellEnd = beat6.startFrame + beat6.durationFrames;
+      if (f >= swellStart && f <= swellEnd && swellEnd > swellStart + 20) {
+        baseVol = interpolate(
+          f,
+          [swellStart, swellStart + 18, swellEnd - 14, swellEnd],
+          [0.13, 0.3, 0.3, 0.14],
+          {
+            extrapolateLeft: 'clamp',
+            extrapolateRight: 'clamp',
+          }
+        );
       }
     }
     return baseVol * fadeIn * fadeOut;
@@ -49,21 +55,22 @@ export const PoolDeckExplainer: React.FC<{ timing: TimingConfig }> = ({ timing }
         <Audio src={staticFile(timing.musicFile)} volume={musicVolume} loop />
       )}
 
-      {/* 6 Sequenced Story Beats */}
+      {/* 7 Sequenced Story Beats */}
       {timing.beats.map((beat) => (
         <Sequence key={beat.id} from={beat.startFrame} durationInFrames={beat.durationFrames}>
           {beat.id === 'beat-1' && <Beat1Hook durationFrames={beat.durationFrames} />}
           {beat.id === 'beat-2' && <Beat2PoolDeck durationFrames={beat.durationFrames} />}
           {beat.id === 'beat-3' && <Beat3TaskRouter durationFrames={beat.durationFrames} />}
-          {beat.id === 'beat-4' && <Beat4ColdPoolCoach durationFrames={beat.durationFrames} />}
-          {beat.id === 'beat-5' && (
-            <Beat5MetaFlowReveal
+          {beat.id === 'beat-4' && <Beat4SessionAwareness durationFrames={beat.durationFrames} />}
+          {beat.id === 'beat-5' && <Beat5NextMovesCouncil durationFrames={beat.durationFrames} />}
+          {beat.id === 'beat-6' && (
+            <Beat6MetaFlowReveal
               durationFrames={beat.durationFrames}
               hasMetaVideo={timing.hasMetaVideo}
               metaVideoFile={timing.metaVideoFile}
             />
           )}
-          {beat.id === 'beat-6' && <Beat6PhoneAndCta durationFrames={beat.durationFrames} />}
+          {beat.id === 'beat-7' && <Beat7PhoneAndCta durationFrames={beat.durationFrames} />}
 
           {/* Per-Beat Narrator Audio synced cleanly inside its Sequence */}
           {beat.audioFile && (
@@ -81,7 +88,7 @@ export const PoolDeckExplainer: React.FC<{ timing: TimingConfig }> = ({ timing }
         </Sequence>
       ))}
 
-      {/* Subtle 2px Progress Bar at Very Top Edge */}
+      {/* Subtle 3px Progress Bar at Very Top Edge */}
       <div
         style={{
           position: 'absolute',

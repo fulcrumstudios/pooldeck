@@ -8,118 +8,138 @@
   "hasMetaVideo": true,
   "metaVideoFile": "generated/meta-flow-clip.mp4",
   "metaVideoDurationSec": 7.85,
-  "totalFrames": 2112,
-  "totalSeconds": 70.4,
+  "totalFrames": 2932,
+  "totalSeconds": 97.73,
   "beats": [
     {
       "id": "beat-1",
-      "title": "The 11-Bucket Problem",
+      "title": "Multi-Lab Quota Chaos",
       "startFrame": 0,
-      "durationFrames": 288,
+      "durationFrames": 458,
       "audioStartFrame": 9,
-      "audioFrames": 263,
-      "audioSec": 8.737,
+      "audioFrames": 432,
+      "audioSec": 14.39,
       "audioFile": "generated/beat-1.wav",
       "captions": [
         {
           "atRatio": 0,
-          "text": "If you pay for Google AI, you don't have one usage limit."
+          "text": "If you pay for Google AI — plus Codex or Claude — you don't have one limit."
         },
         {
-          "atRatio": 0.42,
-          "text": "You have eleven — all resetting on different timers."
+          "atRatio": 0.4,
+          "text": "You have over a dozen separate pools on different timers."
         },
         {
-          "atRatio": 0.76,
-          "text": "It's way too easy to lose track."
+          "atRatio": 0.72,
+          "text": "It's easy to lose track — or leave your best tools untouched."
         }
       ]
     },
     {
       "id": "beat-2",
-      "title": "One Calm Glance + 1-Click Credit Claim",
-      "startFrame": 288,
-      "durationFrames": 485,
+      "title": "One Calm View + API Value Mode",
+      "startFrame": 458,
+      "durationFrames": 491,
       "audioStartFrame": 8,
-      "audioFrames": 461,
-      "audioSec": 15.35,
+      "audioFrames": 467,
+      "audioSec": 15.56,
       "audioFile": "generated/beat-2.wav",
       "captions": [
         {
           "atRatio": 0,
-          "text": "So I built PoolDeck — a free, local dashboard"
+          "text": "So I built PoolDeck — a free, local command center for every AI plan."
         },
         {
-          "atRatio": 0.26,
-          "text": "putting your whole Google AI plan in one calm view."
+          "atRatio": 0.48,
+          "text": "Flip on API $ Value Mode to see $16.5K/mo in monthly headroom —"
         },
         {
-          "atRatio": 0.52,
-          "text": "Every live gauge, every reset timer —"
-        },
-        {
-          "atRatio": 0.68,
-          "text": "plus a 1-click link to claim monthly credits you might not even know you had."
+          "atRatio": 0.76,
+          "text": "plus live reset timers and one-click credit claims."
         }
       ]
     },
     {
       "id": "beat-3",
-      "title": "Q1: Instant Task Router",
-      "startFrame": 773,
-      "durationFrames": 368,
+      "title": "Instant Task Router + Colab GPU & Flow",
+      "startFrame": 949,
+      "durationFrames": 332,
       "audioStartFrame": 9,
-      "audioFrames": 338,
-      "audioSec": 11.245,
+      "audioFrames": 303,
+      "audioSec": 10.1,
       "audioFile": "generated/beat-3.wav",
       "captions": [
         {
           "atRatio": 0,
-          "text": "Not sure which tool to open? Just type what you're doing —"
+          "text": "Not sure which tool to open? Just type what you're building —"
         },
         {
           "atRatio": 0.34,
-          "text": "like \"generate game icons.\""
+          "text": "like \"veo\" clips or a 4K \"colab\" GPU render."
         },
         {
-          "atRatio": 0.56,
-          "text": "PoolDeck points you to Google Flow — saving your 5-hour Gemini window."
+          "atRatio": 0.64,
+          "text": "PoolDeck checks live balances and routes you to the coolest open pool."
         }
       ]
     },
     {
       "id": "beat-4",
-      "title": "Q2: Cold Pool Coach",
-      "startFrame": 1141,
-      "durationFrames": 401,
+      "title": "One-Click Session Awareness",
+      "startFrame": 1281,
+      "durationFrames": 546,
       "audioStartFrame": 9,
-      "audioFrames": 375,
-      "audioSec": 12.488,
+      "audioFrames": 519,
+      "audioSec": 17.29,
       "audioFile": "generated/beat-4.wav",
       "captions": [
         {
           "atRatio": 0,
-          "text": "Click any pool you're barely using and ask Gemini:"
+          "text": "Click once to make your coding sessions automatically aware of your plan."
         },
         {
-          "atRatio": 0.32,
-          "text": "\"What can I use these credits for on my project?\""
+          "atRatio": 0.31,
+          "text": "Antigravity, Claude Code, Cursor, Gemini CLI & Codex — wired in 1 click."
         },
         {
-          "atRatio": 0.64,
-          "text": "It reads your real balances — like using Flow to make a launch video."
+          "atRatio": 0.58,
+          "text": "Every new session gets a Turn-0 brief with your Flow, Colab & open pools."
         }
       ]
     },
     {
       "id": "beat-5",
-      "title": "Meta Flow Punchline",
-      "startFrame": 1542,
-      "durationFrames": 233,
-      "audioStartFrame": 8,
-      "audioFrames": 146,
-      "audioSec": 4.865,
+      "title": "Multi-Lab Council & Predictive Next Moves",
+      "startFrame": 1827,
+      "durationFrames": 480,
+      "audioStartFrame": 9,
+      "audioFrames": 456,
+      "audioSec": 15.2,
       "audioFile": "generated/beat-5.wav",
+      "captions": [
+        {
+          "atRatio": 0,
+          "text": "Convene a high-effort council across Gemini, Codex & Claude."
+        },
+        {
+          "atRatio": 0.47,
+          "text": "Scan local repos for Next Moves with Where-It-Left-Off briefs —"
+        },
+        {
+          "atRatio": 0.76,
+          "text": "like using idle Flow credits for a 1080p launch reveal clip."
+        }
+      ]
+    },
+    {
+      "id": "beat-6",
+      "title": "Meta Flow Punchline",
+      "startFrame": 2307,
+      "durationFrames": 234,
+      "audioStartFrame": 8,
+      "audioFrames": 175,
+      "audioSec": 5.81,
+      "audioFile": "generated/beat-6.wav",
       "captions": [
         {
           "atRatio": 0,
@@ -132,25 +152,25 @@
       ]
     },
     {
-      "id": "beat-6",
-      "title": "Phone Sync & Open Source CTA",
-      "startFrame": 1775,
-      "durationFrames": 337,
+      "id": "beat-7",
+      "title": "Phone Sync QR & Open Source CTA",
+      "startFrame": 2541,
+      "durationFrames": 391,
       "audioStartFrame": 8,
-      "audioFrames": 276,
-      "audioSec": 9.177,
-      "audioFile": "generated/beat-6.wav",
+      "audioFrames": 327,
+      "audioSec": 10.87,
+      "audioFile": "generated/beat-7.wav",
       "captions": [
         {
           "atRatio": 0,
-          "text": "Sync PC to phone with a QR code or private Google Drive."
+          "text": "Sync desktop to phone with an instant QR code or private Google Drive."
         },
         {
-          "atRatio": 0.42,
-          "text": "No servers, no tracking — free and open source."
+          "atRatio": 0.44,
+          "text": "No backend, no tracking — completely free and open source."
         },
         {
-          "atRatio": 0.76,
+          "atRatio": 0.82,
           "text": "Try PoolDeck at pooldeck.fulcrumstudios.dev"
         }
       ]

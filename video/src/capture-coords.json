@@ -1,0 +1,100 @@
+{
+  "apiToggleBtn": {
+    "left": 1462,
+    "top": 15,
+    "width": 93,
+    "height": 40,
+    "cx": 1508,
+    "cy": 35
+  },
+  "sessionBanner": {
+    "left": 432,
+    "top": 455,
+    "width": 1360,
+    "height": 60,
+    "cx": 1112,
+    "cy": 485
+  },
+  "poolCards": {
+    "antigravity": {
+      "left": 432,
+      "top": 592,
+      "width": 439,
+      "height": 278,
+      "cx": 652,
+      "cy": 731
+    },
+    "partner": {
+      "left": 892,
+      "top": 592,
+      "width": 439,
+      "height": 278,
+      "cx": 1112,
+      "cy": 731
+    },
+    "codex": {
+      "left": 1353,
+      "top": 592,
+      "width": 439,
+      "height": 278,
+      "cx": 1572,
+      "cy": 731
+    },
+    "flow": {
+      "left": 1353,
+      "top": 891,
+      "width": 439,
+      "height": 290,
+      "cx": 1572,
+      "cy": 1036
+    },
+    "colab": {
+      "left": 432,
+      "top": 1202,
+      "width": 439,
+      "height": 284,
+      "cx": 652,
+      "cy": 1344
+    }
+  },
+  "searchInput": {
+    "left": 452,
+    "top": 112,
+    "width": 1320,
+    "height": 45,
+    "cx": 1112,
+    "cy": 135
+  },
+  "routeResult": {
+    "left": 452,
+    "top": 263,
+    "width": 1320,
+    "height": 51,
+    "cx": 1112,
+    "cy": 288
+  },
+  "oneClickBtn": {
+    "left": 460,
+    "top": 300,
+    "width": 300,
+    "height": 43,
+    "cx": 610,
+    "cy": 321
+  },
+  "briefBox": {
+    "left": 480,
+    "top": 560,
+    "width": 1264,
+    "height": 297,
+    "cx": 1112,
+    "cy": 709
+  },
+  "firstMoveCard": {
+    "left": 432,
+    "top": 255,
+    "width": 1360,
+    "height": 530,
+    "cx": 1112,
+    "cy": 520
+  }
+}

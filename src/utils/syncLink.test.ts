@@ -36,6 +36,7 @@ describe('syncLink & Drive cloud sanitization', () => {
     );
     expect(url).toContain('#snapshot=');
     expect(url).not.toContain('AIza-SUPER-SECRET-KEY');
+    expect(url.length).toBeLessThan(2600);
 
     const rawHashValue = url.split('#snapshot=')[1];
     const restored = await decodeSnapshotFromHashValue(rawHashValue);
