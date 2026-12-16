@@ -192,8 +192,10 @@ export async function syncLocalBridgeTelemetry(state: DashboardState, bridgeUrl?
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      tierConfigured: Boolean(state.onboarded),
       selectedTier: state.selectedTier,
       billingDayOfMonth: state.billingDayOfMonth,
+      externalSubscriptions: state.externalSubscriptions,
       creditVault: { activeBalanceUsd: vault.activeBalanceUsd, unclaimedUsd: vault.unclaimedUsd, expiringSoonUsd: vault.expiringSoonUsd, currentMonthClaimed: vault.unclaimedUsd === 0 },
       pools,
     }),

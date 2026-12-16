@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { Coins, DollarSign, LayoutGrid, Moon, Plus, RefreshCw, Sliders, Smartphone, Sparkles, Sun, Wand2, X } from 'lucide-react';
+import { Coins, DollarSign, LayoutGrid, Moon, Plus, RefreshCw, Sliders, Smartphone, Sparkles, Sun, Wand2, X, Zap } from 'lucide-react';
 import { CycleRadar } from './components/CycleRadar';
 import { FeatureFinder } from './components/FeatureFinder';
 import { LoadBalanceSummaryBanner } from './components/LoadBalanceSummaryBanner';
@@ -22,7 +22,15 @@ import {
   postOutcomeEventToBridge,
   syncAllFromLocalBridge,
   syncLivingWorkflowsToBridge,
+  syncLocalBridgeTelemetry,
 } from './utils/localBridge';
+import {
+  fetchSessionAwarenessStatusFromBridge,
+  installSessionAwarenessViaBridge,
+  uninstallSessionAwarenessViaBridge,
+  type SessionAwarenessStatus,
+  type SessionClientId,
+} from './utils/sessionAwarenessBridge';
 import { formatCountdown, formatGb, getPoolResetInfo } from './utils/resetTimers';
 import { decodeSnapshotFromHashValue, mergeSnapshotIntoLocalState } from './utils/syncLink';
 
@@ -72,6 +80,10 @@ export default function App() {
   const [poolSearch, setPoolSearch] = useState('');
   const [selectedFeature, setSelectedFeature] = useState<FeatureRoutingEntry | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [sessionBannerDismissed, setSessionBannerDismissed] = useState(false);
+  const [justSwitchedPlan, setJustSwitchedPlan] = useState(false);
+  const [sessionAwarenessStatus, setSessionAwarenessStatus] = useState<SessionAwarenessStatus | null>(null);
+  const [installingSessionAwareness, setInstallingSessionAwareness] = useState(false);
   const [highlightedPoolId, setHighlightedPoolId] = useState<string | null>(null);
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [quickLogOpen, setQuickLogOpen] = useState(false);
@@ -84,6 +96,69 @@ export default function App() {
   const now = useNow(60_000);
 
   const showToast = useCallback((message: string, undo?: () => void) => setToast({ message, undo }), []);
+
+  const handleRefreshSessionAwareness = useCallback(async () => {
+    const status = await fetchSessionAwarenessStatusFromBridge(
+      useDashboardStore.getState().agySyncConfig.bridgeUrl
+    );
+    setSessionAwarenessStatus((prev) => (status === null && prev === null ? prev : status));
+  }, []);
+
+  const handleInstallSessionAwareness = useCallback(
+    async (clients?: SessionClientId[]) => {
+      setInstallingSessionAwareness(true);
+      try {
+        const latest = useDashboardStore.getState();
+        const res = await installSessionAwarenessViaBridge(latest, {
+          clients,
+          bridgeUrl: latest.agySyncConfig.bridgeUrl,
+        });
+        if (!res) {
+          setActiveTab('integrations');
+          showToast('Local bridge offline — copy the 1-line setup command or start `npm run agy-bridge` in Sync & Setup.');
+          return;
+        }
+        setSessionAwarenessStatus(res.status);
+        const tierLabel = PLAN_TIERS[latest.selectedTier]?.shortName ?? latest.selectedTier;
+        if (res.ok) {
+          showToast(
+            `Sessions are now aware of your ${tierLabel} tools (${res.installedClients?.join(', ') || 'connected'})! Start a new session to see it live.`
+          );
+        } else {
+          const failed = res.results.filter((r) => !r.ok).map((r) => `${r.client}: ${r.error}`);
+          showToast(`Partially wired. Issues: ${failed.join(' · ')}`);
+        }
+      } finally {
+        setInstallingSessionAwareness(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleUninstallSessionAwareness = useCallback(
+    async (clients?: SessionClientId[]) => {
+      setInstallingSessionAwareness(true);
+      try {
+        const res = await uninstallSessionAwarenessViaBridge({
+          clients,
+          bridgeUrl: useDashboardStore.getState().agySyncConfig.bridgeUrl,
+        });
+        if (!res) {
+          showToast('Local bridge offline — run `npm run setup-sessions -- --uninstall` to remove.');
+          return;
+        }
+        setSessionAwarenessStatus(res.status);
+        showToast('Removed PoolDeck SessionStart hooks, MCP entries, and skills cleanly.');
+      } finally {
+        setInstallingSessionAwareness(false);
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    void handleRefreshSessionAwareness();
+  }, [handleRefreshSessionAwareness]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -342,6 +417,65 @@ export default function App() {
 
               {!bannerDismissed && <LoadBalanceSummaryBanner state={fullState} now={now} onOpenOptimizer={() => setActiveTab('advisor')} onDismiss={() => setBannerDismissed(true)} />}
 
+              {!sessionBannerDismissed &&
+                ((sessionAwarenessStatus?.ok &&
+                  sessionAwarenessStatus.detectedCount > 0 &&
+                  !sessionAwarenessStatus.allDetectedAware) ||
+                  (justSwitchedPlan && !sessionAwarenessStatus?.allDetectedAware)) && (
+                  <div className="rounded-2xl border border-violet-500/35 bg-violet-500/10 px-4 py-2.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-2 py-0.5 text-[10px] font-bold text-white shrink-0">
+                        <Zap className="h-2.5 w-2.5" />
+                        Session Awareness
+                      </span>
+                      <span className="text-ink truncate">
+                        Make{' '}
+                        <strong className="font-semibold">
+                          {(() => {
+                            const unwired =
+                              sessionAwarenessStatus?.clients
+                                .filter((c) => c.detected && !c.aware)
+                                .map((c) => c.name) ?? [];
+                            if (unwired.length === 0) return 'your AI coding sessions';
+                            if (unwired.length <= 2) return unwired.join(' & ');
+                            return `${unwired.slice(0, 2).join(', ')} + ${unwired.length - 2} more`;
+                          })()}
+                        </strong>{' '}
+                        aware of your <strong>{tierSpec.shortName}</strong> tools at Turn 0.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {sessionAwarenessStatus?.ok ? (
+                        <button
+                          type="button"
+                          disabled={installingSessionAwareness}
+                          onClick={() => void handleInstallSessionAwareness()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-violet-500 disabled:opacity-50 cursor-pointer"
+                        >
+                          {installingSessionAwareness ? <RefreshCw className="h-3 w-3 animate-spin" /> : <Zap className="h-3 w-3" />}
+                          {installingSessionAwareness ? 'Wiring...' : 'Make Sessions Aware (1 Click)'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('integrations')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-violet-500 cursor-pointer"
+                        >
+                          1-Click Setup →
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="Dismiss session awareness banner"
+                        onClick={() => setSessionBannerDismissed(true)}
+                        className="rounded-lg p-1 text-ink-muted hover:text-ink cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
               <div className="flex flex-wrap items-center gap-1.5">
                 {CATEGORY_FILTERS.map((f) => (
                   <button key={f.id} type="button" onClick={() => setCategoryFilter(f.id)} className={`rounded-xl px-3 py-1 text-xs font-semibold transition cursor-pointer ${categoryFilter === f.id ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950' : 'surface-card text-ink-secondary hover:text-ink'}`}>
@@ -409,7 +543,19 @@ export default function App() {
                 />
               )}
               {activeTab === 'credits' && <CreditsAndRoiView now={now} onNotify={showToast} />}
-              {activeTab === 'integrations' && <IntegrationsView onOpenGeminiAudit={() => setGeminiAuditOpen(true)} onOpenPhoneSync={() => setSyncModalOpen(true)} onNotify={showToast} />}
+              {activeTab === 'integrations' && (
+                <IntegrationsView
+                  now={now}
+                  sessionAwarenessStatus={sessionAwarenessStatus}
+                  installingSessionAwareness={installingSessionAwareness}
+                  onRefreshSessionAwareness={handleRefreshSessionAwareness}
+                  onInstallSessionAwareness={handleInstallSessionAwareness}
+                  onUninstallSessionAwareness={handleUninstallSessionAwareness}
+                  onOpenGeminiAudit={() => setGeminiAuditOpen(true)}
+                  onOpenPhoneSync={() => setSyncModalOpen(true)}
+                  onNotify={showToast}
+                />
+              )}
             </Suspense>
           )}
         </main>
@@ -424,7 +570,16 @@ export default function App() {
             billingDay={billingDayOfMonth}
             familySharing={familySharingEnabled}
             familyCount={familyMemberCount}
-            onApply={(opts) => { useDashboardStore.getState().selectTier(opts.tierId, { ...opts, completeOnboarding: true }); showToast(`Switched to ${PLAN_TIERS[opts.tierId].name}.`); }}
+            onApply={(opts) => {
+              useDashboardStore.getState().selectTier(opts.tierId, { ...opts, completeOnboarding: true });
+              setJustSwitchedPlan(true);
+              setSessionBannerDismissed(false);
+              void syncLocalBridgeTelemetry(
+                useDashboardStore.getState(),
+                useDashboardStore.getState().agySyncConfig.bridgeUrl
+              ).then(() => handleRefreshSessionAwareness());
+              showToast(`Switched to ${PLAN_TIERS[opts.tierId].name}.`);
+            }}
             onLoadDemo={() => { useDashboardStore.getState().loadDemoProfile(); showToast('Loaded Ultra 20x demo profile.'); }}
             onClose={() => setPlanModalOpen(false)}
           />

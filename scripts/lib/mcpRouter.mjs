@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { getTierCapabilitySpec } from './sessionBrief.mjs';
 
 const ROUTING_CONFIG = JSON.parse(fs.readFileSync(new URL('../../src/data/routingRules.json', import.meta.url), 'utf8'));
 const JULES_SUNSET_ISO = '2026-12-31T23:59:59Z';
@@ -7,6 +8,8 @@ const DAY_MS = 24 * 3600 * 1000;
 const POOL_ROWS = [
   ['antigravity', 'Antigravity (Gemini Models)', 'AGY Gemini', 'dual_percent', 'https://antigravity.google/', '%', 100],
   ['antigravity-partner', 'Antigravity (Claude & GPT)', 'AGY Claude/GPT', 'dual_percent', 'https://antigravity.google/', '%', 100],
+  ['openai-codex', 'OpenAI Codex · GPT-6.3-Astra', 'Codex Astra', 'dual_percent', 'https://chatgpt.com/codex/settings/usage', '%', 100],
+  ['claude-code', 'Claude Code · Anthropic Direct', 'Claude Code', 'dual_percent', 'https://claude.ai/settings/usage', '%', 100],
   ['gemini-app', 'Gemini App & Web', 'Gemini App', 'dual_percent', 'https://gemini.google.com/app', '%', 100],
   ['google-flow', 'Google Flow Credits', 'Google Flow', 'numeric_credits', 'https://labs.google/fx/tools/flow', 'credits', 25000],
   ['google-colab', 'Google Colab Compute Units', 'Colab GPU', 'numeric_credits', 'https://colab.research.google.com/', 'CU', 2000],
@@ -26,10 +29,38 @@ const DEFAULT_POOL_META = Object.fromEntries(
   ])
 );
 
+function getTierDefaultLimits(state, poolId) {
+  const tier = getTierCapabilitySpec(state?.selectedTier);
+  if (!tier) return null;
+  if (poolId === 'google-flow') return { limit: tier.flowMonthlyCredits };
+  if (poolId === 'google-colab') return { limit: tier.colabDefaultCu };
+  if (poolId === 'jules') return { limit: tier.julesDailyTasks };
+  if (poolId === 'notebooklm') return { limit: tier.notebookLmAudioDailyApprox };
+  if (poolId === 'gemini-cli') return { limit: tier.geminiCliDailyRequests };
+  if (poolId === 'cloud-credits') return { limit: tier.cloudMonthlyCreditUsd };
+  if (poolId === 'google-one-storage') return { limit: tier.storageGb };
+  return null;
+}
+
 export function getMergedPool(state, poolId) {
   const base = DEFAULT_POOL_META[poolId];
   const stored = state?.pools?.[poolId];
-  return base || stored ? { id: poolId, visible: true, ...(base || {}), ...(stored || {}) } : null;
+  if (!base && !stored) return null;
+  const tierPatch = getTierDefaultLimits(state, poolId);
+  const ext = state?.externalSubscriptions;
+  let defaultVisible = true;
+  if (poolId === 'openai-codex') {
+    defaultVisible = typeof ext?.codexEnabled === 'boolean' ? ext.codexEnabled : Boolean(stored?.visible === true || stored?.verifiedSource === 'codex_local_live');
+  } else if (poolId === 'claude-code') {
+    defaultVisible = typeof ext?.claudeEnabled === 'boolean' ? ext.claudeEnabled : Boolean(stored?.visible === true || stored?.verifiedSource === 'claude_local_activity');
+  }
+  return {
+    id: poolId,
+    ...(base || {}),
+    ...(tierPatch || {}),
+    ...(stored || {}),
+    visible: poolId === 'openai-codex' || poolId === 'claude-code' ? defaultVisible : stored?.visible !== undefined ? stored.visible : defaultVisible,
+  };
 }
 
 function daysUntilBillingDay(billingDay, now = new Date()) {

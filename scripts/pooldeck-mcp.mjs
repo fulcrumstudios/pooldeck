@@ -11,6 +11,7 @@ import { collectMultiProviderTelemetry } from './providers/normalize.mjs';
 import { scanAllowlistedLocalProjects } from './lib/projectScanner.mjs';
 import { appendOutcomeEvent, readOutcomeEvents, readPlaybookPolicy, runMetaCoachAnalysis } from './lib/metaCoachCore.mjs';
 import { inspectCouncilAvailability, readWorkflowsStore, writeWorkflowsStore } from './lib/metaCouncilRunner.mjs';
+import { buildSessionBrief } from './lib/sessionBrief.mjs';
 
 const SERVER_INFO = { name: 'pooldeck-mcp', version: '5.0.0' };
 const PROTOCOL_VERSION = '2024-11-05';
@@ -44,6 +45,7 @@ const TOOLS = [
 const RESOURCES = [
   { uri: 'pooldeck://status', name: 'PoolDeck Live Subscription Telemetry', description: 'Secret-free JSON snapshot of live pool balances and flags.', mimeType: 'application/json' },
   { uri: 'pooldeck://recipes', name: 'PoolDeck Multi-Pool Workflow Recipes', description: 'Available multi-pool workflow recipes.', mimeType: 'application/json' },
+  { uri: 'pooldeck://session-brief', name: 'PoolDeck Session Capability Brief', description: 'Compact summary of tools and quotas already included in this user\'s AI plan(s).', mimeType: 'text/plain' },
 ];
 
 const okText = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
@@ -74,7 +76,8 @@ function buildStatusSummary(state, agyStatus) {
       flagNote: flag?.note || null,
     };
   }
-  return { selectedTier: state.selectedTier, billingDayOfMonth: state.billingDayOfMonth, agyTelemetrySource: agyStatus, stateFile: getTelemetryStatePath(), stateUpdatedAt: state.updatedAt, pools, reminders: computeClaimRemindersForMcp(state) };
+  const brief = buildSessionBrief(state);
+  return { selectedTier: state.selectedTier, tierConfigured: brief.tierConfigured, billingDayOfMonth: state.billingDayOfMonth, agyTelemetrySource: agyStatus, stateFile: getTelemetryStatePath(), stateUpdatedAt: state.updatedAt, sessionBrief: brief.text, pools, reminders: computeClaimRemindersForMcp(state) };
 }
 
 const HANDLERS = {
@@ -191,7 +194,10 @@ const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
 async function handleRequest({ id, method, params }) {
   if (id == null) return;
   try {
-    if (method === 'initialize') return send({ jsonrpc: '2.0', id, result: { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : PROTOCOL_VERSION, serverInfo: SERVER_INFO, capabilities: { tools: { listChanged: false }, resources: { subscribe: false, listChanged: false } } } });
+    if (method === 'initialize') {
+      const brief = buildSessionBrief(await readTelemetryState());
+      return send({ jsonrpc: '2.0', id, result: { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : PROTOCOL_VERSION, serverInfo: SERVER_INFO, instructions: brief.text, capabilities: { tools: { listChanged: false }, resources: { subscribe: false, listChanged: false } } } });
+    }
     if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} });
     if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
     if (method === 'tools/call') {
@@ -207,6 +213,10 @@ async function handleRequest({ id, method, params }) {
       }
       if (uri === 'pooldeck://recipes') {
         return send({ jsonrpc: '2.0', id, result: { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify({ recipes: listRecipesMeta() }, null, 2) }] } });
+      }
+      if (uri === 'pooldeck://session-brief') {
+        const brief = buildSessionBrief(await readTelemetryState());
+        return send({ jsonrpc: '2.0', id, result: { contents: [{ uri, mimeType: 'text/plain', text: brief.text }] } });
       }
       return send({ jsonrpc: '2.0', id, error: { code: -32002, message: `Unknown resource URI: ${uri}` } });
     }

@@ -39,12 +39,32 @@ export function createEmptyTelemetryState() {
   return {
     schemaVersion: 2,
     updatedAt: null,
+    tierConfigured: false,
     selectedTier: 'ai_ultra_20x',
     billingDayOfMonth: 15,
+    externalSubscriptions: null,
     pools: {},
     creditVault: { activeBalanceUsd: 0, unclaimedUsd: 0, expiringSoonUsd: 0, currentMonthClaimed: false },
     poolFlags: {},
     agentLogs: [],
+  };
+}
+
+const VALID_CLAUDE_TIERS = new Set(['pro', 'max_5x', 'max_20x']);
+const VALID_CODEX_TIERS = new Set(['plus', 'pro']);
+
+function sanitizeExternalSubscriptions(raw, fallback) {
+  if (!raw || typeof raw !== 'object') {
+    return fallback && typeof fallback === 'object' ? fallback : null;
+  }
+  const base = fallback && typeof fallback === 'object'
+    ? fallback
+    : { claudeEnabled: false, claudeTier: 'pro', codexEnabled: false, codexTier: 'plus' };
+  return {
+    claudeEnabled: typeof raw.claudeEnabled === 'boolean' ? raw.claudeEnabled : Boolean(base.claudeEnabled),
+    claudeTier: VALID_CLAUDE_TIERS.has(raw.claudeTier) ? raw.claudeTier : base.claudeTier || 'pro',
+    codexEnabled: typeof raw.codexEnabled === 'boolean' ? raw.codexEnabled : Boolean(base.codexEnabled),
+    codexTier: VALID_CODEX_TIERS.has(raw.codexTier) ? raw.codexTier : base.codexTier || 'plus',
   };
 }
 
@@ -77,10 +97,13 @@ export async function readTelemetryState(filePath = getTelemetryStatePath()) {
   try {
     const parsed = JSON.parse(await fs.readFile(filePath, 'utf8'));
     if (!parsed || typeof parsed !== 'object') return createEmptyTelemetryState();
+    const parsedPools = parsed.pools && typeof parsed.pools === 'object' ? parsed.pools : {};
+    const inferredConfigured = Boolean(parsed.updatedAt || Object.keys(parsedPools).length > 0);
     return {
       ...createEmptyTelemetryState(),
       ...parsed,
-      pools: parsed.pools && typeof parsed.pools === 'object' ? parsed.pools : {},
+      tierConfigured: typeof parsed.tierConfigured === 'boolean' ? parsed.tierConfigured : inferredConfigured,
+      pools: parsedPools,
       poolFlags: parsed.poolFlags && typeof parsed.poolFlags === 'object' ? parsed.poolFlags : {},
       agentLogs: Array.isArray(parsed.agentLogs) ? parsed.agentLogs.slice(0, 40) : [],
     };
@@ -178,8 +201,15 @@ async function mergeTelemetryPatchUnlocked(patch, filePath) {
     ...current,
     schemaVersion: 2,
     updatedAt: nowIso,
+    tierConfigured:
+      typeof sp.tierConfigured === 'boolean'
+        ? sp.tierConfigured
+        : typeof sp.selectedTier === 'string'
+          ? true
+          : Boolean(current.tierConfigured),
     selectedTier: typeof sp.selectedTier === 'string' ? sp.selectedTier : current.selectedTier,
     billingDayOfMonth: typeof sp.billingDayOfMonth === 'number' ? Math.round(clamp(sp.billingDayOfMonth, 1, 31)) : current.billingDayOfMonth,
+    externalSubscriptions: sanitizeExternalSubscriptions(sp.externalSubscriptions, current.externalSubscriptions),
     creditVault: cv
       ? {
           ...current.creditVault,

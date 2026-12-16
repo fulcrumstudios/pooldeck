@@ -63,7 +63,7 @@ Anchored to SemiAnalysis's 2026 API-list-price benchmark (**`$10,436/mo` / `52.2
 ### 3. Live Sync Across Desktop, Browser, Coding Agents & Phone
 - **Live Antigravity CLI Sync (`npm run agy-bridge` or Zero-Clone One-Liner):** Pulls exact 5h/weekly fractions & ISO reset times from the official `agy usage --json` CLI, with optional 5-minute auto-sync & refill browser notifications — plus zero-daemon paste and phone screenshot OCR sync.
 - **Companion Chrome Extension v2.2 (MV3, `extension/`):** Strictly read-only extension that passively captures live balances whenever you visit **`flow.google.com`**, **`labs.google`**, **`aistudio.google.com`**, **`gemini.google.com`**, **`jules.google.com`**, or **`notebooklm.google.com`** — plus opt-in `optional_host_permissions` for **`claude.ai/settings/usage`** and **`chatgpt.com`** right from the toolbar HUD. Grab the prebuilt `.zip` from [GitHub Releases](https://github.com/fulcrumstudios/pooldeck/releases/latest) or see [`extension/STORE_LISTING.md`](extension/STORE_LISTING.md).
-- **Closed-Loop Local MCP Server (`npm run pooldeck-mcp`) + 3 Cooperating Skills:** Zero-dependency stdio JSON-RPC 2.0 MCP server exposing **11 tools** (`pooldeck_status`, `pooldeck_route_task`, `pooldeck_log_usage`, `pooldeck_workflow_recipe`, `pooldeck_claim_reminders`, `pooldeck_project_signals`, `pooldeck_next_moves`, `pooldeck_record_card_outcome`, `pooldeck_meta_review`, `pooldeck_council_brief`, and `pooldeck_save_workflow_update`) to Antigravity, Claude Code, Cursor, and Gemini CLI — paired with [`skills/pooldeck-router/SKILL.md`](skills/pooldeck-router/SKILL.md), [`skills/pooldeck-prompt-agent/SKILL.md`](skills/pooldeck-prompt-agent/SKILL.md), and [`skills/pooldeck-prompt-meta/SKILL.md`](skills/pooldeck-prompt-meta/SKILL.md).
+- **One-Click Session Awareness (`npm run setup-sessions` / 1-Click UI Button + `pooldeck-mcp`):** Automatically teaches every new **Antigravity**, **Claude Code**, **Cursor**, **Gemini CLI**, and **OpenAI Codex** session about the better tools already included in your active plan at Turn 0 via a fast (~15ms, ~100-token) `SessionStart` capability brief hook (`scripts/session-brief-hook.mjs`), MCP `initialize.instructions` + `pooldeck://session-brief`, and PoolDeck's **11 MCP tools** + 3 cooperating skills (`pooldeck-router`, `pooldeck-prompt-agent`, `pooldeck-prompt-meta`) — plus a shareable Antigravity plugin bundle in [`plugin/`](plugin/). Atomic config merging with `.bak-pooldeck` backups and 1-click disconnect.
 - **1-Tap Google Drive `appDataFolder` Sync + Zero-Login Phone QR + PWA:** Sync PC ↔ Phone via Google's private non-sensitive `drive.appdata` scope (production-verified, zero backend database, API keys always stripped, see [`privacy.html`](public/privacy.html)) or transfer a compressed snapshot instantly via camera QR (`#snapshot=...`).
 - **"Ask My Gemini" Missing-Data Auto-Fill Bridge:** Generates a strict anti-hallucination prompt for your personal Gemini (`@Gmail` receipts + optional Mariner) to fill unverified perks, renewal day, or past credit claims through a reviewable diff modal.
 
@@ -110,6 +110,7 @@ npm run test:run
 npm run build
 npm run build:extension
 npm run pooldeck-mcp
+npm run setup-sessions
 ```
 
 ---

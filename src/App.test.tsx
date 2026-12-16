@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { buildDemoUltraState } from './data/plans';
 import { useDashboardStore } from './store/useDashboardStore';
@@ -73,5 +73,94 @@ describe('PoolDeck App E2E UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
     expect(useDashboardStore.getState().pools['antigravity'].primaryRemainingPct).toBe(12);
+  });
+
+  it('supports One-Click Session Awareness banner on Pool Deck and live Turn-0 preview in Sync & Setup', async () => {
+    const unwiredStatus = {
+      ok: true,
+      allDetectedAware: false,
+      detectedCount: 2,
+      awareCount: 0,
+      tierConfigured: true,
+      selectedTier: 'ai_ultra_20x',
+      briefPreview: '[PoolDeck Session Brief · Google AI Ultra (20x)]\nAction: call `pooldeck_route_task`.',
+      briefTokensEstimate: 95,
+      detectedTools: { hasColabMcp: true, hasGeminiApiPlugin: true },
+      runtimeReady: true,
+      clients: [
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          mechanisms: ['MCP Server', 'SessionStart Hook', '3 Skills'],
+          detail: 'Injects brief at Turn 0',
+          detected: true,
+          mcpConfigured: false,
+          hookConfigured: false,
+          skillsInstalled: false,
+          aware: false,
+        },
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          mechanisms: ['MCP Server', 'SessionStart Hook', '3 Skills'],
+          detail: 'Injects brief on startup',
+          detected: true,
+          mcpConfigured: false,
+          hookConfigured: false,
+          skillsInstalled: false,
+          aware: false,
+        },
+      ],
+    };
+
+    const wiredStatus = {
+      ...unwiredStatus,
+      allDetectedAware: true,
+      awareCount: 2,
+      clients: unwiredStatus.clients.map((c) => ({
+        ...c,
+        mcpConfigured: true,
+        hookConfigured: true,
+        skillsInstalled: true,
+        aware: true,
+      })),
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/session-awareness/status')) {
+          return new Response(JSON.stringify(unwiredStatus), { status: 200 });
+        }
+        if (url.endsWith('/pool-telemetry')) {
+          return new Response(JSON.stringify({ ok: true, state: { schemaVersion: 2, pools: {}, poolFlags: {} } }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith('/session-awareness/install')) {
+          return new Response(
+            JSON.stringify({ ok: true, installedClients: ['antigravity', 'claude'], results: [], status: wiredStatus }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: false }), { status: 404 });
+      })
+    );
+
+    try {
+      useDashboardStore.getState().loadDemoProfile();
+      render(<App />);
+
+      const oneClickBtn = await screen.findByRole('button', { name: /Make Sessions Aware \(1 Click\)/i });
+      fireEvent.click(oneClickBtn);
+      expect(await screen.findByText(/Sessions are now aware of your Ultra 20x tools/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Sync & Setup/i }));
+      expect(await screen.findByLabelText(/One-Click Session Awareness/i)).toBeInTheDocument();
+      expect(screen.getByText(/What Every New Session Sees at Turn 0/i)).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

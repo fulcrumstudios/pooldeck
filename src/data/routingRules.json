@@ -148,6 +148,12 @@
           "reasonPattern": "Independent partner-model pool ({{status}}) — great interactive fallback while preserving AGY Gemini weekly headroom."
         },
         {
+          "poolId": "openai-codex",
+          "toolHint": "OpenAI Codex · GPT-6.3-Astra",
+          "basePriority": 82,
+          "reasonPattern": "Standalone OpenAI Codex subscription ({{status}}) — strong for regression tests and edge-case audits."
+        },
+        {
           "poolId": "antigravity",
           "toolHint": "Antigravity · Gemini 4 Hydrogen",
           "basePriority": 76,
@@ -185,6 +191,18 @@
           "toolHint": "Antigravity · Gemini 4 Neon / Hydrogen",
           "basePriority": 85,
           "reasonPattern": "Primary agentic multi-file coding & live browser verification ({{status}})."
+        },
+        {
+          "poolId": "openai-codex",
+          "toolHint": "OpenAI Codex · GPT-6.3-Astra",
+          "basePriority": 83,
+          "reasonPattern": "Independent OpenAI Codex quota ({{status}}) — ideal for cross-lab diff audits and deep debugging."
+        },
+        {
+          "poolId": "claude-code",
+          "toolHint": "Claude Code · Anthropic Direct (Opus/Sonnet 5.5)",
+          "basePriority": 79,
+          "reasonPattern": "Standalone Anthropic Claude subscription ({{status}}) — separate from Google-hosted Antigravity 3P."
         },
         {
           "poolId": "gemini-cli",

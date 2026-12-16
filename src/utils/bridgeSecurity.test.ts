@@ -12,6 +12,11 @@ import {
   runHighEffortCouncilViaBridge,
   syncLocalBridgeTelemetry,
 } from './localBridge';
+import {
+  fetchSessionAwarenessStatusFromBridge,
+  installSessionAwarenessViaBridge,
+  uninstallSessionAwarenessViaBridge,
+} from './sessionAwarenessBridge';
 import { polishTopNextMoveCards } from './aiAdvisor';
 // @ts-expect-error ESM script module without TS declaration
 import { parseAgyUsageJson } from '../../scripts/providers/normalize.mjs';
@@ -69,6 +74,9 @@ describe('bridge fetch helpers never contact non-loopback URLs', () => {
     ).toBeNull();
     expect(await syncLocalBridgeTelemetry(state, evil)).toBeNull();
     expect(await clearBridgePoolFlags(['cloud-credits'], evil)).toBe(false);
+    expect(await fetchSessionAwarenessStatusFromBridge(evil)).toBeNull();
+    expect(await installSessionAwarenessViaBridge(state, { bridgeUrl: evil })).toBeNull();
+    expect(await uninstallSessionAwarenessViaBridge({ bridgeUrl: evil })).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

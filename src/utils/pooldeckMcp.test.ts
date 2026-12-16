@@ -16,6 +16,7 @@ class StdioMcpHarness {
         ...process.env,
         POOLDECK_STATE_FILE: stateFile,
         POOLDECK_DISABLE_LIVE_AGY: '1',
+        POOLDECK_DISABLE_LOCAL_PROVIDERS: '1',
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -87,8 +88,10 @@ describe('pooldeck-mcp stdio server & telemetry store', () => {
     const mcp = new StdioMcpHarness(stateFile);
     try {
       const initResp = await mcp.request('initialize', { protocolVersion: '2024-11-05' });
-      const initResult = initResp.result as { serverInfo: { name: string } };
+      const initResult = initResp.result as { serverInfo: { name: string }; instructions?: string };
       expect(initResult.serverInfo.name).toBe('pooldeck-mcp');
+      expect(initResult.instructions).toContain('Google AI Ultra (20x)');
+      expect(initResult.instructions).toContain('pooldeck_route_task');
 
       const toolsResp = await mcp.request('tools/list');
       const tools = (toolsResp.result as { tools: Array<{ name: string }> }).tools;
@@ -166,11 +169,70 @@ describe('pooldeck-mcp stdio server & telemetry store', () => {
       );
       expect(remindersJson.reminderCount).toBeGreaterThanOrEqual(2);
 
-      // 6. Resource reads work cleanly
+      // 6. Resource reads work cleanly (recipes + live session-brief)
       const resResp = await mcp.request('resources/read', { uri: 'pooldeck://recipes' });
       const resContents = (resResp.result as { contents: Array<{ text: string }> }).contents;
       const recipesMeta = JSON.parse(resContents[0].text);
       expect(recipesMeta.recipes.length).toBeGreaterThanOrEqual(5);
+
+      const briefRes = await mcp.request('resources/read', { uri: 'pooldeck://session-brief' });
+      const briefContents = (briefRes.result as { contents: Array<{ text: string; mimeType: string }> }).contents;
+      expect(briefContents[0].mimeType).toBe('text/plain');
+      expect(briefContents[0].text).toContain('[PoolDeck Session Brief');
+    } finally {
+      await mcp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('respects AI Pro tier limits and routes coding reviews to opt-in Codex when AGY pools are depleted', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-mcp-pro-'));
+    const stateFile = path.join(tmpDir, 'live-state.json');
+
+    await fs.writeFile(
+      stateFile,
+      JSON.stringify({
+        schemaVersion: 2,
+        updatedAt: '2026-12-15T10:00:00Z',
+        tierConfigured: true,
+        selectedTier: 'ai_pro',
+        billingDayOfMonth: 10,
+        externalSubscriptions: {
+          codexEnabled: true,
+          codexTier: 'plus',
+          claudeEnabled: false,
+          claudeTier: 'pro',
+        },
+        pools: {
+          antigravity: { primaryRemainingPct: 0, weeklyRemainingPct: 0 },
+          'antigravity-partner': { primaryRemainingPct: 0, weeklyRemainingPct: 0 },
+          'openai-codex': { primaryRemainingPct: 100, weeklyRemainingPct: 85, visible: true },
+        },
+        creditVault: { activeBalanceUsd: 10, unclaimedUsd: 0, expiringSoonUsd: 0 },
+        poolFlags: {},
+        agentLogs: [],
+      }),
+      'utf8'
+    );
+
+    const mcp = new StdioMcpHarness(stateFile);
+    try {
+      const statusResp = await mcp.request('tools/call', { name: 'pooldeck_status', arguments: { refreshAgy: false } });
+      const statusJson = JSON.parse(
+        ((statusResp.result as { content: Array<{ text: string }> }).content[0] ?? {}).text
+      );
+      // Must report AI Pro's 1,000 Flow credits — never Ultra 20x's 25,000!
+      expect(statusJson.pools['google-flow'].limit).toBe(1000);
+      expect(statusJson.sessionBrief).toContain('Google AI Pro + Codex Plus');
+
+      const routeResp = await mcp.request('tools/call', {
+        name: 'pooldeck_route_task',
+        arguments: { task: 'refactor architecture and code review' },
+      });
+      const routeJson = JSON.parse(
+        ((routeResp.result as { content: Array<{ text: string }> }).content[0] ?? {}).text
+      );
+      expect(routeJson.best.poolId).toBe('openai-codex');
     } finally {
       await mcp.close();
       await fs.rm(tmpDir, { recursive: true, force: true });

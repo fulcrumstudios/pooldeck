@@ -8,6 +8,7 @@
     "dev": "vite",
     "agy-bridge": "node scripts/agy-bridge.mjs",
     "pooldeck-mcp": "node scripts/pooldeck-mcp.mjs",
+    "setup-sessions": "node scripts/setup-session-awareness.mjs",
     "build:extension": "node scripts/build-extension.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",

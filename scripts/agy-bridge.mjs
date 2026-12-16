@@ -29,6 +29,11 @@ import {
   runHighEffortCouncil,
   writeWorkflowsStore,
 } from './lib/metaCouncilRunner.mjs';
+import {
+  inspectSessionAwareness,
+  installSessionAwareness,
+  uninstallSessionAwareness,
+} from './lib/sessionAwarenessInstaller.mjs';
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.POOLDECK_BRIDGE_PORT || 47321);
@@ -124,7 +129,7 @@ const ROUTES = {
     version: '5.0.0',
     service: 'pooldeck-agy-bridge',
     command: `${AGY_BIN} usage --json`,
-    features: ['sync', 'agy-usage', 'agy-chat', 'pool-telemetry', 'multi-provider-usage', 'project-signals', 'prompt-outcomes', 'meta-review', 'meta-council', 'living-workflows'],
+    features: ['sync', 'agy-usage', 'agy-chat', 'pool-telemetry', 'multi-provider-usage', 'project-signals', 'prompt-outcomes', 'meta-review', 'meta-council', 'living-workflows', 'session-awareness'],
   }),
   'GET /sync': async ({ url }) => {
     const force = url.searchParams.get('force') === '1';
@@ -156,6 +161,24 @@ const ROUTES = {
   'GET /pool-telemetry': async () => readTelemetryState(),
   'POST /pool-telemetry': async ({ body }) => ({ ok: true, state: await mergeTelemetryPatch(body) }),
   'POST /pool-telemetry/clear-flags': async ({ body }) => ({ ok: true, state: await clearPoolFlags(Array.isArray(body.poolIds) ? body.poolIds : []) }),
+  'GET /session-awareness/status': async () => inspectSessionAwareness(),
+  'POST /session-awareness/install': async ({ req, body }) => {
+    if (!String(req.headers['content-type'] || '').toLowerCase().includes('application/json')) {
+      throw Object.assign(new Error('Content-Type must be application/json.'), { status: 415 });
+    }
+    return installSessionAwareness({
+      clients: Array.isArray(body.clients) ? body.clients : undefined,
+      selectedTier: typeof body.selectedTier === 'string' ? body.selectedTier : undefined,
+      billingDayOfMonth: typeof body.billingDayOfMonth === 'number' ? body.billingDayOfMonth : undefined,
+      externalSubscriptions: body.externalSubscriptions && typeof body.externalSubscriptions === 'object' ? body.externalSubscriptions : undefined,
+    });
+  },
+  'POST /session-awareness/uninstall': async ({ req, body }) => {
+    if (!String(req.headers['content-type'] || '').toLowerCase().includes('application/json')) {
+      throw Object.assign(new Error('Content-Type must be application/json.'), { status: 415 });
+    }
+    return uninstallSessionAwareness({ clients: Array.isArray(body.clients) ? body.clients : undefined });
+  },
   'POST /prompt-outcomes': async ({ body }) => ({ ok: true, event: await appendOutcomeEvent(body) }),
   'GET /meta-review': async () => {
     const [events, policy, snapshots] = await Promise.all([readOutcomeEvents(), readPlaybookPolicy(), readPolicySnapshots()]);
@@ -207,7 +230,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const body = req.method === 'POST' ? await readJsonBody(req) : null;
-    const out = await handler({ url, body });
+    const out = await handler({ req, url, body });
     writeJson(res, 200, out, origin);
   } catch (err) {
     const status = typeof err?.status === 'number' ? err.status : req.method === 'POST' ? 400 : 500;

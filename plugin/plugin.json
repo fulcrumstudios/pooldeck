@@ -1,0 +1,18 @@
+{
+  "name": "pooldeck",
+  "displayName": "PoolDeck",
+  "version": "1.0.0",
+  "description": "Make coding sessions automatically aware of every AI tool and quota pool already included in your Google AI, OpenAI Codex, and Anthropic Claude plans.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Fulcrum Studios",
+    "url": "https://fulcrumstudios.dev"
+  },
+  "homepage": "https://pooldeck.fulcrumstudios.dev/",
+  "repository": "https://github.com/fulcrumstudios/pooldeck",
+  "suggestedPrompts": [
+    "Check my live PoolDeck quotas and tell me which open pools I should use today",
+    "Route this task to the best included tool in my plan before running it",
+    "Show my top 3 Next Moves across my projects using my highest-surplus subscriptions"
+  ]
+}

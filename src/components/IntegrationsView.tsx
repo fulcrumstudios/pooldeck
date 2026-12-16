@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Cloud, Copy, Download, RefreshCw, Terminal, Upload } from 'lucide-react';
+import { Cloud, Download, RefreshCw, Terminal, Upload } from 'lucide-react';
 import { useDashboardStore } from '../store/useDashboardStore';
+import { McpServerCard } from './McpServerCard';
 import { extractUsageFromScreenshot } from '../utils/aiAdvisor';
 import { getSessionGeminiApiKey } from '../utils/geminiClient';
 import {
@@ -14,15 +15,32 @@ import {
   syncStateWithDriveAppData,
 } from '../utils/googleOAuth';
 import { downloadTextFile, exportDashboardJson, parseDashboardBackupJson, parseGcpBillingCsv } from '../utils/importers';
-import { parseAgyUsageOutput, syncAllFromLocalBridge } from '../utils/localBridge';
+import { parseAgyUsageOutput, syncAllFromLocalBridge, syncLocalBridgeTelemetry } from '../utils/localBridge';
+import type { SessionAwarenessStatus, SessionClientId } from '../utils/sessionAwarenessBridge';
 
 interface IntegrationsViewProps {
+  now: Date;
+  sessionAwarenessStatus: SessionAwarenessStatus | null;
+  installingSessionAwareness: boolean;
+  onRefreshSessionAwareness: () => Promise<void>;
+  onInstallSessionAwareness: (clients?: SessionClientId[]) => Promise<void>;
+  onUninstallSessionAwareness: (clients?: SessionClientId[]) => Promise<void>;
   onOpenGeminiAudit: () => void;
   onOpenPhoneSync: () => void;
   onNotify: (msg: string) => void;
 }
 
-export function IntegrationsView({ onOpenGeminiAudit, onOpenPhoneSync, onNotify }: IntegrationsViewProps) {
+export function IntegrationsView({
+  now,
+  sessionAwarenessStatus,
+  installingSessionAwareness,
+  onRefreshSessionAwareness,
+  onInstallSessionAwareness,
+  onUninstallSessionAwareness,
+  onOpenGeminiAudit,
+  onOpenPhoneSync,
+  onNotify,
+}: IntegrationsViewProps) {
   const state = useDashboardStore();
   const actions = useDashboardStore.getState();
   const [bridgeInput, setBridgeInput] = useState(state.agySyncConfig.bridgeUrl);
@@ -109,7 +127,24 @@ export function IntegrationsView({ onOpenGeminiAudit, onOpenPhoneSync, onNotify 
 
   return (
     <div className="space-y-4 text-xs">
-      {/* 1. Local Multi-Provider Bridge & Subscriptions */}
+      {/* 1. One-Click Session Awareness (MCP + SessionStart Hook + Skills) */}
+      <McpServerCard
+        state={state}
+        now={now}
+        activeFlagCount={Object.values(state.poolFlags ?? {}).filter((f) => f.depleted).length}
+        sessionAwarenessStatus={sessionAwarenessStatus}
+        installingSessionAwareness={installingSessionAwareness}
+        onRefreshSessionAwareness={onRefreshSessionAwareness}
+        onInstallSessionAwareness={onInstallSessionAwareness}
+        onUninstallSessionAwareness={onUninstallSessionAwareness}
+        onSyncNow={async () => {
+          const merged = await syncLocalBridgeTelemetry(useDashboardStore.getState(), bridgeInput);
+          if (merged) actions.applyBridgeTelemetryMerge(merged);
+        }}
+        onNotify={onNotify}
+      />
+
+      {/* 2. Local Multi-Provider Bridge & Subscriptions */}
       <section className="surface-card rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -172,15 +207,9 @@ export function IntegrationsView({ onOpenGeminiAudit, onOpenPhoneSync, onNotify 
         </div>
       </section>
 
-      {/* 3. MCP Server, Billing CSV & Backup */}
+      {/* 4. Billing CSV & Local Backup */}
       <section className="surface-card rounded-2xl p-4 space-y-3">
-        <h3 className="text-sm font-bold text-ink">MCP Server, Billing CSV &amp; Local Backup</h3>
-        <div className="rounded-xl surface-elevated p-3 flex items-center justify-between gap-2 font-mono-tabular text-[11px]">
-          <span className="truncate text-ink">node scripts/pooldeck-mcp.mjs</span>
-          <button type="button" onClick={() => { navigator.clipboard?.writeText('{"mcpServers":{"pooldeck":{"command":"node","args":["scripts/pooldeck-mcp.mjs"]}}}'); onNotify('Copied MCP config JSON.'); }} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 font-bold text-white shrink-0 cursor-pointer">
-            <Copy className="h-3 w-3" /> Copy MCP Config
-          </button>
-        </div>
+        <h3 className="text-sm font-bold text-ink">Billing CSV &amp; Local Backup</h3>
         <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex items-center gap-1.5 rounded-xl surface-elevated border border-hairline px-3 py-1.5 font-semibold text-ink hover:border-strong cursor-pointer">
             <Upload className="h-3.5 w-3.5" /> Import GCP Billing CSV
