@@ -7,9 +7,9 @@ export const Beat4SessionAwareness: React.FC<{ durationFrames: number }> = ({ du
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const clickFrame = Math.round(durationFrames * 0.26);
+  const clickFrame = Math.round(durationFrames * 0.31);
   const wired = frame >= clickFrame;
-  const briefZoomStart = Math.round(durationFrames * 0.53);
+  const briefZoomStart = Math.round(durationFrames * 0.54);
 
   // Cursor glides cleanly onto the violet "Make Sessions Aware (1 Click)" button
   const moveSpring = spring({ frame: Math.max(0, frame - 6), fps, config: { damping: 16, stiffness: 86 } });
@@ -201,7 +201,7 @@ export const Beat4SessionAwareness: React.FC<{ durationFrames: number }> = ({ du
         }}
       >
         {wired
-          ? 'NEW · 5 Coding Clients Automatically Plan-Aware'
+          ? 'NEW · Coding Sessions Know Your Google Plan Tools'
           : 'NEW · One-Click Session Awareness'}
       </div>
     </div>

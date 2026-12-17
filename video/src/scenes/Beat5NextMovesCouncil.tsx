@@ -194,8 +194,8 @@ export const Beat5NextMovesCouncil: React.FC<{ durationFrames: number }> = ({ du
         }}
       >
         {inMovesPhase
-          ? 'Predictive Next Moves · Where-It-Left-Off Briefs'
-          : 'High-Effort Multi-Lab Council · Gemini · Codex · Claude'}
+          ? 'Predictive Next Moves · Put Idle Google Pools to Work'
+          : 'Optional Multi-Lab Council · Gemini · Claude · GPT'}
       </div>
     </div>
   );

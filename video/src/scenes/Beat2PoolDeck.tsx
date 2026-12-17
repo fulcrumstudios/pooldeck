@@ -7,12 +7,12 @@ export const Beat2PoolDeck: React.FC<{ durationFrames: number }> = ({ durationFr
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const clickApiFrame = Math.round(durationFrames * 0.47);
+  const clickApiFrame = Math.round(durationFrames * 0.32);
   const apiModeActive = frame >= clickApiFrame;
 
   // Cursor glides cleanly from mid-deck up to the top-right "$ API $" pill and clicks it
   const moveSpring = spring({
-    frame: Math.max(0, frame - Math.round(durationFrames * 0.28)),
+    frame: Math.max(0, frame - Math.round(durationFrames * 0.14)),
     fps,
     config: { damping: 16, stiffness: 80 },
   });
@@ -20,12 +20,12 @@ export const Beat2PoolDeck: React.FC<{ durationFrames: number }> = ({ durationFr
   const cursorY = interpolate(moveSpring, [0, 1], [460, coords.apiToggleBtn.cy]);
   const cursorOpacity = interpolate(
     frame,
-    [Math.round(durationFrames * 0.26), Math.round(durationFrames * 0.32), clickApiFrame + 16, clickApiFrame + 28],
+    [Math.round(durationFrames * 0.12), Math.round(durationFrames * 0.18), clickApiFrame + 14, clickApiFrame + 24],
     [0, 1, 1, 0],
     { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
   );
 
-  // Gentle camera drift that frames the cards + Cycle Radar cleanly without clipping top header
+  // Gentle camera drift keeping top header completely unclipped
   const scale = interpolate(frame, [0, clickApiFrame, durationFrames], [1.0, 1.02, 1.05], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -39,26 +39,39 @@ export const Beat2PoolDeck: React.FC<{ durationFrames: number }> = ({ durationFr
     extrapolateRight: 'clamp',
   });
 
-  // Spotlight 1: "$16.5K/mo" header pill + API dollar bars on the 3 live coding pools (47% - 75%)
+  // Spotlight 1 (32% - 53%): "$16.5K/mo" API Value header + live dollar bars on the pool cards
   const apiGlowOpacity = interpolate(
     frame,
     [
       clickApiFrame,
       clickApiFrame + 10,
-      Math.round(durationFrames * 0.74),
-      Math.round(durationFrames * 0.79),
+      Math.round(durationFrames * 0.51),
+      Math.round(durationFrames * 0.55),
     ],
     [0, 1, 1, 0],
     { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
   );
 
-  // Spotlight 2: Cycle Radar live reset timers + 1-click "Claim $100" button (75% - 97%)
+  // Spotlight 2 (53% - 79%): Cycle Radar + 1-click "Claim $100" unclaimed monthly credits
   const claimGlowOpacity = interpolate(
     frame,
     [
-      Math.round(durationFrames * 0.75),
-      Math.round(durationFrames * 0.8),
-      Math.round(durationFrames * 0.95),
+      Math.round(durationFrames * 0.52),
+      Math.round(durationFrames * 0.57),
+      Math.round(durationFrames * 0.77),
+      Math.round(durationFrames * 0.81),
+    ],
+    [0, 1, 1, 0],
+    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
+  );
+
+  // Spotlight 3 (79% - 98%): Optional connected Claude & GPT pools alongside Google
+  const multiLabGlowOpacity = interpolate(
+    frame,
+    [
+      Math.round(durationFrames * 0.78),
+      Math.round(durationFrames * 0.83),
+      Math.round(durationFrames * 0.96),
       durationFrames,
     ],
     [0, 1, 1, 0],
@@ -135,13 +148,13 @@ export const Beat2PoolDeck: React.FC<{ durationFrames: number }> = ({ durationFr
                 }}
               >
                 <span style={{ color: '#FBBF24', marginRight: 8 }}>●</span>
-                API $ Value Mode · $16.5K/mo Headroom Across All Plans
+                API $ Value Mode · Live Dollar Headroom &amp; Reset Timers
               </div>
             </div>
           </>
         )}
 
-        {/* Emerald glow around Cycle Radar live timers + 1-click Claim $100 button */}
+        {/* Emerald glow around Cycle Radar live timers + 1-click Claim $100 unclaimed credits */}
         {claimGlowOpacity > 0.01 && (
           <div
             style={{
@@ -174,7 +187,49 @@ export const Beat2PoolDeck: React.FC<{ durationFrames: number }> = ({ durationFr
               }}
             >
               <span style={{ color: '#34D399', marginRight: 8 }}>●</span>
-              Live Cycle Radar + 1-Click $100 Cloud Credit Claim
+              1-Click Claim · Monthly Credits You Might Not Know You Had
+            </div>
+          </div>
+        )}
+
+        {/* Violet/Blue glow highlighting optional connected Claude & GPT pools alongside Google */}
+        {multiLabGlowOpacity > 0.01 && (
+          <div
+            style={{
+              position: 'absolute',
+              left: coords.poolCards.partner.left - 4,
+              top: coords.poolCards.partner.top - 4,
+              width:
+                coords.poolCards.codex.left +
+                coords.poolCards.codex.width -
+                coords.poolCards.partner.left +
+                8,
+              height: 344,
+              borderRadius: 24,
+              border: '2.5px solid #A78BFA',
+              boxShadow: '0 0 42px rgba(139, 92, 246, 0.45)',
+              opacity: multiLabGlowOpacity,
+              pointerEvents: 'none',
+            }}
+          >
+            <div
+              style={{
+                position: 'absolute',
+                top: -44,
+                right: 14,
+                padding: '6px 15px',
+                borderRadius: 12,
+                background: '#090E1A',
+                border: '1.5px solid #A78BFA',
+                color: '#DDD6FE',
+                fontSize: 16,
+                fontWeight: 700,
+                whiteSpace: 'nowrap',
+                boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+              }}
+            >
+              <span style={{ color: '#A78BFA', marginRight: 8 }}>●</span>
+              Optional · Connect Claude &amp; GPT Usage Pools Too
             </div>
           </div>
         )}
@@ -208,7 +263,7 @@ export const Beat2PoolDeck: React.FC<{ durationFrames: number }> = ({ durationFr
           boxShadow: '0 10px 28px rgba(0,0,0,0.45)',
         }}
       >
-        <span style={{ color: '#34D399' }}>●</span> PoolDeck · Free, Local &amp; Multi-Lab
+        <span style={{ color: '#34D399' }}>●</span> PoolDeck · Your Google AI Plan in One Calm View
       </div>
     </div>
   );

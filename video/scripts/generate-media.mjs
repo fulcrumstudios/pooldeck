@@ -11,49 +11,53 @@ const TIMING_PATH = path.join(VIDEO_DIR, 'src', 'timing.json');
 
 const FPS = 30;
 const VOICE = process.env.POOLDECK_VOICE || 'Puck';
+const TTS_FALLBACK_MODELS = process.env.POOLDECK_TTS_MODEL
+  ? [process.env.POOLDECK_TTS_MODEL]
+  : ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-3.1-flash-tts-preview', 'gemini-2.5-pro-preview-tts'];
 
 export const SCRIPT_BEATS = [
   {
     id: 'beat-1',
-    title: 'Multi-Lab Quota Chaos',
+    title: 'Google AI Pool Chaos & Hidden Tools',
     padBeforeSec: 0.3,
     padAfterSec: 0.55,
     style:
       'warm, calm, relatable conversational product explainer, slightly empathetic, relaxed natural pace',
     script:
-      "If you pay for Google AI — plus Codex or Claude — you don't have one usage limit. You have over a dozen separate pools on different timers. It's way too easy to lose track, or leave your best tools untouched.",
+      "If you pay for Google AI Pro or Ultra, you don't have one usage limit. You have over a dozen separate pools — Flow, Colab GPUs, NotebookLM, AI Studio, and Antigravity — on different timers. It's easy to leave your best tools untouched.",
     captions: [
-      { atRatio: 0.0, text: "If you pay for Google AI — plus Codex or Claude — you don't have one limit." },
-      { atRatio: 0.4, text: 'You have over a dozen separate pools on different timers.' },
-      { atRatio: 0.72, text: "It's easy to lose track — or leave your best tools untouched." },
+      { atRatio: 0.0, text: "If you pay for Google AI Pro or Ultra, you don't have one usage limit." },
+      { atRatio: 0.36, text: 'Over a dozen pools — Flow, Colab GPUs, NotebookLM, AI Studio & Antigravity.' },
+      { atRatio: 0.74, text: "All on different timers — it's easy to leave your best tools untouched." },
     ],
   },
   {
     id: 'beat-2',
-    title: 'One Calm View + API Value Mode',
+    title: 'One Calm View + Unclaimed Credits + Optional Claude & GPT',
     padBeforeSec: 0.25,
     padAfterSec: 0.55,
     style: 'warm, clear, reassuring conversational explainer, calm relief and crisp diction',
     script:
-      'So I built PoolDeck — a free, local command center that puts every subscription in one calm view. Flip on API Value Mode to see over sixteen thousand dollars in monthly headroom, live timers, and one-click credit claims.',
+      'So we built PoolDeck — a free, local command center for your whole Google AI plan. Flip on API Value Mode to see your dollar headroom, reset timers, and one-click links for monthly credits you might not even know were unclaimed — plus optional Claude and GPT pools right beside Google.',
     captions: [
-      { atRatio: 0.0, text: 'So I built PoolDeck — a free, local command center for every AI plan.' },
-      { atRatio: 0.48, text: 'Flip on API $ Value Mode to see $16.5K/mo in monthly headroom —' },
-      { atRatio: 0.76, text: 'plus live reset timers and one-click credit claims.' },
+      { atRatio: 0.0, text: 'So we built PoolDeck — a free, local command center for your Google AI plan.' },
+      { atRatio: 0.32, text: 'Flip on API $ Value Mode for live dollar headroom and reset timers —' },
+      { atRatio: 0.53, text: 'plus 1-click links for monthly credits you might not even know were unclaimed.' },
+      { atRatio: 0.8, text: 'Optional: connect Claude & GPT pools to track them right beside Google.' },
     ],
   },
   {
     id: 'beat-3',
-    title: 'Instant Task Router + Colab GPU & Flow',
+    title: 'Discover & Route Google Tools (Flow, Colab, NotebookLM, AI Studio)',
     padBeforeSec: 0.3,
     padAfterSec: 0.65,
     style: 'friendly, practical, helpful conversational explainer, natural upbeat clarity',
     script:
-      "Not sure which tool to open? Type what you're building — like Veo clips or a 4K Colab GPU render. PoolDeck checks what's open right now and routes you to the coolest pool.",
+      "Not sure which Google tool fits? Type what you're building — like Veo clips in Google Flow or a 4K Colab GPU render. PoolDeck checks every live balance and routes you straight to the best open pool.",
     captions: [
-      { atRatio: 0.0, text: "Not sure which tool to open? Just type what you're building —" },
-      { atRatio: 0.34, text: 'like "veo" clips or a 4K "colab" GPU render.' },
-      { atRatio: 0.64, text: 'PoolDeck checks live balances and routes you to the coolest open pool.' },
+      { atRatio: 0.0, text: "Not sure which Google tool fits? Just type what you're building —" },
+      { atRatio: 0.3, text: 'like "veo" clips in Google Flow or a 4K "colab" GPU render.' },
+      { atRatio: 0.64, text: 'PoolDeck checks every live balance and routes you to the best open pool.' },
     ],
   },
   {
@@ -63,25 +67,25 @@ export const SCRIPT_BEATS = [
     padAfterSec: 0.6,
     style: 'warm, confident, clear conversational explainer highlighting a breakthrough quality-of-life feature',
     script:
-      'Best of all — click once to make your coding sessions automatically aware of your plan. Every new Antigravity, Claude Code, Cursor, or Codex session gets a tiny Turn-Zero brief with your Flow credits, Colab GPUs, and open pools — so it stops settling for basic defaults.',
+      'Best of all — click once so your coding sessions know every tool your Google plan includes. Every new session gets a tiny Turn-Zero brief with your Flow credits, Colab GPUs, AI Studio credits, and open pools — so it stops settling for basic defaults.',
     captions: [
-      { atRatio: 0.0, text: 'Click once to make your coding sessions automatically aware of your plan.' },
-      { atRatio: 0.31, text: 'Antigravity, Claude Code, Cursor, Gemini CLI & Codex — wired in 1 click.' },
-      { atRatio: 0.58, text: 'Every new session gets a Turn-0 brief with your Flow, Colab & open pools.' },
+      { atRatio: 0.0, text: 'Click once so your coding sessions know every tool your Google plan includes.' },
+      { atRatio: 0.36, text: 'Antigravity, Gemini CLI, Claude Code, Cursor & Codex — wired in 1 click.' },
+      { atRatio: 0.62, text: 'Every session gets a Turn-0 brief with Flow, Colab, AI Studio & open pools.' },
     ],
   },
   {
     id: 'beat-5',
-    title: 'Multi-Lab Council & Predictive Next Moves',
+    title: 'Optional Multi-Lab Council & Predictive Next Moves',
     padBeforeSec: 0.3,
     padAfterSec: 0.5,
     style: 'warm, engaging, curious conversational tone, natural flow into the final idea',
     script:
-      'PoolDeck even convenes a multi-lab council across Gemini, Codex, and Claude to keep your workflows sharp — and scans your local repos to surface Next Moves with Where-It-Left-Off briefs, like using idle Flow credits for a 1080p launch clip.',
+      'Connect optional Claude or GPT pools alongside Gemini for a multi-lab council — and let PoolDeck scan your repos for Next Moves and idle Google pools, like using untouched Flow credits for a 1080p launch clip.',
     captions: [
-      { atRatio: 0.0, text: 'Convene a high-effort council across Gemini, Codex & Claude.' },
-      { atRatio: 0.47, text: 'Scan local repos for Next Moves with Where-It-Left-Off briefs —' },
-      { atRatio: 0.76, text: 'like using idle Flow credits for a 1080p launch reveal clip.' },
+      { atRatio: 0.0, text: 'Optional: connect Claude & GPT pools alongside Gemini for a multi-lab council.' },
+      { atRatio: 0.42, text: 'Scan your repos for Next Moves & idle Google pools with Where-It-Left-Off briefs —' },
+      { atRatio: 0.74, text: 'like using untouched Flow credits for a 1080p launch reveal clip.' },
     ],
   },
   {
@@ -94,7 +98,7 @@ export const SCRIPT_BEATS = [
       "Wait… that's actually not a bad idea. In fact, that's how we made this shot right here.",
     captions: [
       { atRatio: 0.0, text: "Wait… that's actually not a bad idea." },
-      { atRatio: 0.48, text: "In fact, that's how we made this shot right here." },
+      { atRatio: 0.5, text: "In fact, that's how we made this shot right here." },
     ],
   },
   {
@@ -104,11 +108,11 @@ export const SCRIPT_BEATS = [
     padAfterSec: 1.9,
     style: 'calm, confident, warm closing product narrator',
     script:
-      'Sync desktop to phone with an instant QR code or private Google Drive. No backend, no tracking — completely free and open source. Try PoolDeck at the link below.',
+      'Sync desktop to phone with an instant QR code or private Google Drive. No backend, no tracking — free and open source. Maximize your Google AI plan with PoolDeck at the link below.',
     captions: [
       { atRatio: 0.0, text: 'Sync desktop to phone with an instant QR code or private Google Drive.' },
-      { atRatio: 0.44, text: 'No backend, no tracking — completely free and open source.' },
-      { atRatio: 0.82, text: 'Try PoolDeck at pooldeck.fulcrumstudios.dev' },
+      { atRatio: 0.4, text: 'No backend, no tracking — free and open source.' },
+      { atRatio: 0.7, text: 'Maximize your Google AI plan at pooldeck.fulcrumstudios.dev' },
     ],
   },
 ];
@@ -155,6 +159,45 @@ function normalizeVoiceWav(rawWavPath, finalWavPath) {
   );
 }
 
+function runGeminiTts(beat, rawFile) {
+  let lastErr = null;
+  for (const model of TTS_FALLBACK_MODELS) {
+    const supportsStyle = model.startsWith('gemini-3.8-');
+    const args = [
+      'tts',
+      beat.script,
+      '--voice',
+      VOICE,
+      '--model',
+      model,
+      '--language',
+      'en-US',
+      '--out',
+      rawFile,
+      '--output-format',
+      'json',
+    ];
+    if (supportsStyle && beat.style) {
+      args.push('--style', beat.style);
+    }
+    try {
+      execFileSync('gemini-api', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      if (fs.existsSync(rawFile)) {
+        return model;
+      }
+    } catch (err) {
+      lastErr = err;
+      const stderr = String(err?.stderr || err?.message || '');
+      if (stderr.includes('429') || stderr.includes('too_many_requests') || stderr.includes('rate_limit')) {
+        console.warn(`  [429] ${model} rate-limited on ${beat.id}, trying next TTS model...`);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new Error(`All TTS models failed for ${beat.id}`);
+}
+
 function generateTtsBeats() {
   const results = [];
   const regen = process.env.FORCE_REGEN === '1' || process.env.FORCE_REGEN_TTS === '1';
@@ -166,27 +209,8 @@ function generateTtsBeats() {
       if (!fs.existsSync(outFile) || regen) {
         const rawFile = path.join(tmpDir, `${beat.id}-raw.wav`);
         console.log(`Generating TTS (${VOICE}) for ${beat.id}...`);
-        execFileSync(
-          'gemini-api',
-          [
-            'tts',
-            beat.script,
-            '--voice',
-            VOICE,
-            '--style',
-            beat.style,
-            '--language',
-            'en-US',
-            '--out',
-            rawFile,
-            '--output-format',
-            'json',
-          ],
-          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
-        );
-        if (!fs.existsSync(rawFile)) {
-          throw new Error(`gemini-api tts did not produce ${rawFile}`);
-        }
+        const usedModel = runGeminiTts(beat, rawFile);
+        console.log(`  model: ${usedModel}`);
         normalizeVoiceWav(rawFile, outFile);
       } else {
         console.log(`Reusing existing ${beat.id}.wav`);

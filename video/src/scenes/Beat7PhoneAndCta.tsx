@@ -5,7 +5,7 @@ export const Beat7PhoneAndCta: React.FC<{ durationFrames: number }> = ({ duratio
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const ctaCutFrame = Math.round(durationFrames * 0.39);
+  const ctaCutFrame = Math.round(durationFrames * 0.36);
 
   const phoneEnter = spring({ frame: Math.max(0, frame - 2), fps, config: { damping: 16, stiffness: 90 } });
   const splitOpacity = interpolate(frame, [0, 10, ctaCutFrame - 12, ctaCutFrame + 4], [0, 1, 1, 0], {
@@ -207,7 +207,7 @@ export const Beat7PhoneAndCta: React.FC<{ durationFrames: number }> = ({ duratio
               letterSpacing: '-0.015em',
             }}
           >
-            Every AI subscription you pay for, in one calm view.
+            Your entire Google AI plan, in one calm view.
           </div>
 
           {/* URL Pill */}
@@ -243,7 +243,9 @@ export const Beat7PhoneAndCta: React.FC<{ durationFrames: number }> = ({ duratio
             <span>·</span>
             <span>1-Click Session Awareness</span>
             <span>·</span>
-            <span>Free &amp; MIT Open Source</span>
+            <span>Optional Claude &amp; GPT</span>
+            <span>·</span>
+            <span>MIT Open Source</span>
           </div>
         </div>
       )}
