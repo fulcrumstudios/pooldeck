@@ -293,6 +293,19 @@ describe('pooldeck-route-guard.mjs subprocess contract (Antigravity + Claude Cod
     expect(allowed.stdout.trim()).toBe('');
   });
 
+  it('handles UTF-8 BOM prefixed stdin (Windows PowerShell pipes) cleanly', async () => {
+    const bomPayload =
+      '\uFEFF' +
+      JSON.stringify({
+        hookEventName: 'PreToolUse',
+        lastUserInput: 'Generate concept art',
+        toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" --image-size 4K' } },
+      });
+    const res = await runGuardProcess([], bomPayload, { POOLDECK_STATE_FILE: stateFile });
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.stdout).decision).toBe('deny');
+  });
+
   it('fails open cleanly on malformed stdin', async () => {
     const agyRes = await runGuardProcess([], '{bad json', { POOLDECK_STATE_FILE: stateFile });
     expect(agyRes.code).toBe(0);

@@ -88,7 +88,7 @@ function main() {
     let payload = null;
     if (!process.stdin.isTTY) {
       try {
-        const raw = fs.readFileSync(0, 'utf8');
+        const raw = fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '');
         if (raw.trim()) {
           payload = JSON.parse(raw);
         }

@@ -123,7 +123,7 @@ function main() {
 
     let payload = null;
     try {
-      const raw = fs.readFileSync(0, 'utf8');
+      const raw = fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '');
       if (!raw.trim()) {
         emitAllow(client);
         return;
