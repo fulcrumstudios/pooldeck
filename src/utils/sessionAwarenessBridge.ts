@@ -13,6 +13,7 @@ export interface SessionClientStatus {
   detected: boolean;
   mcpConfigured: boolean;
   hookConfigured: boolean;
+  routeGuardConfigured?: boolean;
   skillsInstalled: boolean;
   aware: boolean;
 }
@@ -211,10 +212,10 @@ export function buildClientSideSessionBriefPreview(
     const left = Math.max(0, Math.round(limit - (flow?.used ?? 0)));
     const mediaNote =
       tier.id === 'ai_ultra_20x' || tier.id === 'ai_ultra_5x'
-        ? 'Veo 3.1 cinema, Nano Banana 3 Studio, Whisk, 4K upscale'
+        ? 'Veo 3.1, Nano Banana 3 Studio, Whisk, 8K upscale'
         : 'Nano Banana 3, Veo clips, Whisk';
     lines.push(
-      `- Media / Images / Video: Google Flow (${left.toLocaleString()}/${limit.toLocaleString()} cr left — ${mediaNote})`
+      `- Media / Images / Video (FLOW FIRST): Google Flow (${left.toLocaleString()}/${limit.toLocaleString()} cr left — ${mediaNote}; $0 API/AGY burn — do NOT silently bypass to paid \`gemini-api image\`/\`video\` or \`image-generator\`)`
     );
   }
 
@@ -279,7 +280,7 @@ export function buildClientSideSessionBriefPreview(
   lines.push(`- Coding & Audit Pools: ${codingParts.join(' · ')}`);
 
   lines.push(
-    'Action: Before heavy media, GPU, batch API, research, or large coding/review tasks — or on any 402/429 — call `pooldeck_route_task` (and log spend or 402/429 via `pooldeck_log_usage`).'
+    'Action: Before media/images/video, GPU, batch API, research, or large coding/review tasks — or on 402/429 — call `pooldeck_route_task` and FOLLOW its #1 pool (log spend/402/429 via `pooldeck_log_usage`).'
   );
 
   const text = lines.join('\n');

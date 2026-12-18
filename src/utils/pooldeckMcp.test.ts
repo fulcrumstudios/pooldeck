@@ -159,7 +159,7 @@ describe('pooldeck-mcp stdio server & telemetry store', () => {
       expect(step3.poolId).toBe('gemini-app');
       expect(step3.reroutedFrom?.poolId).toBe('cloud-credits');
 
-      // 5. Claim reminders reports unclaimed + expiring Cloud credits
+      // 5. Claim reminders reports unclaimed + expiring Cloud credits (pointing directly to /billing)
       const remindersResp = await mcp.request('tools/call', {
         name: 'pooldeck_claim_reminders',
         arguments: {},
@@ -168,6 +168,32 @@ describe('pooldeck-mcp stdio server & telemetry store', () => {
         ((remindersResp.result as { content: Array<{ text: string }> }).content[0] ?? {}).text
       );
       expect(remindersJson.reminderCount).toBeGreaterThanOrEqual(2);
+      const claimReminder = remindersJson.reminders.find((r: { title: string }) =>
+        r.title.includes('Claim monthly AI Studio')
+      );
+      expect(claimReminder?.actionUrl).toBe('https://aistudio.google.com/billing');
+
+      // 5b. Nano Banana 3 concept art batch routes to Google Flow with enforced executionPlaybook
+      const imgRouteResp = await mcp.request('tools/call', {
+        name: 'pooldeck_route_task',
+        arguments: { task: 'batch generate 6 4K concept art plates with gemini-nano-banana-3' },
+      });
+      const imgRouteJson = JSON.parse(
+        ((imgRouteResp.result as { content: Array<{ text: string }> }).content[0] ?? {}).text
+      );
+      expect(imgRouteJson.best.poolId).toBe('google-flow');
+      expect(imgRouteJson.executionPlaybook?.mode).toBe('flow_first_enforced');
+      expect(imgRouteJson.executionPlaybook?.avoidWithoutUserApproval?.length).toBeGreaterThanOrEqual(2);
+
+      // 5c. Logging integer plate counts on cloud-credits emits a USD unit guardrail warning
+      const unitWarnResp = await mcp.request('tools/call', {
+        name: 'pooldeck_log_usage',
+        arguments: { poolId: 'cloud-credits', delta: 5, label: 'Generated 5 4K concept art plates' },
+      });
+      const unitWarnJson = JSON.parse(
+        ((unitWarnResp.result as { content: Array<{ text: string }> }).content[0] ?? {}).text
+      );
+      expect(unitWarnJson.warning).toContain('USD');
 
       // 6. Resource reads work cleanly (recipes + live session-brief)
       const resResp = await mcp.request('resources/read', { uri: 'pooldeck://recipes' });

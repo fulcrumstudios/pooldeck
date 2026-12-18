@@ -313,14 +313,14 @@ export function buildSessionBrief(state, options = {}) {
     'Better tools already included in this user\'s plan — prefer/suggest them over generic fallbacks:',
   ];
 
-  // 1. Media / Video / Images
+  // 1. Media / Video / Images (Flow-first; keep gemini-api strictly on the Cloud API line so agents never confuse billing)
   if (tier.flowMonthlyCredits > 0) {
     const flowStatus = formatNumericPool(pools['google-flow'], tier.flowMonthlyCredits, 'cr', flags['google-flow']);
     const mediaNote =
       tier.id === 'ai_ultra_20x' || tier.id === 'ai_ultra_5x'
-        ? 'Veo 3.1 cinema, Nano Banana 3 Studio, Whisk, 4K upscale'
+        ? 'Veo 3.1, Nano Banana 3 Studio, Whisk, 8K upscale'
         : 'Nano Banana 3, Veo clips, Whisk';
-    lines.push(`- Media / Images / Video: Google Flow (${flowStatus} — ${mediaNote})${tools.hasGeminiApiPlugin ? ' + `gemini-api` plugin' : ''}`);
+    lines.push(`- Media / Images / Video (FLOW FIRST): Google Flow (${flowStatus} — ${mediaNote}; $0 API/AGY burn — do NOT silently bypass to paid \`gemini-api image\`/\`video\` or \`image-generator\`)`);
   } else if (tools.hasGeminiApiPlugin) {
     lines.push('- Media / Images: `gemini-api` plugin + Gemini App image tools');
   }
@@ -339,6 +339,7 @@ export function buildSessionBrief(state, options = {}) {
   const cloudActive = Number(vault.activeBalanceUsd || 0);
   const cloudUnclaimed = Number(vault.unclaimedUsd || 0);
   const cloudFlag = flags['cloud-credits'];
+  const apiSurface = tools.hasGeminiApiPlugin ? 'AI Studio, Vertex & `gemini-api` CLI' : 'AI Studio & Vertex';
   if (tier.cloudMonthlyCreditUsd > 0 || cloudActive > 0) {
     let cloudStatus =
       cloudActive > 0
@@ -347,7 +348,7 @@ export function buildSessionBrief(state, options = {}) {
     if (cloudUnclaimed > 0) cloudStatus += `, $${cloudUnclaimed.toFixed(0)} unclaimed`;
     if (cloudFlag?.depleted) cloudStatus = `PAUSED (${cloudFlag.note || '402 prepay gate'})`;
     lines.push(
-      `- API / Batch / TTS / Music: AI Studio & Vertex (${cloudStatus}) + Gemini App (${tier.contextWindowLabel} ctx, Deep Research, Lyria)`
+      `- API / Batch / TTS / Music: ${apiSurface} (${cloudStatus}) + Gemini App (${tier.contextWindowLabel} ctx, Deep Research, Lyria)`
     );
   } else {
     lines.push(`- Research / Chat / Audio: Gemini App (${tier.contextWindowLabel} ctx, Deep Research, Lyria)`);
@@ -387,7 +388,7 @@ export function buildSessionBrief(state, options = {}) {
   }
 
   lines.push(
-    'Action: Before heavy media, GPU, batch API, research, or large coding/review tasks — or on any 402/429 — call `pooldeck_route_task` (and log spend or 402/429 via `pooldeck_log_usage`).'
+    'Action: Before media/images/video, GPU, batch API, research, or large coding/review tasks — or on 402/429 — call `pooldeck_route_task` and FOLLOW its #1 pool (log spend/402/429 via `pooldeck_log_usage`).'
   );
 
   const text = lines.join('\n');

@@ -30,9 +30,11 @@ const GITHUB_RAW_BASE = 'https://raw.githubusercontent.com/fulcrumstudios/poolde
 const ZERO_CLONE_RUNTIME_FILES = [
   'scripts/pooldeck-mcp.mjs',
   'scripts/session-brief-hook.mjs',
+  'scripts/pooldeck-route-guard.mjs',
   'scripts/lib/atomicJson.mjs',
   'scripts/lib/telemetryStore.mjs',
   'scripts/lib/sessionBrief.mjs',
+  'scripts/lib/routeGuard.mjs',
   'scripts/lib/sessionAwarenessInstaller.mjs',
   'scripts/lib/mcpRouter.mjs',
   'scripts/lib/projectScanner.mjs',
@@ -106,7 +108,8 @@ function hasLocalRepoRuntime(root) {
   return (
     fsSync.existsSync(path.join(root, 'scripts', 'lib', 'sessionAwarenessInstaller.mjs')) &&
     fsSync.existsSync(path.join(root, 'scripts', 'pooldeck-mcp.mjs')) &&
-    fsSync.existsSync(path.join(root, 'scripts', 'session-brief-hook.mjs'))
+    fsSync.existsSync(path.join(root, 'scripts', 'session-brief-hook.mjs')) &&
+    fsSync.existsSync(path.join(root, 'scripts', 'pooldeck-route-guard.mjs'))
   );
 }
 

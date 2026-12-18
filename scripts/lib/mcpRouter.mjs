@@ -139,7 +139,33 @@ export function routeTaskForMcp(rawQuery, state, options = {}) {
     });
   }
   ranked.sort((a, b) => b.score - a.score);
-  return ranked.length ? { taskLabel: bestRule.label, query: String(rawQuery || '').trim(), best: ranked[0], alternatives: ranked.slice(1, 3), skipped } : null;
+  if (!ranked.length) return null;
+  const best = ranked[0];
+  const executionPlaybook =
+    best.poolId === 'google-flow'
+      ? {
+          mode: 'flow_first_enforced',
+          openUrl: 'https://labs.google/fx/tools/flow',
+          steps: [
+            'Check if Studio Chrome (:9333 via `fulcrum-chrome` + `browse`) or an authenticated browser session is signed into https://labs.google/fx/tools/flow.',
+            'If signed in: generate directly in Google Flow (Nano Banana 3 Studio / Veo 3.1), download assets locally, close any extra tab, and call `pooldeck_log_usage({ poolId: "google-flow", delta, label })`.',
+            'If redirected to Google sign-in: DO NOT silently fall back to paid `gemini-api image`/`video` or built-in `image-generator`. Offer the user: (a) 1-time Google sign-in in Studio Chrome :9333 (`studio-approve handoff`), (b) a copy-paste Flow prompt pack, or (c) explicit approval to use `gemini-api` / `image-generator` (`POOLDECK_ALLOW_PAID_MEDIA=1`).',
+          ],
+          avoidWithoutUserApproval: [
+            'gemini-api image / video (bills GEMINI_API_KEY / Cloud billing, not Google Flow)',
+            'image-generator subagent (older Nano Banana 2 on Antigravity Gemini weekly quota)',
+          ],
+        }
+      : undefined;
+
+  return {
+    taskLabel: bestRule.label,
+    query: String(rawQuery || '').trim(),
+    best,
+    alternatives: ranked.slice(1, 3),
+    skipped,
+    ...(executionPlaybook ? { executionPlaybook } : {}),
+  };
 }
 
 export function computeClaimRemindersForMcp(state, now = new Date()) {
@@ -156,7 +182,7 @@ export function computeClaimRemindersForMcp(state, now = new Date()) {
     reminders.push({ severity: 'medium', poolId: 'jules', title: `Jules winds down Dec 31, 2026 (${daysToJules}d left)`, detail: 'Shift async PR & test workflows to Antigravity Partner or Gemini CLI.', actionUrl: 'https://jules.google.com/' });
   }
   if (Number(vault.unclaimedUsd || 0) > 0 || vault.currentMonthClaimed === false) {
-    reminders.push({ severity: 'high', poolId: 'cloud-credits', title: 'Claim monthly AI Studio / Cloud credit grant', detail: Number(vault.unclaimedUsd || 0) > 0 ? `$${Number(vault.unclaimedUsd).toFixed(0)} in monthly Cloud/AI Studio credits marked unclaimed.` : 'Current month Cloud credit claim not confirmed.', actionUrl: 'https://aistudio.google.com/apikey' });
+    reminders.push({ severity: 'high', poolId: 'cloud-credits', title: 'Claim monthly AI Studio / Cloud credit grant', detail: Number(vault.unclaimedUsd || 0) > 0 ? `$${Number(vault.unclaimedUsd).toFixed(0)} in monthly Cloud/AI Studio credits marked unclaimed.` : 'Current month Cloud credit claim not confirmed.', actionUrl: 'https://aistudio.google.com/billing' });
   }
   if (Number(vault.expiringSoonUsd || 0) > 0) {
     reminders.push({ severity: 'medium', poolId: 'cloud-credits', title: 'Burn expiring FIFO Cloud credits', detail: `$${Number(vault.expiringSoonUsd).toFixed(0)} in stacked Cloud credits expires within 60 days.`, actionUrl: 'https://aistudio.google.com/' });

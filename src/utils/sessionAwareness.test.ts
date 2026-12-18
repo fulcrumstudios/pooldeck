@@ -210,6 +210,9 @@ describe('sessionAwarenessInstaller (atomic, idempotent, reversible across all 5
           SessionStart: [
             { matcher: 'compact', hooks: [{ type: 'command', command: 'node reinject-compact.mjs' }] },
           ],
+          PreToolUse: [
+            { matcher: 'Read', hooks: [{ type: 'command', command: 'node guard-large-read.mjs' }] },
+          ],
         },
       }, null, 2)
     );
@@ -262,10 +265,13 @@ describe('sessionAwarenessInstaller (atomic, idempotent, reversible across all 5
     const agyHooks = JSON.parse(await fs.readFile(path.join(fakeHome, '.gemini', 'config', 'hooks.json'), 'utf8'));
     expect(agyHooks['existing-guard']).toBeDefined();
     expect(agyHooks['pooldeck-session-brief'].SessionStart).toHaveLength(1);
+    expect(agyHooks['pooldeck-route-guard'].PreToolUse).toHaveLength(1);
+    expect(agyHooks['pooldeck-route-guard'].PreToolUse[0].matcher).toBe('run_command|invoke_subagent');
 
     const claudeSettings = JSON.parse(await fs.readFile(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
     expect(claudeSettings.model).toBe('opus');
     expect(claudeSettings.hooks.SessionStart).toHaveLength(2);
+    expect(claudeSettings.hooks.PreToolUse).toHaveLength(2);
 
     const codexToml = await fs.readFile(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
     expect(codexToml).toContain('model = "gpt-6.3-astra"');
@@ -276,6 +282,7 @@ describe('sessionAwarenessInstaller (atomic, idempotent, reversible across all 5
     await installSessionAwareness({ homeDir: fakeHome, stateFile, envPath: '' });
     const claudeSettings2 = JSON.parse(await fs.readFile(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
     expect(claudeSettings2.hooks.SessionStart).toHaveLength(2);
+    expect(claudeSettings2.hooks.PreToolUse).toHaveLength(2);
     const codexToml2 = await fs.readFile(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
     expect(codexToml2.match(/\[mcp_servers\.pooldeck\]/g)?.length).toBe(1);
 
@@ -288,9 +295,16 @@ describe('sessionAwarenessInstaller (atomic, idempotent, reversible across all 5
     expect(agyMcpAfter.mcpServers['existing-mcp']).toBeDefined();
     expect(agyMcpAfter.mcpServers.pooldeck).toBeUndefined();
 
+    const agyHooksAfter = JSON.parse(await fs.readFile(path.join(fakeHome, '.gemini', 'config', 'hooks.json'), 'utf8'));
+    expect(agyHooksAfter['existing-guard']).toBeDefined();
+    expect(agyHooksAfter['pooldeck-session-brief']).toBeUndefined();
+    expect(agyHooksAfter['pooldeck-route-guard']).toBeUndefined();
+
     const claudeAfter = JSON.parse(await fs.readFile(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
     expect(claudeAfter.hooks.SessionStart).toHaveLength(1);
     expect(claudeAfter.hooks.SessionStart[0].matcher).toBe('compact');
+    expect(claudeAfter.hooks.PreToolUse).toHaveLength(1);
+    expect(claudeAfter.hooks.PreToolUse[0].matcher).toBe('Read');
 
     const codexAfter = await fs.readFile(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
     expect(codexAfter).toContain('[mcp_servers.colab-mcp]');

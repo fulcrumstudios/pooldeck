@@ -42,25 +42,45 @@
         "banner",
         "mockup",
         "art",
+        "artwork",
         "illustration",
         "thumbnail",
         "photo",
         "draw",
         "poster",
-        "ui asset"
+        "ui asset",
+        "nano banana",
+        "nano-banana",
+        "nano banana 3",
+        "nano banana 2",
+        "whisk",
+        "concept art",
+        "character sheet",
+        "turnaround",
+        "orthographic",
+        "reference sheet",
+        "key art",
+        "plate",
+        "plates",
+        "portrait",
+        "sticker",
+        "transparent png",
+        "svg",
+        "4k image",
+        "image upscale"
       ],
       "candidates": [
         {
           "poolId": "google-flow",
-          "toolHint": "Nano Banana 3 Studio & Whisk",
-          "basePriority": 92,
-          "reasonPattern": "Uses your monthly Flow credits ({{status}}{{extraComma}}) instead of burning your 5-hour Gemini App chat pool."
+          "toolHint": "Google Flow · Nano Banana 3 Studio & Whisk (up to 8K, 14 refs, alpha PNG, SVG layers)",
+          "basePriority": 95,
+          "reasonPattern": "Uses your expiring monthly Flow credits ({{status}}{{extraComma}}) with Nano Banana 3 Studio — $0 paid API or Antigravity quota burn. Drive https://labs.google/fx/tools/flow first instead of falling back to gemini-api image or built-in image-generator."
         },
         {
           "poolId": "cloud-credits",
-          "toolHint": "Nano Banana 2.1 / Gemini Image API",
+          "toolHint": "Nano Banana 3 / 2.1 via Gemini Image API",
           "basePriority": 80,
-          "reasonPattern": "Best for repeatable batch sprite/icon scripts via API ({{status}}) without touching consumer 5h caps."
+          "reasonPattern": "Best for headless batch sprite/icon scripts via API ({{status}}) only when Flow is unavailable or user explicitly approves API spend."
         },
         {
           "poolId": "gemini-app",

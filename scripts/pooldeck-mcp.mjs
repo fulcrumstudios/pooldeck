@@ -26,7 +26,7 @@ const tool = (name, description, properties = {}, required = []) => ({
 const TOOLS = [
   tool('pooldeck_status', 'Live Antigravity/Codex/Claude quotas merged with PoolDeck balances for Flow, Colab, Gemini App, Jules, NotebookLM, Cloud Credits, and Drive.', { refreshAgy: { type: 'boolean', description: 'Query live agy usage (default true).' } }),
   tool('pooldeck_route_task', 'Recommend the best open AI pool and fallback chain for a task, skipping depleted/hot pools.', { task: { type: 'string', description: 'Task description.' }, preferZeroCost: { type: 'boolean' } }, ['task']),
-  tool('pooldeck_log_usage', 'Log consumption or flag a pool depleted (402/429) in ~/.pooldeck/live-state.json.', { poolId: { type: 'string' }, label: { type: 'string' }, delta: { type: 'number' }, remainingPct: { type: 'number' }, used: { type: 'number' }, flagDepleted: { type: 'boolean' } }, ['poolId', 'label']),
+  tool('pooldeck_log_usage', 'Log consumption or flag a pool depleted (402/429) in ~/.pooldeck/live-state.json. Units: cloud-credits=USD (never image count), google-flow=credits, google-colab=CU.', { poolId: { type: 'string' }, label: { type: 'string' }, delta: { type: 'number' }, remainingPct: { type: 'number' }, used: { type: 'number' }, flagDepleted: { type: 'boolean' } }, ['poolId', 'label']),
   tool('pooldeck_workflow_recipe', 'Return a live-adapted multi-pool workflow recipe with automatic failover.', { recipeId: { type: 'string', enum: ['launch_video', 'feature_ship', 'game_assets', 'research_hub', 'colab_gpu_offload', 'emergency_failover'] }, projectName: { type: 'string' } }, ['recipeId']),
   tool('pooldeck_claim_reminders', 'Check unclaimed monthly Cloud grants, expiring FIFO credits, and unused Flow/Colab balances.'),
   tool('pooldeck_project_signals', 'Scan allowlisted local git repos read-only for sanitized engineering/creative signals.'),
@@ -110,7 +110,16 @@ const HANDLERS = {
       poolFlags,
       agentLogs: [{ id: `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, timestamp: nowIso, poolId, label, delta: typeof args.delta === 'number' ? args.delta : 0, source: 'mcp_agent' }],
     });
-    return okText({ ok: true, poolId, updatedPool: next.pools[poolId], activeFlag: next.poolFlags[poolId] || null, stateFile: getTelemetryStatePath() });
+    const unitWarning =
+      poolId === 'cloud-credits' &&
+      typeof args.delta === 'number' &&
+      Number.isInteger(args.delta) &&
+      args.delta >= 2 &&
+      /\b(plates?|images?|clips?|frames?|sprites?)\b/i.test(label) &&
+      !/(\$|usd\b)/i.test(label)
+        ? 'Warning: `cloud-credits` tracks USD spend, not asset counts. Double-check `delta` reflects estimated USD rather than number of images/plates.'
+        : undefined;
+    return okText({ ok: true, poolId, updatedPool: next.pools[poolId], activeFlag: next.poolFlags[poolId] || null, ...(unitWarning ? { warning: unitWarning } : {}), stateFile: getTelemetryStatePath() });
   },
   async pooldeck_workflow_recipe(args) {
     const { state } = await loadState(true);

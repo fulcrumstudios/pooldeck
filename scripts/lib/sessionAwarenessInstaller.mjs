@@ -18,6 +18,7 @@ export const SUPPORTED_CLIENTS = ['antigravity', 'claude', 'cursor', 'gemini-cli
 const SUPPORTED_CLIENT_SET = new Set(SUPPORTED_CLIENTS);
 
 export const POOLDECK_HOOK_KEY = 'pooldeck-session-brief';
+export const POOLDECK_ROUTE_GUARD_HOOK_KEY = 'pooldeck-route-guard';
 const POOLDECK_SKILL_NAMES = ['pooldeck-router', 'pooldeck-prompt-agent', 'pooldeck-prompt-meta'];
 const CODEX_FENCE_START = '# BEGIN POOLDECK SESSION AWARENESS';
 const CODEX_FENCE_END = '# END POOLDECK SESSION AWARENESS';
@@ -26,14 +27,14 @@ const CLIENT_DISPLAY = {
   antigravity: {
     id: 'antigravity',
     name: 'Antigravity',
-    mechanisms: ['MCP Server', 'SessionStart Hook', '3 Skills'],
-    detail: 'Injects your live plan brief at Turn 0 + wires pooldeck-mcp and routing skills.',
+    mechanisms: ['MCP Server', 'SessionStart Hook', 'PreToolUse Route Guard', '3 Skills'],
+    detail: 'Injects your live plan brief at Turn 0, enforces Flow-first media routing, and wires pooldeck-mcp + skills.',
   },
   claude: {
     id: 'claude',
     name: 'Claude Code',
-    mechanisms: ['MCP Server', 'SessionStart Hook', '3 Skills'],
-    detail: 'Injects your live plan brief on startup & compact + wires pooldeck-mcp.',
+    mechanisms: ['MCP Server', 'SessionStart Hook', 'PreToolUse Route Guard', '3 Skills'],
+    detail: 'Injects your live plan brief on startup & compact, enforces Flow-first media routing, and wires pooldeck-mcp.',
   },
   cursor: {
     id: 'cursor',
@@ -120,6 +121,7 @@ function resolveRuntimePaths(repoRoot = DEFAULT_REPO_ROOT) {
     root,
     mcpScript: path.join(root, 'scripts', 'pooldeck-mcp.mjs'),
     hookScript: path.join(root, 'scripts', 'session-brief-hook.mjs'),
+    routeGuardScript: path.join(root, 'scripts', 'pooldeck-route-guard.mjs'),
     skillsDir: path.join(root, 'skills'),
   };
 }
@@ -129,11 +131,24 @@ function isPoolDeckClaudeHookEntry(hookObj) {
   return cmd.includes('session-brief-hook.mjs') || cmd.includes('pooldeck-session-brief');
 }
 
+function isPoolDeckClaudeRouteGuardEntry(hookObj) {
+  const cmd = typeof hookObj?.command === 'string' ? hookObj.command : '';
+  return cmd.includes('pooldeck-route-guard.mjs') || cmd.includes('pooldeck-route-guard');
+}
+
 function hasPoolDeckClaudeSessionStart(settingsObj) {
   const groups = settingsObj?.hooks?.SessionStart;
   if (!Array.isArray(groups)) return false;
   return groups.some(
     (g) => Array.isArray(g?.hooks) && g.hooks.some((h) => isPoolDeckClaudeHookEntry(h))
+  );
+}
+
+function hasPoolDeckClaudePreToolUse(settingsObj) {
+  const groups = settingsObj?.hooks?.PreToolUse;
+  if (!Array.isArray(groups)) return false;
+  return groups.some(
+    (g) => Array.isArray(g?.hooks) && g.hooks.some((h) => isPoolDeckClaudeRouteGuardEntry(h))
   );
 }
 
@@ -201,6 +216,10 @@ export async function inspectSessionAwareness({
   const agyHookOk = Boolean(
     agyHooks.data?.[POOLDECK_HOOK_KEY] && agyHooks.data[POOLDECK_HOOK_KEY].enabled !== false
   );
+  const agyRouteGuardOk = Boolean(
+    agyHooks.data?.[POOLDECK_ROUTE_GUARD_HOOK_KEY] &&
+      agyHooks.data[POOLDECK_ROUTE_GUARD_HOOK_KEY].enabled !== false
+  );
   const agySkillsOk = await fileExists(path.join(agyDir, 'skills', 'pooldeck-router', 'SKILL.md'));
 
   // 2. Claude Code
@@ -209,6 +228,7 @@ export async function inspectSessionAwareness({
   const claudeSettings = await readJsonFileStrict(path.join(claudeDir, 'settings.json'));
   const claudeMcpOk = Boolean(claudeJson.data?.mcpServers?.pooldeck);
   const claudeHookOk = hasPoolDeckClaudeSessionStart(claudeSettings.data);
+  const claudeRouteGuardOk = hasPoolDeckClaudePreToolUse(claudeSettings.data);
   const claudeSkillsOk = await fileExists(path.join(claudeDir, 'skills', 'pooldeck-router', 'SKILL.md'));
 
   // 3. Cursor
@@ -239,22 +259,25 @@ export async function inspectSessionAwareness({
       detected: tools.hasAgyCli || (await fileExists(agyDir)),
       mcpConfigured: agyMcpOk,
       hookConfigured: agyHookOk,
+      routeGuardConfigured: agyRouteGuardOk,
       skillsInstalled: agySkillsOk,
-      aware: agyMcpOk && agyHookOk && agySkillsOk,
+      aware: agyMcpOk && agyHookOk && agyRouteGuardOk && agySkillsOk,
     },
     {
       ...CLIENT_DISPLAY.claude,
       detected: tools.hasClaudeCli || (await fileExists(claudeDir)),
       mcpConfigured: claudeMcpOk,
       hookConfigured: claudeHookOk,
+      routeGuardConfigured: claudeRouteGuardOk,
       skillsInstalled: claudeSkillsOk,
-      aware: claudeMcpOk && claudeHookOk,
+      aware: claudeMcpOk && claudeHookOk && claudeRouteGuardOk,
     },
     {
       ...CLIENT_DISPLAY.cursor,
       detected: cursorDetected,
       mcpConfigured: cursorMcpOk,
       hookConfigured: false,
+      routeGuardConfigured: false,
       skillsInstalled: false,
       aware: cursorMcpOk,
     },
@@ -263,6 +286,7 @@ export async function inspectSessionAwareness({
       detected: tools.hasGeminiCli || (await fileExists(geminiSettingsPath)),
       mcpConfigured: geminiMcpOk,
       hookConfigured: false,
+      routeGuardConfigured: false,
       skillsInstalled: false,
       aware: geminiMcpOk,
     },
@@ -271,6 +295,7 @@ export async function inspectSessionAwareness({
       detected: tools.hasCodexCli || (await fileExists(codexDir)),
       mcpConfigured: codexMcpOk,
       hookConfigured: false,
+      routeGuardConfigured: false,
       skillsInstalled: false,
       aware: codexMcpOk,
     },
@@ -294,7 +319,10 @@ export async function inspectSessionAwareness({
       hasColabMcp: tools.hasColabMcp,
       hasGeminiApiPlugin: tools.hasGeminiApiPlugin,
     },
-    runtimeReady: fsSync.existsSync(runtime.mcpScript) && fsSync.existsSync(runtime.hookScript),
+    runtimeReady:
+      fsSync.existsSync(runtime.mcpScript) &&
+      fsSync.existsSync(runtime.hookScript) &&
+      fsSync.existsSync(runtime.routeGuardScript),
     clients,
   };
 }
@@ -350,8 +378,23 @@ async function installForAntigravity(homeDir, runtime) {
       },
     ],
   };
+  hooksObj[POOLDECK_ROUTE_GUARD_HOOK_KEY] = {
+    enabled: true,
+    PreToolUse: [
+      {
+        matcher: 'run_command|invoke_subagent',
+        hooks: [
+          {
+            type: 'command',
+            command: `node "${runtime.routeGuardScript}"`,
+            timeout: 5,
+          },
+        ],
+      },
+    ],
+  };
   await writeJsonFileAtomic(hooksPath, hooksObj);
-  actions.push('Registered SessionStart capability brief hook in ~/.gemini/config/hooks.json');
+  actions.push('Registered SessionStart brief & PreToolUse Flow-first route guard in ~/.gemini/config/hooks.json');
 
   // 3. Skills
   const skills = await copyPoolDeckSkills(runtime.skillsDir, path.join(agyDir, 'skills'));
@@ -377,11 +420,15 @@ async function uninstallForAntigravity(homeDir) {
 
   const hooksPath = path.join(agyDir, 'hooks.json');
   const hooksRead = await readJsonFileStrict(hooksPath);
-  if (hooksRead.exists && hooksRead.data?.[POOLDECK_HOOK_KEY]) {
+  if (
+    hooksRead.exists &&
+    (hooksRead.data?.[POOLDECK_HOOK_KEY] || hooksRead.data?.[POOLDECK_ROUTE_GUARD_HOOK_KEY])
+  ) {
     const nextHooks = { ...hooksRead.data };
     delete nextHooks[POOLDECK_HOOK_KEY];
+    delete nextHooks[POOLDECK_ROUTE_GUARD_HOOK_KEY];
     await writeJsonFileAtomic(hooksPath, nextHooks);
-    actions.push('Removed pooldeck-session-brief hook from ~/.gemini/config/hooks.json');
+    actions.push('Removed PoolDeck hooks (session-brief + route-guard) from ~/.gemini/config/hooks.json');
   }
 
   const removedSkills = await removePoolDeckSkills(path.join(agyDir, 'skills'));
@@ -442,9 +489,30 @@ async function installForClaude(homeDir, runtime) {
   });
 
   hooks.SessionStart = cleanedGroups;
+
+  const existingPreToolUse = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : [];
+  const cleanedPreToolUse = existingPreToolUse
+    .map((g) => {
+      if (!g || typeof g !== 'object' || !Array.isArray(g.hooks)) return g;
+      const kept = g.hooks.filter((h) => !isPoolDeckClaudeRouteGuardEntry(h));
+      return kept.length > 0 ? { ...g, hooks: kept } : null;
+    })
+    .filter(Boolean);
+
+  cleanedPreToolUse.push({
+    matcher: 'Bash',
+    hooks: [
+      {
+        type: 'command',
+        command: `node "${runtime.routeGuardScript}" --client claude`,
+      },
+    ],
+  });
+
+  hooks.PreToolUse = cleanedPreToolUse;
   settingsObj.hooks = hooks;
   await writeJsonFileAtomic(settingsPath, settingsObj);
-  actions.push('Registered SessionStart capability brief hook in ~/.claude/settings.json');
+  actions.push('Registered SessionStart brief & PreToolUse Flow-first route guard in ~/.claude/settings.json');
 
   // 3. Skills in ~/.claude/skills/
   const skills = await copyPoolDeckSkills(runtime.skillsDir, path.join(claudeDir, 'skills'));
@@ -470,18 +538,31 @@ async function uninstallForClaude(homeDir) {
 
   const settingsPath = path.join(claudeDir, 'settings.json');
   const settingsRead = await readJsonFileStrict(settingsPath);
-  if (settingsRead.exists && hasPoolDeckClaudeSessionStart(settingsRead.data)) {
+  if (
+    settingsRead.exists &&
+    (hasPoolDeckClaudeSessionStart(settingsRead.data) || hasPoolDeckClaudePreToolUse(settingsRead.data))
+  ) {
     const hooks = { ...(settingsRead.data.hooks || {}) };
-    const cleaned = (Array.isArray(hooks.SessionStart) ? hooks.SessionStart : [])
-      .map((g) => {
-        if (!g || typeof g !== 'object' || !Array.isArray(g.hooks)) return g;
-        const kept = g.hooks.filter((h) => !isPoolDeckClaudeHookEntry(h));
-        return kept.length > 0 ? { ...g, hooks: kept } : null;
-      })
-      .filter(Boolean);
-    hooks.SessionStart = cleaned;
+    if (Array.isArray(hooks.SessionStart)) {
+      hooks.SessionStart = hooks.SessionStart
+        .map((g) => {
+          if (!g || typeof g !== 'object' || !Array.isArray(g.hooks)) return g;
+          const kept = g.hooks.filter((h) => !isPoolDeckClaudeHookEntry(h));
+          return kept.length > 0 ? { ...g, hooks: kept } : null;
+        })
+        .filter(Boolean);
+    }
+    if (Array.isArray(hooks.PreToolUse)) {
+      hooks.PreToolUse = hooks.PreToolUse
+        .map((g) => {
+          if (!g || typeof g !== 'object' || !Array.isArray(g.hooks)) return g;
+          const kept = g.hooks.filter((h) => !isPoolDeckClaudeRouteGuardEntry(h));
+          return kept.length > 0 ? { ...g, hooks: kept } : null;
+        })
+        .filter(Boolean);
+    }
     await writeJsonFileAtomic(settingsPath, { ...settingsRead.data, hooks });
-    actions.push('Removed PoolDeck SessionStart hook from ~/.claude/settings.json');
+    actions.push('Removed PoolDeck SessionStart & PreToolUse hooks from ~/.claude/settings.json');
   }
 
   const removedSkills = await removePoolDeckSkills(path.join(claudeDir, 'skills'));
@@ -639,7 +720,11 @@ export async function installSessionAwareness({
   envPath,
 } = {}) {
   const runtime = resolveRuntimePaths(repoRoot);
-  if (!fsSync.existsSync(runtime.mcpScript) || !fsSync.existsSync(runtime.hookScript)) {
+  if (
+    !fsSync.existsSync(runtime.mcpScript) ||
+    !fsSync.existsSync(runtime.hookScript) ||
+    !fsSync.existsSync(runtime.routeGuardScript)
+  ) {
     throw new Error(
       `PoolDeck runtime scripts not found under ${runtime.root}. Clone the repo or run the zero-clone setup command.`
     );

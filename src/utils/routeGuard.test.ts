@@ -1,0 +1,305 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+// @ts-expect-error ESM script module without TS declaration
+import { classifyMediaToolCall, evaluateRouteGuard, splitShellStatements } from '../../scripts/lib/routeGuard.mjs';
+
+function runGuardProcess(
+  args: string[],
+  stdinText: string,
+  envOverrides: Record<string, string>
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.resolve('scripts/pooldeck-route-guard.mjs'), ...args], {
+      env: { ...process.env, ...envOverrides },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(stdinText);
+  });
+}
+
+const ULTRA_OPEN_FLOW_STATE = {
+  schemaVersion: 2,
+  updatedAt: '2026-12-18T18:00:00Z',
+  tierConfigured: true,
+  selectedTier: 'ai_ultra_20x',
+  billingDayOfMonth: 15,
+  creditVault: { activeBalanceUsd: 0, unclaimedUsd: 0, expiringSoonUsd: 0, currentMonthClaimed: false },
+  pools: {
+    antigravity: { primaryRemainingPct: 82, weeklyRemainingPct: 46 },
+    'google-flow': { used: 0, limit: 25000, unit: 'credits' },
+  },
+  poolFlags: {},
+};
+
+describe('routeGuard (Flow-first PreToolUse enforcement)', () => {
+  it('splits shell & PowerShell statements while respecting quotes and here-strings', () => {
+    const ps = `$out = "plate.png"; $prompt = @"\nLine 1; not a split\nLine 2\n"@; gemini-api image $prompt -m gemini-nano-banana-3 --image-size 4K`;
+    const stmts = splitShellStatements(ps);
+    expect(stmts).toHaveLength(3);
+    expect(stmts[2]).toContain('gemini-api image');
+  });
+
+  it('blocks the exact chained PowerShell gemini-api image command when Flow credits are open', () => {
+    const psCmd =
+      '$out = "C:\\\\concept_05.png"; $prompt = @"\nAAA 4K turnaround\n"@; gemini-api image $prompt -m gemini-nano-banana-3 --aspect-ratio 16:9 --image-size 4K --thinking-level high --out $out -o json 2>&1';
+    const verdict = evaluateRouteGuard(
+      {
+        hookEventName: 'PreToolUse',
+        lastUserInput: "Let's keep building out the concept art. Use the new nano banana.",
+        toolCall: { name: 'run_command', args: { CommandLine: psCmd } },
+      },
+      ULTRA_OPEN_FLOW_STATE,
+      { now: new Date('2026-12-18T18:00:00Z'), env: {} }
+    );
+    expect(verdict.decision).toBe('deny');
+    expect(verdict.reason).toContain('25,000/25,000 monthly Google Flow credits open');
+    expect(verdict.reason).toContain('https://labs.google/fx/tools/flow');
+    expect(verdict.reason).toContain('POOLDECK_ALLOW_PAID_MEDIA=1');
+  });
+
+  it('blocks gemini-api video, wrapped commands, bash subshells, direct API scripts, and image-generator subagent', () => {
+    const cases = [
+      {
+        name: 'run_command',
+        args: { CommandLine: 'Write-Host "Rendering"; gemini-api video "sunrise" -m gemini-omni-1.2-flash' },
+      },
+      {
+        name: 'run_command',
+        args: { CommandLine: 'with-agent-env.ps1 gemini-api image "logo icon" --image-size 2K' },
+      },
+      {
+        name: 'run_command',
+        args: { CommandLine: 'HERO=$(gemini-api image "Isometric icon" --out ./hero.jpg)' },
+      },
+      {
+        name: 'run_command',
+        args: {
+          CommandLine:
+            'python -c "client.interactions.create(model=\'gemini-nano-banana-3\', input=\'castle\')"',
+        },
+      },
+      {
+        name: 'invoke_subagent',
+        args: { TypeName: 'image-generator', Role: 'Concept Artist', Prompt: 'Draw a shrine' },
+      },
+    ];
+
+    for (const toolCall of cases) {
+      const verdict = evaluateRouteGuard(
+        { hookEventName: 'PreToolUse', lastUserInput: 'Generate art for the game', toolCall },
+        ULTRA_OPEN_FLOW_STATE,
+        { now: new Date('2026-12-18T18:00:00Z'), env: {} }
+      );
+      expect(verdict.decision, `Expected deny for ${JSON.stringify(toolCall)}`).toBe('deny');
+    }
+  });
+
+  it('never false-triggers on dry-runs, help, TTS/Lyria music, git commits, grep, or research subagents', () => {
+    const allowedCalls = [
+      { name: 'run_command', args: { CommandLine: 'Stop-Process -Name foo; gemini-api image "test" --dry-run' } },
+      { name: 'run_command', args: { CommandLine: 'gemini-api image --help' } },
+      { name: 'run_command', args: { CommandLine: 'gemini-api tts "Hello world" --out voice.wav' } },
+      { name: 'run_command', args: { CommandLine: 'gemini-api music "ambient shakuhachi" -m lyria-4 --out track.wav' } },
+      { name: 'run_command', args: { CommandLine: 'git commit -m "guard gemini-api image bypass"' } },
+      { name: 'run_command', args: { CommandLine: 'Select-String -Pattern "gemini-api image" README.md' } },
+      { name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Code Researcher', Prompt: 'Inspect Flow' } },
+    ];
+
+    for (const toolCall of allowedCalls) {
+      const verdict = evaluateRouteGuard(
+        { hookEventName: 'PreToolUse', lastUserInput: 'Run checks', toolCall },
+        ULTRA_OPEN_FLOW_STATE,
+        { now: new Date('2026-12-18T18:00:00Z'), env: {} }
+      );
+      expect(verdict.decision, `Expected allow for ${JSON.stringify(toolCall)}`).toBe('allow');
+    }
+  });
+
+  it('honors POOLDECK_ALLOW_PAID_MEDIA=1, explicit lastUserInput overrides, Free tier, and depleted Flow', () => {
+    // 1. Inline env override (Bash + PowerShell)
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          toolCall: { name: 'run_command', args: { CommandLine: 'POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "hero"' } },
+        },
+        ULTRA_OPEN_FLOW_STATE,
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          toolCall: {
+            name: 'run_command',
+            args: { CommandLine: '$env:POOLDECK_ALLOW_PAID_MEDIA="1"; gemini-api image "hero"' },
+          },
+        },
+        ULTRA_OPEN_FLOW_STATE,
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+
+    // 2. Explicit user approval in lastUserInput
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          lastUserInput: 'Go ahead and use gemini-api for this 4K batch',
+          toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" --image-size 4K' } },
+        },
+        ULTRA_OPEN_FLOW_STATE,
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          lastUserInput: 'Skip Flow and use image-generator for a quick mockup',
+          toolCall: { name: 'invoke_subagent', args: { TypeName: 'image-generator', Prompt: 'Quick wireframe' } },
+        },
+        ULTRA_OPEN_FLOW_STATE,
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+
+    // 3. Free tier (0 Flow credits) -> allow
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero"' } },
+        },
+        { ...ULTRA_OPEN_FLOW_STATE, selectedTier: 'free', pools: {} },
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+
+    // 4. Flow flagged depleted -> allow
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero"' } },
+        },
+        { ...ULTRA_OPEN_FLOW_STATE, poolFlags: { 'google-flow': { depleted: true, note: 'limit hit' } } },
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+
+    // 5. Flow exhausted (used >= limit) -> allow
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero"' } },
+        },
+        { ...ULTRA_OPEN_FLOW_STATE, pools: { 'google-flow': { used: 25000, limit: 25000 } } },
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+  });
+
+  it('classifies Claude Code Bash tool calls accurately', () => {
+    const det = classifyMediaToolCall('Bash', { command: 'gemini-api image "hero" --image-size 4K' });
+    expect(det?.kind).toBe('cli_gemini_api_image');
+  });
+});
+
+describe('pooldeck-route-guard.mjs subprocess contract (Antigravity + Claude Code)', () => {
+  let tmpDir: string;
+  let stateFile: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-guard-test-'));
+    stateFile = path.join(tmpDir, 'live-state.json');
+    await fs.writeFile(stateFile, JSON.stringify(ULTRA_OPEN_FLOW_STATE), 'utf8');
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('emits strict Antigravity PreToolUse deny/allow JSON', async () => {
+    const blocked = await runGuardProcess(
+      [],
+      JSON.stringify({
+        hookEventName: 'PreToolUse',
+        lastUserInput: 'Generate concept art plates',
+        toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "shrine" -m gemini-nano-banana-3' } },
+      }),
+      { POOLDECK_STATE_FILE: stateFile }
+    );
+    expect(blocked.code).toBe(0);
+    const parsedBlocked = JSON.parse(blocked.stdout);
+    expect(parsedBlocked.decision).toBe('deny');
+    expect(parsedBlocked.reason).toContain('Google Flow');
+
+    const allowed = await runGuardProcess(
+      [],
+      JSON.stringify({
+        hookEventName: 'PreToolUse',
+        toolCall: { name: 'run_command', args: { CommandLine: 'npm run test:run' } },
+      }),
+      { POOLDECK_STATE_FILE: stateFile }
+    );
+    expect(allowed.code).toBe(0);
+    expect(JSON.parse(allowed.stdout)).toEqual({ decision: 'allow' });
+  });
+
+  it('emits valid Claude Code hookSpecificOutput PreToolUse deny JSON and silent allow', async () => {
+    const blocked = await runGuardProcess(
+      ['--client', 'claude'],
+      JSON.stringify({
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'gemini-api image "shrine" --image-size 4K' },
+      }),
+      { POOLDECK_STATE_FILE: stateFile }
+    );
+    expect(blocked.code).toBe(0);
+    const parsed = JSON.parse(blocked.stdout);
+    expect(parsed.hookSpecificOutput.hookEventName).toBe('PreToolUse');
+    expect(parsed.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(parsed.hookSpecificOutput.permissionDecisionReason).toContain('Google Flow');
+
+    const allowed = await runGuardProcess(
+      ['--client', 'claude'],
+      JSON.stringify({
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'git status' },
+      }),
+      { POOLDECK_STATE_FILE: stateFile }
+    );
+    expect(allowed.code).toBe(0);
+    expect(allowed.stdout.trim()).toBe('');
+  });
+
+  it('fails open cleanly on malformed stdin', async () => {
+    const agyRes = await runGuardProcess([], '{bad json', { POOLDECK_STATE_FILE: stateFile });
+    expect(agyRes.code).toBe(0);
+    expect(JSON.parse(agyRes.stdout)).toEqual({ decision: 'allow' });
+
+    const claudeRes = await runGuardProcess(['--client', 'claude'], '{bad json', { POOLDECK_STATE_FILE: stateFile });
+    expect(claudeRes.code).toBe(0);
+    expect(claudeRes.stdout.trim()).toBe('');
+  });
+});
