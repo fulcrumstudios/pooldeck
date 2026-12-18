@@ -66,8 +66,105 @@ describe('routeGuard (Flow-first PreToolUse enforcement)', () => {
     );
     expect(verdict.decision).toBe('deny');
     expect(verdict.reason).toContain('25,000/25,000 monthly Google Flow credits open');
-    expect(verdict.reason).toContain('https://labs.google/fx/tools/flow');
+    expect(verdict.reason).toContain('https://flow.google.com/');
     expect(verdict.reason).toContain('POOLDECK_ALLOW_PAID_MEDIA=1');
+  });
+
+  it('unconditionally blocks Nano Banana 2/2.1/legacy image models, built-in image-generator, and lyria-3* even when Flow is exhausted or paid API is approved', () => {
+    const exhaustedState = {
+      ...ULTRA_OPEN_FLOW_STATE,
+      pools: { 'google-flow': { used: 25000, limit: 25000 } },
+    };
+
+    const legacyCalls = [
+      {
+        name: 'invoke_subagent',
+        args: { TypeName: 'image-generator', Role: 'Artist', Prompt: 'Draw a shrine' },
+      },
+      {
+        name: 'run_command',
+        args: { CommandLine: 'POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "hero" -m gemini-nano-banana-2.1' },
+      },
+      {
+        name: 'run_command',
+        args: { CommandLine: 'POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "hero" -m gemini-3.1-flash-image' },
+      },
+      {
+        name: 'run_command',
+        args: { CommandLine: 'gemini-api image "hero" -m gemini-3-pro-image' },
+      },
+      {
+        name: 'run_command',
+        args: { CommandLine: 'gemini-api image "hero" -m gemini-2.5-flash-image' },
+      },
+      {
+        name: 'run_command',
+        args: { CommandLine: 'python -c "client.interactions.create(model=\'gemini-nano-banana-2.1\', input=\'castle\')"' },
+      },
+      {
+        name: 'run_command',
+        args: { CommandLine: 'gemini-api music "ambient" -m lyria-3.5 --out track.wav' },
+      },
+    ];
+
+    for (const toolCall of legacyCalls) {
+      const verdict = evaluateRouteGuard(
+        { hookEventName: 'PreToolUse', lastUserInput: 'Go ahead and use gemini-api for this', toolCall },
+        exhaustedState,
+        { env: { POOLDECK_ALLOW_PAID_MEDIA: '1' } }
+      );
+      expect(verdict.decision, `Expected unconditional deny for legacy call ${JSON.stringify(toolCall)}`).toBe('deny');
+      expect(verdict.reason).toContain('Quality Guard');
+    }
+
+    // Explicit Nano Banana 3 API call IS allowed when Flow is exhausted or paid API is approved
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          lastUserInput: 'Go ahead and use gemini-api',
+          toolCall: {
+            name: 'run_command',
+            args: { CommandLine: 'POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "hero" -m gemini-nano-banana-3' },
+          },
+        },
+        ULTRA_OPEN_FLOW_STATE,
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+
+    // Explicit legacy override allows when user specifically asks for the older model
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          lastUserInput: 'Use nano banana 2 for an A/B comparison',
+          toolCall: {
+            name: 'run_command',
+            args: { CommandLine: 'POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "hero" -m gemini-nano-banana-2.1' },
+          },
+        },
+        exhaustedState,
+        { env: {} }
+      ).decision
+    ).toBe('allow');
+
+    expect(
+      evaluateRouteGuard(
+        {
+          hookEventName: 'PreToolUse',
+          toolCall: {
+            name: 'run_command',
+            args: {
+              CommandLine:
+                'POOLDECK_ALLOW_LEGACY_IMAGE_MODEL=1 POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "hero" -m gemini-3.1-flash-image',
+            },
+          },
+        },
+        exhaustedState,
+        { env: {} }
+      ).decision
+    ).toBe('allow');
   });
 
   it('blocks gemini-api video, wrapped commands, bash subshells, direct API scripts, and image-generator subagent', () => {
@@ -172,7 +269,7 @@ describe('routeGuard (Flow-first PreToolUse enforcement)', () => {
       evaluateRouteGuard(
         {
           hookEventName: 'PreToolUse',
-          lastUserInput: 'Skip Flow and use image-generator for a quick mockup',
+          lastUserInput: 'Use image-generator for a quick wireframe',
           toolCall: { name: 'invoke_subagent', args: { TypeName: 'image-generator', Prompt: 'Quick wireframe' } },
         },
         ULTRA_OPEN_FLOW_STATE,

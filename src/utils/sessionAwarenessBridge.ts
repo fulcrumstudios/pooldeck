@@ -215,7 +215,7 @@ export function buildClientSideSessionBriefPreview(
         ? 'Veo 3.1, Nano Banana 3 Studio, Whisk, 8K upscale'
         : 'Nano Banana 3, Veo clips, Whisk';
     lines.push(
-      `- Media / Images / Video (FLOW FIRST): Google Flow (${left.toLocaleString()}/${limit.toLocaleString()} cr left — ${mediaNote}; $0 API/AGY burn — do NOT silently bypass to paid \`gemini-api image\`/\`video\` or \`image-generator\`)`
+      `- Media / Images / Video (FLOW FIRST · NB3 ONLY): Google Flow (${left.toLocaleString()}/${limit.toLocaleString()} cr left — ${mediaNote}; $0 API/AGY burn — NEVER use Nano Banana 2/2.1 or built-in \`image-generator\`, and do NOT silently bypass to paid \`gemini-api image\`/\`video\`)`
     );
   }
 

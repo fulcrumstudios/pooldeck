@@ -145,15 +145,16 @@ export function routeTaskForMcp(rawQuery, state, options = {}) {
     best.poolId === 'google-flow'
       ? {
           mode: 'flow_first_enforced',
-          openUrl: 'https://labs.google/fx/tools/flow',
+          openUrl: 'https://flow.google.com/',
           steps: [
-            'Check if Studio Chrome (:9333 via `fulcrum-chrome` + `browse`) or an authenticated browser session is signed into https://labs.google/fx/tools/flow.',
-            'If signed in: generate directly in Google Flow (Nano Banana 3 Studio / Veo 3.1), download assets locally, close any extra tab, and call `pooldeck_log_usage({ poolId: "google-flow", delta, label })`.',
-            'If redirected to Google sign-in: DO NOT silently fall back to paid `gemini-api image`/`video` or built-in `image-generator`. Offer the user: (a) 1-time Google sign-in in Studio Chrome :9333 (`studio-approve handoff`), (b) a copy-paste Flow prompt pack, or (c) explicit approval to use `gemini-api` / `image-generator` (`POOLDECK_ALLOW_PAID_MEDIA=1`).',
+            'Use the user\'s already-signed-in personal Chrome (`browser` subagent -> https://flow.google.com/, or Studio Chrome :9333 if signed in) to run Nano Banana 3 Studio / Veo 3.1 directly in Google Flow.',
+            'Download generated assets locally and log credits spent via `pooldeck_log_usage({ poolId: "google-flow", delta, label })`.',
+            'If browser execution is unavailable: DO NOT silently fall back to paid `gemini-api image`/`video` or older Nano Banana 2 (`image-generator`). Deliver a copy-paste Flow prompt pack or ask the user to explicitly approve paid API (`POOLDECK_ALLOW_PAID_MEDIA=1` with `-m gemini-nano-banana-3` only).',
           ],
           avoidWithoutUserApproval: [
+            'image-generator subagent (hardcoded to older Nano Banana 2 — banned by default)',
+            'gemini-nano-banana-2.1 / gemini-3.1-flash-image / gemini-3-pro-image / gemini-2.5-flash-image (legacy models — always use Nano Banana 3)',
             'gemini-api image / video (bills GEMINI_API_KEY / Cloud billing, not Google Flow)',
-            'image-generator subagent (older Nano Banana 2 on Antigravity Gemini weekly quota)',
           ],
         }
       : undefined;

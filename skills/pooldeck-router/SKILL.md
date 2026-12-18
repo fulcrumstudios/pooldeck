@@ -5,7 +5,7 @@ description: Closed-loop Google AI subscription pool router and usage logger bac
 
 # PoolDeck Closed-Loop Router (`pooldeck-mcp`)
 
-Keep all Google AI subscription pools balanced automatically without wasting expiring monthly credits or burning paid API billing unexpectedly.
+Keep all Google AI subscription pools balanced automatically without wasting expiring monthly credits, burning paid API billing unexpectedly, or downgrading to older image/music models.
 
 ## When to Call `pooldeck` MCP Tools
 
@@ -23,17 +23,12 @@ Keep all Google AI subscription pools balanced automatically without wasting exp
      3. Never pass raw API keys or tokens in `label`.
    - **When a blocked pool recovers:** Call `pooldeck_log_usage` with `{ poolId, label: "Recovered", flagDepleted: false }`.
 
-## Google Flow Execution Protocol (Flow-First Rule — Enforced by `pooldeck-route-guard`)
+## Google Flow & Nano Banana 3 Protocol (Enforced by `pooldeck-route-guard`)
 
-Google Flow runs **Nano Banana 3 Studio** (native 1K/2K, up to 14 reference images, alpha PNG, SVG layer extraction, up to 8K upscale) and **Veo 3.1** on your expiring monthly Flow allowance (`$0` API / Antigravity quota burn).
-
-When `pooldeck_route_task` recommends **`google-flow`** (or `pooldeck-route-guard` intercepts `gemini-api image`/`video` or `image-generator`):
-1. **Check browser Flow access first:** Check if Studio Chrome (`fulcrum-chrome :9333` + `browse`) or an authenticated browser session is signed into `https://labs.google/fx/tools/flow`.
-   - If signed in: generate directly in Flow, download outputs locally, close any extra tab, and log usage via `pooldeck_log_usage({ poolId: "google-flow", delta, label })`.
-2. **If Flow redirects to Google Sign-In (`accounts.google.com`):** Do **NOT** silently fall back to `gemini-api image`/`video` (bills `GEMINI_API_KEY` / Cloud credits) or Antigravity's built-in `image-generator` (older Nano Banana 2 on AGY Gemini weekly quota). Instead, offer the user 3 choices:
-   - **(A)** Sign into Google once in Studio Chrome `:9333` (via `studio-approve handoff`) so agents can automate Flow going forward.
-   - **(B)** Receive a copy-paste-ready Flow prompt pack to run directly in `https://labs.google/fx/tools/flow`.
-   - **(C)** Explicitly approve falling back to `gemini-api` / `image-generator` for this run — **only after user approval**, retry with `POOLDECK_ALLOW_PAID_MEDIA=1` (or once their reply explicitly approves API / `image-generator`).
+- **NEVER default to Nano Banana 2 / 2.1 or older models:** Antigravity's built-in `image-generator` subagent (hardcoded to Nano Banana 2) and legacy CLI/API models (`gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image`, `imagen-*`) are **hard-blocked** by `pooldeck-route-guard.mjs` even when Flow is exhausted or API spend is approved. Always use **Nano Banana 3**.
+- **Google Flow FIRST for images & video (`$0` API/AGY burn):** Google Flow (`https://flow.google.com/`) runs **Nano Banana 3 Studio** (up to 14 refs, alpha PNG, SVG layer extraction, up to 8K upscale) and **Veo 3.1** on your expiring monthly Flow allowance.
+  1. **Use already-signed-in personal Chrome (`browser` subagent -> `https://flow.google.com/`)** (or Studio Chrome `:9333` if signed in), generate directly in Flow, download outputs locally, and log credits spent via `pooldeck_log_usage({ poolId: "google-flow", delta, label })`.
+  2. **If browser automation is unavailable:** Do **NOT** silently fall back to paid `gemini-api image`/`video` or `image-generator`. Give the user a ready-to-paste Flow prompt pack for `https://flow.google.com/` OR ask for explicit approval to run **`gemini-api image -m gemini-nano-banana-3`** (only after approval, prefix with `POOLDECK_ALLOW_PAID_MEDIA=1`).
 
 ## Guardrails
 
