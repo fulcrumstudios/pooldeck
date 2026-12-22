@@ -1,58 +1,81 @@
+import type { ExtensionPoolId, ExtensionPoolObservation } from '../../extension/src/parsers';
 import { PLAN_TIERS } from '../data/plans';
 import type { DashboardState } from '../types/dashboard';
 import { computeCreditSummary } from './creditLedger';
+import { detectUnverifiedDashboardGaps } from './dashboardGaps';
+import { analyzePoolBalance } from './loadBalancer';
 
-const ALLOWED_EXT_POOLS = new Set(['google-flow', 'gemini-app', 'jules', 'notebooklm', 'cloud-credits', 'claude-code', 'openai-codex']);
+export type { ExtensionPoolObservation as ExtensionObservation } from '../../extension/src/parsers';
 
-export interface ExtensionObservation {
-  poolId: string;
-  capturedAt: string;
-  surfaceHost: string;
-  confidence: 'high' | 'medium' | 'low';
-  primaryRemainingPct?: number;
-  weeklyRemainingPct?: number;
-  exactPrimaryResetAt?: string | null;
-  exactWeeklyResetAt?: string | null;
-  remaining?: number;
-  used?: number;
-  limit?: number;
-  activePromoUsd?: number;
-  prepayBalanceUsd?: number | null;
-  apiBillingMode?: 'prepay_ai_studio' | 'postpay_gcp';
-  summary: string;
-}
+const ALLOWED_EXT_POOLS = new Set<string>(['google-flow', 'gemini-app', 'jules', 'notebooklm', 'cloud-credits', 'claude-code', 'openai-codex'] satisfies ExtensionPoolId[]);
+const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 
 export interface ValidatedExtensionTelemetry {
   version: string;
   sentAt: string;
-  observations: ExtensionObservation[];
+  observations: ExtensionPoolObservation[];
 }
 
-export function validateExtensionTelemetryMessage(raw: unknown): ValidatedExtensionTelemetry | null {
+const numberIn = (v: unknown, min: number, max: number): number | undefined =>
+  typeof v === 'number' && v >= min && v <= max ? Math.round(v * 100) / 100 : undefined;
+const isoTime = (v: unknown): string | undefined => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : undefined);
+const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
+
+/** Keeps only known fields with plausible values. A capture from the future would block every later one, so it is dropped. */
+function readObservation(raw: unknown, now: Date): ExtensionPoolObservation | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const capturedAt = isoTime(o.capturedAt);
+  if (!ALLOWED_EXT_POOLS.has(String(o.poolId)) || !capturedAt || Date.parse(capturedAt) > now.getTime() + MAX_CLOCK_SKEW_MS) return null;
+
+  const measured = {
+    primaryRemainingPct: numberIn(o.primaryRemainingPct, 0, 100),
+    weeklyRemainingPct: numberIn(o.weeklyRemainingPct, 0, 100),
+    remaining: numberIn(o.remaining, 0, 250_000),
+    used: numberIn(o.used, 0, 250_000),
+    activePromoUsd: numberIn(o.activePromoUsd, 0, 10_000),
+    prepayBalanceUsd: numberIn(o.prepayBalanceUsd, -500, 10_000),
+  };
+  if (Object.values(measured).every((v) => v === undefined)) return null;
+  return {
+    poolId: o.poolId as ExtensionPoolId,
+    capturedAt,
+    surfaceHost: text(o.surfaceHost, 64),
+    confidence: o.confidence === 'high' ? 'high' : 'medium',
+    ...measured,
+    limit: numberIn(o.limit, 1, 250_000),
+    secondaryUsed: numberIn(o.secondaryUsed, 0, 60),
+    exactPrimaryResetAt: isoTime(o.exactPrimaryResetAt),
+    exactWeeklyResetAt: isoTime(o.exactWeeklyResetAt),
+    apiBillingMode: o.apiBillingMode === 'prepay_ai_studio' || o.apiBillingMode === 'postpay_gcp' ? o.apiBillingMode : undefined,
+    summary: text(o.summary, 140),
+  };
+}
+
+export function validateExtensionTelemetryMessage(raw: unknown, now: Date = new Date()): ValidatedExtensionTelemetry | null {
   if (!raw || typeof raw !== 'object') return null;
   const msg = raw as Record<string, unknown>;
-  if (msg.type !== 'POOLDECK_EXT_TELEMETRY_V1') return null;
-  const rawObs = msg.observations;
-  const entries = Array.isArray(rawObs)
-    ? rawObs
-    : rawObs && typeof rawObs === 'object'
-      ? Object.values(rawObs as Record<string, unknown>)
-      : null;
-  if (!entries) return null;
-
-  const observations = entries.filter(
-    (o): o is ExtensionObservation =>
-      Boolean(o && typeof o === 'object' && ALLOWED_EXT_POOLS.has(String((o as ExtensionObservation).poolId)))
-  );
-  return { version: String(msg.version ?? '2.2.0'), sentAt: String(msg.sentAt ?? new Date().toISOString()), observations };
+  if (msg.type !== 'POOLDECK_EXT_TELEMETRY_V1' || !msg.observations || typeof msg.observations !== 'object') return null;
+  const observations = Object.values(msg.observations).map((o) => readObservation(o, now));
+  return {
+    version: text(msg.version, 16) || '2.2.0',
+    sentAt: isoTime(msg.sentAt) ?? now.toISOString(),
+    observations: observations.filter((o): o is ExtensionPoolObservation => o !== null),
+  };
 }
+
+export const isExtensionHello = (raw: unknown): boolean =>
+  Boolean(raw) && typeof raw === 'object' && (raw as Record<string, unknown>).type === 'POOLDECK_EXT_HELLO_V1';
 
 export function requestExtensionSyncNow(): void {
   window.postMessage({ type: 'POOLDECK_REQUEST_EXT_SYNC' }, window.location.origin);
 }
 
+/** Sends the numbers the extension's popup and badge show. Nothing in here identifies the user. */
 export function broadcastSummaryToExtension(state: DashboardState, now: Date = new Date()): void {
   const vault = computeCreditSummary(state.creditTranches, now);
+  const balance = analyzePoolBalance(state, now);
+  const flow = state.pools['google-flow'];
   window.postMessage(
     {
       type: 'POOLDECK_WEB_SUMMARY_V1',
@@ -62,9 +85,12 @@ export function broadcastSummaryToExtension(state: DashboardState, now: Date = n
         agyGemini5h: state.pools['antigravity']?.primaryRemainingPct ?? null,
         agyGeminiWk: state.pools['antigravity']?.weeklyRemainingPct ?? null,
         agyPartnerWk: state.pools['antigravity-partner']?.weeklyRemainingPct ?? null,
-        flowRemaining: state.pools['google-flow'] ? Math.max(0, state.pools['google-flow'].limit - state.pools['google-flow'].used) : null,
-        flowLimit: state.pools['google-flow']?.limit ?? null,
+        flowRemaining: flow ? Math.max(0, flow.limit - flow.used) : null,
+        flowLimit: flow?.limit ?? null,
         cloudBalanceUsd: vault.activeBalanceUsd,
+        balanceScore: balance.balanceScore,
+        coolestPoolName: balance.coldPools[0]?.poolName ?? null,
+        unverifiedGapCount: detectUnverifiedDashboardGaps(state, now).gaps.length,
       },
     },
     window.location.origin

@@ -1,7 +1,12 @@
-import { PLAN_TIERS, TIER_ORDER, buildExpiryIsoForMonth, isTierAtLeast } from '../data/plans';
+import { PLAN_TIERS, TIER_ORDER, buildExpiryIsoForMonth, getMonthString, isTierAtLeast } from '../data/plans';
 import type { CreditTranche, DashboardState, PlanTierId } from '../types/dashboard';
 
 export const roundUsd = (v: number): number => Math.round(Math.max(0, v) * 100) / 100;
+
+const GRANT_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/** True for a month written the way grants store it, such as "2026-12". */
+export const isGrantMonth = (value: string): boolean => GRANT_MONTH.test(value);
 
 export function createMonthlyTranche(
   grantMonth: string,
@@ -91,6 +96,46 @@ export function applySpendFifo(
     remaining = roundUsd(remaining - take);
   }
   return { tranches: next, appliedFromCreditsUsd: applied, outOfPocketUsd: remaining };
+}
+
+/** Marks one waiting grant as claimed, or all of them when no id is given. Expired grants can no longer be claimed. */
+export function claimTranches(tranches: CreditTranche[], now: Date, trancheId?: string): { tranches: CreditTranche[]; claimed: CreditTranche[] } {
+  const claimed: CreditTranche[] = [];
+  const next = tranches.map((t) => {
+    if (t.claimed || Date.parse(t.expiresAt) <= now.getTime() || (trancheId !== undefined && t.id !== trancheId)) return t;
+    const grant = { ...t, claimed: true, note: t.note?.replace(/\((?:ready to claim|unclaimed)\)$/, '(claimed)') };
+    claimed.push(grant);
+    return grant;
+  });
+  return { tranches: claimed.length > 0 ? next : tranches, claimed };
+}
+
+/**
+ * Brings the ledger in line with the credit balance on Google's billing page. More money than the claimed grants hold
+ * means this month's grant has arrived; `grantedUsd` is its size when the page names it. A balance the claimed grants
+ * already explain leaves this month unclaimed, so the reminder to claim it stays.
+ */
+export function matchReportedBalance(
+  tranches: CreditTranche[],
+  reported: { balanceUsd: number; grantedUsd?: number },
+  planGrantUsd: number,
+  at: Date
+): CreditTranche[] {
+  const activeUsd = (list: CreditTranche[]) => computeCreditSummary(list, at).activeBalanceUsd;
+  let next = tranches;
+  if (reported.balanceUsd > activeUsd(tranches)) {
+    const month = getMonthString(at);
+    const known = tranches.find((t) => t.grantMonth === month && t.source === 'monthly_grant');
+    const grant = known ? { ...known, claimed: true } : createMonthlyTranche(month, planGrantUsd, 'monthly_grant', 'Verified via Extension');
+    grant.grantedUsd = reported.grantedUsd ?? grant.grantedUsd;
+    next = [...tranches.filter((t) => t !== known), grant];
+
+    const missingUsd = roundUsd(reported.balanceUsd - activeUsd(next));
+    const notSpentUsd = Math.min(missingUsd, grant.spentUsd);
+    grant.spentUsd = roundUsd(grant.spentUsd - notSpentUsd);
+    grant.grantedUsd = roundUsd(grant.grantedUsd + missingUsd - notSpentUsd);
+  }
+  return applySpendFifo(next, activeUsd(next) - reported.balanceUsd, at).tranches;
 }
 
 export interface PlanRoiSummary {

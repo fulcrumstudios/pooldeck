@@ -81,8 +81,7 @@ export function IntegrationsView({
       const tok = await requestGoogleOAuthSession(resolved.clientId, scopes);
       actions.updateGoogleLiveSyncConfig({ connectedEmail: tok.email });
       const synced = await syncStateWithDriveAppData(tok.accessToken, useDashboardStore.getState());
-      if (synced.direction === 'pulled') actions.applyCloudSyncedState(synced.mergedState, synced.syncedAt);
-      else actions.setCloudSyncTimestamp(synced.syncedAt);
+      actions.applyCloudSyncedState(synced.cloudState, synced.syncedAt);
       if (includeDriveAndMon) {
         const quota = await fetchDriveStorageQuotaWithToken(tok.accessToken);
         actions.applyDriveQuotaSync({ ...quota, email: tok.email });

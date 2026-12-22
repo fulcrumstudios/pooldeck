@@ -4,6 +4,9 @@ const HOUR_MS = 3600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 
+/** Parses a saved time. Missing or damaged ones become NaN, which every comparison below treats as "unknown". */
+const toMs = (iso?: string | null): number => (iso ? Date.parse(iso) : Number.NaN);
+
 const clampDay = (year: number, monthIndex: number, billingDay: number): Date =>
   new Date(year, monthIndex, Math.min(billingDay, new Date(year, monthIndex + 1, 0).getDate()), 0, 0, 0, 0);
 
@@ -23,18 +26,6 @@ export function computeNextDailyUtcReset(now: Date = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0, 0));
 }
 
-export function computeMostRecentDailyUtcAnchor(now: Date = new Date()): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
-}
-
-function parseFutureDate(iso?: string | null, nowMs?: number): Date | null {
-  if (!iso) return null;
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return null;
-  if (nowMs !== undefined && ts <= nowMs) return null;
-  return new Date(ts);
-}
-
 export interface PoolResetInfo {
   primaryResetAt: Date | null;
   secondaryResetAt: Date | null;
@@ -45,25 +36,23 @@ export interface PoolResetInfo {
 
 export function getPoolResetInfo(pool: PoolState, billingDayOfMonth: number, now: Date = new Date()): PoolResetInfo {
   const nowMs = now.getTime();
-  if (pool.cadence === 'rolling_5h_weekly' || pool.cadence === 'weekly_only') {
-    const exactPrimary = parseFutureDate(pool.exactPrimaryResetAt, nowMs);
-    const exactWeekly = parseFutureDate(pool.exactWeeklyResetAt, nowMs);
-    const hours = pool.rollingWindowHours ?? 5;
-    const derivedPrimary = pool.cadence === 'rolling_5h_weekly' && pool.windowStartedAt
-      ? new Date(Date.parse(pool.windowStartedAt) + hours * HOUR_MS)
-      : null;
-    const primaryResetAt = exactPrimary ?? (derivedPrimary && derivedPrimary.getTime() > nowMs ? derivedPrimary : null);
-    const derivedWeekly = pool.weeklyAnchorAt ? new Date(Date.parse(pool.weeklyAnchorAt) + WEEK_MS) : null;
-    const secondaryResetAt = exactWeekly ?? (derivedWeekly && derivedWeekly.getTime() > nowMs ? derivedWeekly : null);
+  const firstUpcoming = (...times: number[]): Date | null => {
+    const ms = times.find((t) => t > nowMs);
+    return ms === undefined ? null : new Date(ms);
+  };
 
+  if (pool.cadence === 'rolling_5h_weekly' || pool.cadence === 'weekly_only') {
+    const weeklyResetAt = firstUpcoming(toMs(pool.exactWeeklyResetAt), toMs(pool.weeklyAnchorAt) + WEEK_MS);
     if (pool.cadence === 'weekly_only') {
-      return { primaryResetAt: secondaryResetAt, secondaryResetAt: null, primaryLabel: 'Weekly reset', secondaryLabel: null, isIdleWindow: !secondaryResetAt };
+      return { primaryResetAt: weeklyResetAt, secondaryResetAt: null, primaryLabel: 'Weekly reset', secondaryLabel: null, isIdleWindow: !weeklyResetAt };
     }
+    const hours = pool.rollingWindowHours ?? 5;
+    const primaryResetAt = firstUpcoming(toMs(pool.exactPrimaryResetAt), toMs(pool.windowStartedAt) + hours * HOUR_MS);
     return {
       primaryResetAt,
-      secondaryResetAt,
+      secondaryResetAt: weeklyResetAt,
       primaryLabel: primaryResetAt ? `${hours}h window` : `${hours}h window idle`,
-      secondaryLabel: secondaryResetAt ? 'Weekly' : null,
+      secondaryLabel: weeklyResetAt ? 'Weekly' : null,
       isIdleWindow: !primaryResetAt,
     };
   }
@@ -72,16 +61,93 @@ export function getPoolResetInfo(pool: PoolState, billingDayOfMonth: number, now
     return { primaryResetAt: computeNextBillingReset(billingDayOfMonth, now), secondaryResetAt: null, primaryLabel: 'Monthly reset', secondaryLabel: null, isIdleWindow: false };
   }
   if (pool.cadence === 'daily_utc') {
-    if (pool.id === 'jules' && pool.windowStartedAt) {
-      const end = new Date(Date.parse(pool.windowStartedAt) + DAY_MS);
-      if (end.getTime() > nowMs) return { primaryResetAt: end, secondaryResetAt: null, primaryLabel: 'Rolling 24h', secondaryLabel: null, isIdleWindow: false };
-    }
-    return { primaryResetAt: computeNextDailyUtcReset(now), secondaryResetAt: null, primaryLabel: 'Daily UTC reset', secondaryLabel: null, isIdleWindow: false };
+    const rollingEnd = pool.id === 'jules' ? firstUpcoming(toMs(pool.windowStartedAt) + DAY_MS) : null;
+    return rollingEnd
+      ? { primaryResetAt: rollingEnd, secondaryResetAt: null, primaryLabel: 'Rolling 24h', secondaryLabel: null, isIdleWindow: false }
+      : { primaryResetAt: computeNextDailyUtcReset(now), secondaryResetAt: null, primaryLabel: 'Daily UTC reset', secondaryLabel: null, isIdleWindow: false };
   }
   if (pool.cadence === 'credit_tranches_12m') {
     return { primaryResetAt: computeNextBillingReset(billingDayOfMonth, now), secondaryResetAt: null, primaryLabel: 'Next grant', secondaryLabel: '12-mo FIFO', isIdleWindow: false };
   }
   return { primaryResetAt: null, secondaryResetAt: null, primaryLabel: 'No reset', secondaryLabel: null, isIdleWindow: true };
+}
+
+/** When the pool's numbers were measured. Pools saved before that was recorded fall back to their last update. */
+const measuredMs = (pool: PoolState): number => toMs(pool.quotaObservedAt ?? pool.lastUpdatedAt) || 0;
+
+/**
+ * End of the quota window the current numbers belong to. A reset time from before they were measured describes an older
+ * window, so it is skipped; when no usable one is left, the numbers hold for one full window.
+ */
+const windowEndMs = (measuredAt: number, windowMs: number, ...resetTimes: number[]): number =>
+  resetTimes.find((ms) => ms > measuredAt) ?? measuredAt + windowMs;
+
+/** `reason` is set only when quota actually came back; tidying up an elapsed idle window stays silent. */
+interface PoolReset {
+  pool: PoolState;
+  reason?: string;
+}
+
+function resetPercentPool(pool: PoolState, now: Date): PoolReset {
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const measuredAt = measuredMs(pool);
+
+  const weeklyEnd = windowEndMs(measuredAt, WEEK_MS, toMs(pool.exactWeeklyResetAt), toMs(pool.weeklyAnchorAt) + WEEK_MS);
+  if (nowMs >= weeklyEnd) {
+    const currentWeekStart = weeklyEnd + Math.floor((nowMs - weeklyEnd) / WEEK_MS) * WEEK_MS;
+    const wasUsed = pool.primaryRemainingPct < 100 || pool.weeklyRemainingPct < 100;
+    return {
+      pool: {
+        ...pool,
+        primaryRemainingPct: 100,
+        weeklyRemainingPct: 100,
+        windowStartedAt: null,
+        exactPrimaryResetAt: null,
+        exactWeeklyResetAt: null,
+        weeklyAnchorAt: new Date(currentWeekStart).toISOString(),
+        lastResetAt: nowIso,
+        lastUpdatedAt: nowIso,
+      },
+      reason: wasUsed ? 'Weekly ceiling reset to 100%' : undefined,
+    };
+  }
+  if (pool.cadence !== 'rolling_5h_weekly') return { pool };
+
+  const hours = pool.rollingWindowHours ?? 5;
+  const windowEnd = windowEndMs(measuredAt, hours * HOUR_MS, toMs(pool.exactPrimaryResetAt), toMs(pool.windowStartedAt) + hours * HOUR_MS);
+  if (nowMs < windowEnd) return { pool };
+  const refilled = Math.max(pool.primaryRemainingPct, Math.min(100, pool.weeklyRemainingPct));
+  const cameBack = refilled > pool.primaryRemainingPct;
+  if (!cameBack && !pool.windowStartedAt && !pool.exactPrimaryResetAt) return { pool };
+  return {
+    pool: { ...pool, primaryRemainingPct: refilled, windowStartedAt: null, exactPrimaryResetAt: null, lastResetAt: nowIso, lastUpdatedAt: nowIso },
+    reason: cameBack ? `${hours}h window refilled to ${refilled}%` : undefined,
+  };
+}
+
+function resetCountedPool(pool: PoolState, billingDayOfMonth: number, now: Date): PoolReset {
+  const measuredAt = measuredMs(pool);
+  const monthly = pool.cadence === 'monthly_billing';
+  const rollingEnd = pool.id === 'jules' ? toMs(pool.windowStartedAt) + DAY_MS : Number.NaN;
+  const elapsed = monthly
+    ? measuredAt < computeMostRecentBillingAnchor(billingDayOfMonth, now).getTime()
+    : now.getTime() >= (rollingEnd > measuredAt ? rollingEnd : computeNextDailyUtcReset(new Date(measuredAt)).getTime());
+
+  const wasUsed = pool.used > 0 || (!monthly && (pool.secondaryUsed ?? 0) > 0);
+  if (!elapsed || (!wasUsed && !pool.windowStartedAt)) return { pool };
+  const nowIso = now.toISOString();
+  return {
+    pool: {
+      ...pool,
+      used: 0,
+      ...(pool.secondaryUsed === undefined ? {} : { secondaryUsed: 0 }),
+      windowStartedAt: null,
+      lastResetAt: nowIso,
+      lastUpdatedAt: nowIso,
+    },
+    reason: wasUsed ? (monthly ? 'Monthly billing reset' : 'Daily quota reset') : undefined,
+  };
 }
 
 export interface AutoResetResult {
@@ -90,59 +156,21 @@ export interface AutoResetResult {
   resetEvents: Array<{ poolId: string; poolName: string; reason: string }>;
 }
 
+/** Refills every pool whose quota window has ended since its numbers were measured. */
 export function evaluatePoolAutoResets(pools: Record<string, PoolState>, billingDayOfMonth: number, now: Date = new Date()): AutoResetResult {
-  const nowMs = now.getTime();
-  const nowIso = now.toISOString();
-  const recentBillingMs = computeMostRecentBillingAnchor(billingDayOfMonth, now).getTime();
-  const recentUtcMs = computeMostRecentDailyUtcAnchor(now).getTime();
-  let changed = false;
-  const nextPools: Record<string, PoolState> = {};
+  const changedPools: Record<string, PoolState> = {};
   const resetEvents: AutoResetResult['resetEvents'] = [];
 
   for (const [id, pool] of Object.entries(pools)) {
-    let next = pool;
-
-    if (pool.cadence === 'rolling_5h_weekly' || pool.cadence === 'weekly_only') {
-      const exactWkMs = pool.exactWeeklyResetAt ? Date.parse(pool.exactWeeklyResetAt) : Number.NaN;
-      const anchorWkMs = pool.weeklyAnchorAt ? Date.parse(pool.weeklyAnchorAt) + WEEK_MS : Number.NaN;
-      const wkExpired = (Number.isFinite(exactWkMs) && nowMs >= exactWkMs) || (!Number.isFinite(exactWkMs) && Number.isFinite(anchorWkMs) && nowMs >= anchorWkMs);
-      if (wkExpired && (pool.weeklyRemainingPct < 100 || pool.primaryRemainingPct < 100 || pool.exactWeeklyResetAt)) {
-        next = { ...next, primaryRemainingPct: 100, weeklyRemainingPct: 100, windowStartedAt: null, weeklyAnchorAt: nowIso, exactPrimaryResetAt: null, exactWeeklyResetAt: null, lastResetAt: nowIso, lastUpdatedAt: nowIso };
-        changed = true;
-        resetEvents.push({ poolId: id, poolName: pool.shortName, reason: 'Weekly ceiling reset to 100%' });
-      } else if (pool.cadence === 'rolling_5h_weekly') {
-        const hrs = pool.rollingWindowHours ?? 5;
-        const exact5hMs = pool.exactPrimaryResetAt ? Date.parse(pool.exactPrimaryResetAt) : Number.NaN;
-        const start5hMs = pool.windowStartedAt ? Date.parse(pool.windowStartedAt) + hrs * HOUR_MS : Number.NaN;
-        const pExpired = (Number.isFinite(exact5hMs) && nowMs >= exact5hMs) || (!Number.isFinite(exact5hMs) && Number.isFinite(start5hMs) && nowMs >= start5hMs);
-        if (pExpired) {
-          const refilled = Math.min(100, next.weeklyRemainingPct);
-          next = { ...next, primaryRemainingPct: refilled, windowStartedAt: null, exactPrimaryResetAt: null, lastResetAt: nowIso, lastUpdatedAt: nowIso };
-          changed = true;
-          resetEvents.push({ poolId: id, poolName: pool.shortName, reason: `${hrs}h window refilled to ${refilled}%` });
-        }
-      }
-    } else if (pool.cadence === 'monthly_billing') {
-      const lastMs = Date.parse(pool.lastResetAt || '') || 0;
-      if (lastMs < recentBillingMs && pool.used > 0) {
-        next = { ...next, used: 0, lastResetAt: nowIso, lastUpdatedAt: nowIso };
-        changed = true;
-        resetEvents.push({ poolId: id, poolName: pool.shortName, reason: 'Monthly billing reset' });
-      }
-    } else if (pool.cadence === 'daily_utc') {
-      const winEnd = pool.id === 'jules' && pool.windowStartedAt ? Date.parse(pool.windowStartedAt) + DAY_MS : Number.NaN;
-      const expired = Number.isFinite(winEnd) ? nowMs >= winEnd : (Date.parse(pool.lastResetAt || '') || 0) < recentUtcMs;
-      if (expired && (pool.used > 0 || pool.windowStartedAt)) {
-        next = { ...next, used: 0, secondaryUsed: pool.secondaryUsed !== undefined ? 0 : undefined, windowStartedAt: null, lastResetAt: nowIso, lastUpdatedAt: nowIso };
-        changed = true;
-        resetEvents.push({ poolId: id, poolName: pool.shortName, reason: 'Daily quota reset' });
-      }
-    }
-
-    nextPools[id] = next;
+    const isPercent = pool.cadence === 'rolling_5h_weekly' || pool.cadence === 'weekly_only';
+    if (!isPercent && pool.cadence !== 'monthly_billing' && pool.cadence !== 'daily_utc') continue;
+    const { pool: next, reason } = isPercent ? resetPercentPool(pool, now) : resetCountedPool(pool, billingDayOfMonth, now);
+    if (next !== pool) changedPools[id] = next;
+    if (reason) resetEvents.push({ poolId: id, poolName: pool.shortName, reason });
   }
 
-  return { changed, pools: changed ? nextPools : pools, resetEvents };
+  const changed = Object.keys(changedPools).length > 0;
+  return { changed, pools: changed ? { ...pools, ...changedPools } : pools, resetEvents };
 }
 
 export function formatCountdown(ms: number, compact = false): string {
@@ -165,13 +193,4 @@ export function formatGb(gb: number): string {
     return tb >= 10 ? `${tb.toFixed(1)} TB` : `${tb.toFixed(2)} TB`;
   }
   return `${Math.round(gb)} GB`;
-}
-
-export function formatRelativeTime(iso?: string | null, now: Date = new Date()): string {
-  if (!iso) return 'Never';
-  const diffMin = Math.max(0, Math.round((now.getTime() - Date.parse(iso)) / 60_000));
-  if (diffMin < 1) return 'just now';
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const hr = Math.round(diffMin / 60);
-  return hr < 48 ? `${hr}h ago` : `${Math.round(hr / 24)}d ago`;
 }

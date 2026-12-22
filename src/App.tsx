@@ -8,7 +8,7 @@ import type { FeatureRoutingEntry } from './data/featureMap';
 import { PLAN_TIERS } from './data/plans';
 import { useNow } from './hooks/useNow';
 import { useDashboardStore } from './store/useDashboardStore';
-import type { ActiveTab, DashboardState, PoolCategory } from './types/dashboard';
+import type { ActiveTab, PoolCategory } from './types/dashboard';
 import { computePlanApiValueSummary, formatUsdCompact } from './utils/apiValueEstimator';
 import { buildPoolDeckIcsCalendar, downloadIcsFile } from './utils/calendarExport';
 import { calculatePlanRoi } from './utils/creditLedger';
@@ -32,7 +32,7 @@ import {
   type SessionClientId,
 } from './utils/sessionAwarenessBridge';
 import { formatCountdown, formatGb, getPoolResetInfo } from './utils/resetTimers';
-import { decodeSnapshotFromHashValue, mergeSnapshotIntoLocalState } from './utils/syncLink';
+import { decodeSnapshotFromHashValue, mergeSnapshotIntoLocalState, type DashboardSnapshot } from './utils/syncLink';
 
 const NextMovesView = lazy(() => import('./components/NextMovesView').then((m) => ({ default: m.NextMovesView })));
 const AiAdvisorView = lazy(() => import('./components/AiAdvisorView').then((m) => ({ default: m.AiAdvisorView })));
@@ -92,7 +92,7 @@ export default function App() {
   const [refreshingPoolId, setRefreshingPoolId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [toast, setToast] = useState<{ message: string; undo?: () => void } | null>(null);
-  const [pendingSnapshot, setPendingSnapshot] = useState<DashboardState | null>(null);
+  const [pendingSnapshot, setPendingSnapshot] = useState<DashboardSnapshot | null>(null);
   const now = useNow(60_000);
 
   const showToast = useCallback((message: string, undo?: () => void) => setToast({ message, undo }), []);

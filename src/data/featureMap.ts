@@ -1,4 +1,4 @@
-import { PLAN_TIERS, isTierAtLeast } from './plans';
+import { isTierAtLeast } from './plans';
 import type { DashboardState, PlanTierId, PoolState } from '../types/dashboard';
 import { computeCreditSummary } from '../utils/creditLedger';
 
@@ -69,8 +69,3 @@ export function routeTaskToOpenPools(query: string, state: DashboardState, now: 
     .sort((a, b) => b.score - a.score);
   return { feature, options };
 }
-
-export const getTierFeatureSummary = (tierId: PlanTierId): string => {
-  const s = PLAN_TIERS[tierId];
-  return `${s.shortName}: ${s.geminiMultiplierLabel} · ${s.flowMonthlyCredits.toLocaleString()} Flow · $${s.cloudMonthlyCreditUsd}/mo Cloud`;
-};

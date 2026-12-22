@@ -27,9 +27,8 @@ const POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const FRESHNESS_TIE_MS = 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 const AUTHORITATIVE_SOURCES = new Set(['agy_cli_live', 'codex_local_live', 'claude_local_activity']);
-const POOL_METADATA_FIELDS = ['id', 'name', 'shortName', 'metering', 'officialUrl', 'visible', 'unit'];
+const POOL_METADATA_FIELDS = ['id', 'name', 'shortName', 'metering', 'officialUrl', 'visible', 'unit', 'limit'];
 const QUOTA_VALUE_FIELDS = ['primaryRemainingPct', 'weeklyRemainingPct', 'used'];
-const QUOTA_READING_FIELDS = new Set([...QUOTA_VALUE_FIELDS, 'exactPrimaryResetAt', 'exactWeeklyResetAt']);
 
 const clamp = (n, min, max) => (typeof n !== 'number' || Number.isNaN(n) ? min : Math.min(max, Math.max(min, n)));
 const round2 = (n, max = 100_000) => Math.round(clamp(n, 0, max) * 100) / 100;
@@ -170,8 +169,15 @@ function poolSampleMs(pool) {
   return order.map(parseSampleMs).find((ms) => !Number.isNaN(ms)) ?? 0;
 }
 
+/**
+ * When a stored pool's numbers were measured. `lastVerifiedAt` does not move when an agent logs usage on top of a verified
+ * reading, and activity or metadata patches move `lastUpdatedAt` without measuring anything, so `quotaObservedAt` comes
+ * first. Files from before it existed only have the other two.
+ */
+const storedSampleMs = (pool) => parseSampleMs(pool?.quotaObservedAt) || poolSampleMs(pool);
+
 export function isStalePoolPatch(existing, incoming) {
-  const existingMs = poolSampleMs(existing);
+  const existingMs = storedSampleMs(existing);
   if (!existingMs) return false;
   const incomingMs = poolSampleMs(incoming);
   if (incomingMs < existingMs - FRESHNESS_TIE_MS) return true;
@@ -184,22 +190,10 @@ const pickPoolMetadata = (pool) =>
 
 const hasQuotaReading = (pool) => QUOTA_VALUE_FIELDS.some((k) => typeof pool?.[k] === 'number');
 
-/**
- * Combines a non-stale patch with the stored pool. `quotaObservedAt` records when the quota numbers themselves were
- * measured, because `lastVerifiedAt` does not move when an agent logs usage on top of a verified reading, and activity
- * or metadata patches move `lastUpdatedAt` without measuring anything.
- */
+/** Combines a non-stale patch with the stored pool. Only a patch with quota numbers moves the measurement time. */
 function combinePool(existing, incoming) {
-  if (!hasQuotaReading(incoming)) {
-    const stamp = hasQuotaReading(existing) && !existing.quotaObservedAt ? { quotaObservedAt: existing.lastUpdatedAt } : {};
-    return { ...existing, ...incoming, ...stamp };
-  }
-  const observedMs = poolSampleMs(incoming);
-  if (observedMs < parseSampleMs(existing?.quotaObservedAt) - FRESHNESS_TIE_MS) {
-    const rest = Object.fromEntries(Object.entries(incoming).filter(([k]) => !QUOTA_READING_FIELDS.has(k)));
-    return { ...existing, ...rest };
-  }
-  return { ...existing, ...incoming, quotaObservedAt: new Date(observedMs).toISOString() };
+  const sampleMs = hasQuotaReading(incoming) ? poolSampleMs(incoming) : hasQuotaReading(existing) ? storedSampleMs(existing) : 0;
+  return { ...existing, ...incoming, ...(sampleMs ? { quotaObservedAt: new Date(sampleMs).toISOString() } : {}) };
 }
 
 function mergePools(current, patch) {

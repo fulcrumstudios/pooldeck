@@ -1,4 +1,5 @@
 import { extractAgyUsageGroups } from '../shared/agyUsageCore.mjs';
+import { getMonthString } from '../data/plans';
 import type {
   CouncilSeatId,
   CouncilSessionRecord,
@@ -7,6 +8,7 @@ import type {
   LivingWorkflowBlueprint,
   MetaCoachPatchProposal,
   PoolDepletionFlag,
+  PoolState,
   ProjectSignalBundle,
   PromptOutcomeEvent,
 } from '../types/dashboard';
@@ -108,7 +110,8 @@ export function parseAgyUsageOutput(rawJson: string, now: Date = new Date()): Pa
   return { syncedAt: now.toISOString(), groups: groups as ParsedAgyGroup[], rawSummary };
 }
 
-async function bridgeFetch<T>(bridgeUrl: string | undefined, path: string, init?: RequestInit, timeoutMs = 4500): Promise<T | null> {
+/** Calls the local bridge. Null when it is offline, refuses, or takes too long, and for any address that is not this PC. */
+export async function bridgeFetch<T>(bridgeUrl: string | undefined, path: string, init?: RequestInit, timeoutMs = 4500): Promise<T | null> {
   const base = resolveLocalBridgeBase(bridgeUrl);
   if (!base) return null;
   const ctrl = new AbortController();
@@ -124,34 +127,47 @@ async function bridgeFetch<T>(bridgeUrl: string | undefined, path: string, init?
   }
 }
 
+export const postToBridge = <T>(bridgeUrl: string | undefined, path: string, body: unknown, timeoutMs?: number): Promise<T | null> =>
+  bridgeFetch<T>(bridgeUrl, path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, timeoutMs);
+
+const postAccepted = async (bridgeUrl: string | undefined, path: string, body: unknown): Promise<boolean> =>
+  Boolean((await postToBridge<{ ok?: boolean }>(bridgeUrl, path, body))?.ok);
+
 export async function checkLocalBridgeHealth(bridgeUrl?: string): Promise<{ online: boolean; supportsChat: boolean; features: string[] }> {
   const data = await bridgeFetch<{ ok?: boolean; features?: string[] }>(bridgeUrl, '/health', undefined, 1500);
   const features = Array.isArray(data?.features) ? data.features : [];
   return { online: Boolean(data?.ok), supportsChat: features.includes('agy-chat'), features };
 }
 
+/** Asking the `agy` CLI for fresh numbers takes several seconds. */
+const LIVE_READ_TIMEOUT_MS = 20_000;
+
 export async function fetchLiveAgyUsageFromBridge(bridgeUrl?: string, force = false): Promise<ParsedAgyUsageSnapshot> {
-  const base = resolveLocalBridgeBase(bridgeUrl);
-  if (!base) throw new Error('Local bridge URL must point to http://127.0.0.1 or http://localhost.');
-  const resp = await fetch(`${base}/agy-usage${force ? '?force=1' : ''}`);
-  const text = await resp.text();
-  if (!resp.ok) throw new Error(`Local bridge error (${resp.status}): ${text.slice(0, 160)}`);
-  return parseAgyUsageOutput(text, new Date());
+  if (!resolveLocalBridgeBase(bridgeUrl)) throw new Error('Local bridge URL must point to http://127.0.0.1 or http://localhost.');
+  const usage = await bridgeFetch<unknown>(bridgeUrl, `/agy-usage${force ? '?force=1' : ''}`, undefined, LIVE_READ_TIMEOUT_MS);
+  if (!usage) throw new Error('The local bridge is offline or could not read `agy usage`.');
+  return parseAgyUsageOutput(JSON.stringify(usage), new Date());
 }
 
 /** Single-roundtrip batched sync (replaces 4 sequential bridge requests!). Falls back gracefully if bridge is offline. */
 export async function syncAllFromLocalBridge(bridgeUrl?: string, force = false): Promise<BatchedBridgeSyncResponse | null> {
   const health = await checkLocalBridgeHealth(bridgeUrl);
   if (!health.online) return null;
-  return bridgeFetch<BatchedBridgeSyncResponse>(bridgeUrl, `/sync${force ? '?force=1' : ''}`, undefined, 14_000);
+  const res = await bridgeFetch<Partial<BatchedBridgeSyncResponse>>(bridgeUrl, `/sync${force ? '?force=1' : ''}`, undefined, LIVE_READ_TIMEOUT_MS);
+  if (!res) return null;
+  const syncedAt = res.syncedAt ?? new Date().toISOString();
+  return {
+    syncedAt,
+    agyRawJson: res.agyRawJson ?? null,
+    multiProvider: res.multiProvider ?? { collectedAt: syncedAt, agyStatus: 'unavailable', codex: null, claude: null },
+    telemetry: res.telemetry ?? {},
+    configuredCount: res.configuredCount ?? 0,
+    projects: Array.isArray(res.projects) ? res.projects : [],
+  };
 }
 
 export async function fetchMultiProviderUsageFromBridge(bridgeUrl?: string, refreshAgy = true): Promise<MultiProviderBridgeResponse | null> {
   return bridgeFetch<MultiProviderBridgeResponse>(bridgeUrl, `/multi-provider-usage?refreshAgy=${refreshAgy ? '1' : '0'}`, undefined, 14_000);
-}
-
-export async function fetchLocalProjectSignalsFromBridge(bridgeUrl?: string): Promise<{ configuredCount: number; projects: ProjectSignalBundle[] } | null> {
-  return bridgeFetch(bridgeUrl, '/project-signals', undefined, 10_000);
 }
 
 const locallyClearedFlags = new Map<string, number>();
@@ -169,76 +185,78 @@ export function isFlagClearedLocally(poolId: string, flaggedAtIso?: string): boo
 
 export async function clearBridgePoolFlags(poolIds: string[], bridgeUrl?: string): Promise<boolean> {
   for (const id of poolIds) markFlagClearedLocally(id);
-  const res = await bridgeFetch<{ ok?: boolean }>(bridgeUrl, '/pool-telemetry/clear-flags', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ poolIds }),
-  });
-  return Boolean(res?.ok);
+  return postAccepted(bridgeUrl, '/pool-telemetry/clear-flags', { poolIds });
 }
 
-export async function syncLocalBridgeTelemetry(state: DashboardState, bridgeUrl?: string): Promise<LocalBridgeTelemetryState | null> {
-  const vault = computeCreditSummary(state.creditTranches, new Date());
-  const pools: Record<string, Record<string, unknown>> = {};
-  for (const [id, p] of Object.entries(state.pools)) {
-    pools[id] = {
-      name: p.name, shortName: p.shortName, metering: p.metering, officialUrl: p.officialUrl, visible: p.visible, unit: p.unit,
-      primaryRemainingPct: p.primaryRemainingPct, weeklyRemainingPct: p.weeklyRemainingPct,
-      used: p.used, limit: p.limit, exactPrimaryResetAt: p.exactPrimaryResetAt ?? null, exactWeeklyResetAt: p.exactWeeklyResetAt ?? null,
-      verifiedSource: p.verifiedSource ?? null, lastVerifiedAt: p.lastVerifiedAt ?? null, lastUpdatedAt: p.lastUpdatedAt,
-    };
-  }
-  const res = await bridgeFetch<{ state?: LocalBridgeTelemetryState }>(bridgeUrl, '/pool-telemetry', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      tierConfigured: Boolean(state.onboarded),
-      selectedTier: state.selectedTier,
-      billingDayOfMonth: state.billingDayOfMonth,
-      externalSubscriptions: state.externalSubscriptions,
-      creditVault: { activeBalanceUsd: vault.activeBalanceUsd, unclaimedUsd: vault.unclaimedUsd, expiringSoonUsd: vault.expiringSoonUsd, currentMonthClaimed: vault.unclaimedUsd === 0 },
-      pools,
-    }),
-  });
-  return res?.state ?? null;
+/** True once the user picked a plan. Until then the selected one is only the default, or the demo's. */
+const hasChosenPlan = (state: DashboardState): boolean => state.onboarded && !state.isDemoData;
+
+export function chosenPlan(state: DashboardState): Partial<Pick<DashboardState, 'selectedTier' | 'billingDayOfMonth' | 'externalSubscriptions'>> {
+  if (!hasChosenPlan(state)) return {};
+  const { selectedTier, billingDayOfMonth, externalSubscriptions } = state;
+  return { selectedTier, billingDayOfMonth, externalSubscriptions };
 }
 
-export async function postOutcomeEventToBridge(event: PromptOutcomeEvent, bridgeUrl?: string): Promise<boolean> {
-  const res = await bridgeFetch<{ ok?: boolean }>(bridgeUrl, '/prompt-outcomes', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(event),
-  });
-  return Boolean(res?.ok);
+function describePool(p: PoolState): Record<string, unknown> {
+  const about = { name: p.name, shortName: p.shortName, metering: p.metering, officialUrl: p.officialUrl, visible: p.visible, unit: p.unit, limit: p.limit };
+  if (!p.quotaObservedAt) return about;
+  return {
+    ...about,
+    primaryRemainingPct: p.primaryRemainingPct,
+    weeklyRemainingPct: p.weeklyRemainingPct,
+    used: p.used,
+    exactPrimaryResetAt: p.exactPrimaryResetAt ?? null,
+    exactWeeklyResetAt: p.exactWeeklyResetAt ?? null,
+    verifiedSource: p.verifiedSource ?? null,
+    // The bridge keeps whichever numbers are newest, so it has to know when these were measured, not when they were sent.
+    lastVerifiedAt: p.quotaObservedAt,
+    lastUpdatedAt: p.quotaObservedAt,
+  };
 }
 
-export async function postMetaPatchToBridge(proposal: MetaCoachPatchProposal, bridgeUrl?: string): Promise<boolean> {
-  const res = await bridgeFetch<{ ok?: boolean }>(bridgeUrl, '/meta-review/apply', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proposal }),
-  });
-  return Boolean(res?.ok);
+/**
+ * What agents on this PC should know: the plan once the user picked one, and the numbers somebody measured. Starting
+ * values and demo data stay out, because agents would take them for real. `endedFlags` are depletion flags on the bridge
+ * that this browser knows are over.
+ */
+export function buildBridgePatch(state: DashboardState, endedFlags: string[] = [], now: Date = new Date()): Record<string, unknown> {
+  const pools = Object.entries(state.pools).filter(([, p]) => hasChosenPlan(state) || p.quotaObservedAt);
+  const ownFlags = Object.entries(state.poolFlags).filter(([, flag]) => flag.source === 'extension');
+  const patch = {
+    pools: Object.fromEntries(pools.map(([id, p]) => [id, describePool(p)])),
+    poolFlags: Object.fromEntries([...endedFlags.map((id) => [id, null]), ...ownFlags]),
+  };
+  if (!hasChosenPlan(state)) return patch;
+
+  const { activeBalanceUsd, unclaimedUsd, expiringSoonUsd } = computeCreditSummary(state.creditTranches, now);
+  const month = getMonthString(now);
+  const isWaiting = state.creditTranches.some((t) => t.source === 'monthly_grant' && t.grantMonth === month && !t.claimed);
+  return { ...patch, ...chosenPlan(state), tierConfigured: true, creditVault: { activeBalanceUsd, unclaimedUsd, expiringSoonUsd, currentMonthClaimed: !isWaiting } };
 }
 
-export async function postMetaRollbackToBridge(version?: number, bridgeUrl?: string): Promise<boolean> {
-  const res = await bridgeFetch<{ ok?: boolean }>(bridgeUrl, '/meta-review/rollback', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }),
-  });
-  return Boolean(res?.ok);
+/** Hands this browser's numbers to the bridge and returns what it has stored now, including what agents logged. */
+export async function syncLocalBridgeTelemetry(state: DashboardState, bridgeUrl?: string, endedFlags?: string[]): Promise<LocalBridgeTelemetryState | null> {
+  const patch = buildBridgePatch(state, endedFlags);
+  const hasNews = Object.values(patch).some((part) => typeof part !== 'object' || Object.keys(part as object).length > 0);
+  if (!hasNews) return bridgeFetch<LocalBridgeTelemetryState>(bridgeUrl, '/pool-telemetry');
+  return (await postToBridge<{ state?: LocalBridgeTelemetryState }>(bridgeUrl, '/pool-telemetry', patch))?.state ?? null;
 }
 
-export async function runHighEffortCouncilViaBridge(
+export const postOutcomeEventToBridge = (event: PromptOutcomeEvent, bridgeUrl?: string): Promise<boolean> =>
+  postAccepted(bridgeUrl, '/prompt-outcomes', event);
+
+export const postMetaPatchToBridge = (proposal: MetaCoachPatchProposal, bridgeUrl?: string): Promise<boolean> =>
+  postAccepted(bridgeUrl, '/meta-review/apply', { proposal });
+
+export const postMetaRollbackToBridge = (version?: number, bridgeUrl?: string): Promise<boolean> =>
+  postAccepted(bridgeUrl, '/meta-review/rollback', { version });
+
+export const runHighEffortCouncilViaBridge = (
   payload: { focusTopic: string; includeWebResearch: boolean; seats: CouncilSeatId[]; contextSummary: string },
   bridgeUrl?: string
-): Promise<CouncilSessionRecord | null> {
-  return bridgeFetch<CouncilSessionRecord>(bridgeUrl, '/meta-council/run', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  }, 150_000);
-}
+): Promise<CouncilSessionRecord | null> => postToBridge<CouncilSessionRecord>(bridgeUrl, '/meta-council/run', payload, 150_000);
 
-export async function syncLivingWorkflowsToBridge(
+export const syncLivingWorkflowsToBridge = (
   payload: { workflows: LivingWorkflowBlueprint[]; toolRadar: EmergingToolEntry[]; summary: string },
   bridgeUrl?: string
-): Promise<boolean> {
-  const res = await bridgeFetch<{ ok?: boolean }>(bridgeUrl, '/workflows/sync', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  });
-  return Boolean(res?.ok);
-}
+): Promise<boolean> => postAccepted(bridgeUrl, '/workflows/sync', payload);

@@ -1,7 +1,7 @@
 import { PLAN_TIERS } from '../data/plans';
 import type { DashboardState, ExternalSubscriptionConfig, PlanTierId } from '../types/dashboard';
 import { computeCreditSummary } from './creditLedger';
-import { DEFAULT_AGY_BRIDGE_URL, resolveLocalBridgeBase, syncLocalBridgeTelemetry } from './localBridge';
+import { DEFAULT_AGY_BRIDGE_URL, bridgeFetch, chosenPlan, postToBridge, syncLocalBridgeTelemetry } from './localBridge';
 
 export type SessionClientId = 'antigravity' | 'claude' | 'cursor' | 'gemini-cli' | 'codex';
 
@@ -48,103 +48,28 @@ export interface SessionAwarenessActionResult {
   status: SessionAwarenessStatus;
 }
 
-/**
- * Queries the local loopback bridge for current Session Awareness status & live brief preview.
- * Strictly refuses non-loopback bridge URLs and returns null when offline.
- */
-export async function fetchSessionAwarenessStatusFromBridge(
-  bridgeUrl: string = DEFAULT_AGY_BRIDGE_URL
-): Promise<SessionAwarenessStatus | null> {
-  const base = resolveLocalBridgeBase(bridgeUrl);
-  if (!base) return null;
-
-  const ctrl = new AbortController();
-  const timer = globalThis.setTimeout(() => ctrl.abort(), 2000);
-  try {
-    const resp = await fetch(`${base}/session-awareness/status`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: ctrl.signal,
-    });
-    if (!resp.ok) return null;
-    return (await resp.json()) as SessionAwarenessStatus;
-  } catch {
-    return null;
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
-}
+/** Current Session Awareness status and live brief preview, or null when the bridge is offline. */
+export const fetchSessionAwarenessStatusFromBridge = (bridgeUrl: string = DEFAULT_AGY_BRIDGE_URL): Promise<SessionAwarenessStatus | null> =>
+  bridgeFetch<SessionAwarenessStatus>(bridgeUrl, '/session-awareness/status', undefined, 2000);
 
 /**
- * 1-click install via local loopback bridge: first mirrors current PoolDeck plan/pool state
- * into ~/.pooldeck/live-state.json so the injected SessionStart brief immediately reflects
- * the user's actual tier and open quotas, then wires all selected/detected AI clients.
+ * 1-click install via the local bridge. Sends the plan and pool numbers first, so the very next session brief has them,
+ * then wires the chosen (or all detected) AI clients.
  */
 export async function installSessionAwarenessViaBridge(
   state: DashboardState,
-  options: {
-    clients?: SessionClientId[];
-    bridgeUrl?: string;
-  } = {}
+  options: { clients?: SessionClientId[]; bridgeUrl?: string } = {}
 ): Promise<SessionAwarenessActionResult | null> {
-  const base = resolveLocalBridgeBase(options.bridgeUrl ?? state.agySyncConfig?.bridgeUrl);
-  if (!base) return null;
-
-  // Best-effort telemetry push first so live-state.json carries exact plan pools + credit vault
-  await syncLocalBridgeTelemetry(state, base).catch(() => null);
-
-  const ctrl = new AbortController();
-  const timer = globalThis.setTimeout(() => ctrl.abort(), 8000);
-  try {
-    const resp = await fetch(`${base}/session-awareness/install`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        clients: options.clients,
-        selectedTier: state.selectedTier,
-        billingDayOfMonth: state.billingDayOfMonth,
-        externalSubscriptions: state.externalSubscriptions,
-      }),
-      signal: ctrl.signal,
-    });
-    if (!resp.ok && resp.status !== 207) return null;
-    return (await resp.json()) as SessionAwarenessActionResult;
-  } catch {
-    return null;
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
+  const bridgeUrl = options.bridgeUrl ?? state.agySyncConfig?.bridgeUrl;
+  await syncLocalBridgeTelemetry(state, bridgeUrl);
+  return postToBridge<SessionAwarenessActionResult>(bridgeUrl, '/session-awareness/install', { clients: options.clients, ...chosenPlan(state) }, 8000);
 }
 
-/**
- * Cleanly removes ONLY PoolDeck's MCP, SessionStart hook, and skill entries via loopback bridge.
- */
-export async function uninstallSessionAwarenessViaBridge(
-  options: {
-    clients?: SessionClientId[];
-    bridgeUrl?: string;
-  } = {}
-): Promise<SessionAwarenessActionResult | null> {
-  const base = resolveLocalBridgeBase(options.bridgeUrl);
-  if (!base) return null;
-
-  const ctrl = new AbortController();
-  const timer = globalThis.setTimeout(() => ctrl.abort(), 6000);
-  try {
-    const resp = await fetch(`${base}/session-awareness/uninstall`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ clients: options.clients }),
-      signal: ctrl.signal,
-    });
-    if (!resp.ok) return null;
-    return (await resp.json()) as SessionAwarenessActionResult;
-  } catch {
-    return null;
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
-}
+/** Removes only PoolDeck's own MCP, SessionStart hook, and skill entries. */
+export const uninstallSessionAwarenessViaBridge = (
+  options: { clients?: SessionClientId[]; bridgeUrl?: string } = {}
+): Promise<SessionAwarenessActionResult | null> =>
+  postToBridge<SessionAwarenessActionResult>(options.bridgeUrl, '/session-awareness/uninstall', { clients: options.clients }, 6000);
 
 /**
  * Generates a single-command zero-clone setup string pre-filled with the user's chosen tier

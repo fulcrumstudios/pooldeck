@@ -1,6 +1,8 @@
-import { buildInitialPoolsForTier } from '../data/plans';
-import type { CreditTranche, DashboardState, PlanTierId, PoolState } from '../types/dashboard';
-import { sanitizeStateForCloudSync } from './googleOAuth';
+import { buildExpiryIsoForMonth, buildInitialPoolsForTier, getMonthString } from '../data/plans';
+import { normalizeDashboardState } from '../store/normalizeState';
+import { leaveDemo } from '../store/planTransitions';
+import type { CreditTranche, DashboardState, PoolState } from '../types/dashboard';
+import { withLaterReadings } from './poolReadings';
 
 const toBase64Url = (bytes: Uint8Array): string => {
   let bin = '';
@@ -16,6 +18,11 @@ const fromBase64Url = (str: string): Uint8Array => {
   return out;
 };
 
+async function pipe(bytes: Uint8Array, through: CompressionStream | DecompressionStream): Promise<Uint8Array> {
+  const source = new Response(bytes as BlobPart).body as ReadableStream<BufferSource>;
+  return new Uint8Array(await new Response(source.pipeThrough(through)).arrayBuffer());
+}
+
 export function buildOAuthPhoneSetupUrl(baseUrl: string, oauthClientId: string, gcpProjectId = ''): string {
   const cleanBase = baseUrl.split('#')[0];
   const params = new URLSearchParams();
@@ -25,122 +32,200 @@ export function buildOAuthPhoneSetupUrl(baseUrl: string, oauthClientId: string, 
   return `${cleanBase}#${params.toString()}`;
 }
 
-export async function buildZeroLoginSnapshotUrl(baseUrl: string, state: DashboardState): Promise<string> {
-  const cleanBase = baseUrl.split('#')[0];
-  const safe = sanitizeStateForCloudSync(state);
-  // Pack only compact live telemetry fields per pool so the URL fits comfortably inside a scannable QR code
-  const compactPools: Record<string, Record<string, unknown>> = {};
-  for (const [id, p] of Object.entries(safe.pools)) {
-    compactPools[id] = {
-      u: p.used,
-      l: p.limit,
-      p: p.primaryRemainingPct,
-      w: p.weeklyRemainingPct,
-      v: p.visible ? 1 : 0,
-      ...(p.exactPrimaryResetAt ? { pr: p.exactPrimaryResetAt } : {}),
-      ...(p.exactWeeklyResetAt ? { wr: p.exactWeeklyResetAt } : {}),
-      ...(p.verifiedSource ? { vs: p.verifiedSource } : {}),
-    };
-  }
-  const compact = {
-    v: 3,
-    t: safe.selectedTier,
-    d: safe.billingDayOfMonth,
-    c: safe.billingCycle === 'annual' ? 'a' : 'm',
-    f: safe.familySharingEnabled ? 1 : 0,
-    m: safe.familyMemberCount,
-    p: compactPools,
-    ct: safe.creditTranches.slice(0, 6).map((tr) => ({
-      i: tr.id,
-      m: tr.grantMonth,
-      g: tr.grantedUsd,
-      s: tr.spentUsd,
-      e: tr.expiresAt,
-      c: tr.claimed ? 1 : 0,
-    })),
-    g: {
-      o: safe.googleLiveSync.oauthClientId || '',
-      p: safe.googleLiveSync.gcpProjectId || '',
-    },
-  };
-  const encoded = toBase64Url(new TextEncoder().encode(JSON.stringify(compact)));
-  return `${cleanBase}#snapshot=${encoded}`;
+// A link has to fit in a QR code that a phone can still read off a screen. So names are single letters, times are whole
+// minutes counted from the moment the link was made (`n`), and whatever the plan already implies is left out.
+const NUMBERS = { p: 'primaryRemainingPct', w: 'weeklyRemainingPct', u: 'used', s: 'secondaryUsed', l: 'limit' } as const;
+const TIMES = { m: 'quotaObservedAt', b: 'windowStartedAt', r: 'exactPrimaryResetAt', q: 'exactWeeklyResetAt' } as const;
+const SOURCES: ReadonlyArray<CreditTranche['source']> = ['monthly_grant', 'manual', 'gcp_bonus'];
+
+type LinkPool = Partial<Record<keyof typeof NUMBERS | keyof typeof TIMES, number>> & {
+  /** Shown (1) or hidden (0), when that differs from the plan. */
+  v?: 0 | 1;
+  /** The source that confirmed the numbers. */
+  f?: string;
+};
+
+type LinkTranche = [month: string, grantedUsd: number, spentUsd: number, claimed: 0 | 1, source?: number, expiresAt?: number];
+
+interface LinkData {
+  v: 4;
+  n: number;
+  /** Plan, billing day, billed yearly, family members (0 when not shared). */
+  t: [tier: string, billingDay: number, yearly: 0 | 1, family: number];
+  /** Codex and Claude plans, empty when switched off. */
+  x?: [codex: string, claude: string];
+  p: Record<string, LinkPool>;
+  c: LinkTranche[];
+  /** Perks that are done. */
+  k: string[];
+  /** Google OAuth client ID and Cloud project. */
+  g?: [clientId: string, projectId: string];
 }
 
-export async function decodeSnapshotFromHashValue(rawValue: string): Promise<DashboardState> {
-  const clean = decodeURIComponent(rawValue.trim());
-  const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(clean))) as Record<string, unknown>;
-  if (parsed.v === 3) {
-    const tierId = (typeof parsed.t === 'string' ? parsed.t : 'ai_ultra_20x') as PlanTierId;
-    const basePools = buildInitialPoolsForTier(tierId);
-    const rawPools = (parsed.p && typeof parsed.p === 'object' ? parsed.p : {}) as Record<string, Record<string, unknown>>;
-    const pools: Record<string, PoolState> = { ...basePools };
-    for (const [id, d] of Object.entries(rawPools)) {
-      if (!pools[id] || !d) continue;
-      pools[id] = {
-        ...pools[id],
-        used: typeof d.u === 'number' ? d.u : pools[id].used,
-        limit: typeof d.l === 'number' ? d.l : pools[id].limit,
-        primaryRemainingPct: typeof d.p === 'number' ? d.p : pools[id].primaryRemainingPct,
-        weeklyRemainingPct: typeof d.w === 'number' ? d.w : pools[id].weeklyRemainingPct,
-        visible: typeof d.v === 'number' ? d.v === 1 : pools[id].visible,
-        exactPrimaryResetAt: typeof d.pr === 'string' ? d.pr : pools[id].exactPrimaryResetAt,
-        exactWeeklyResetAt: typeof d.wr === 'string' ? d.wr : pools[id].exactWeeklyResetAt,
-        verifiedSource: typeof d.vs === 'string' ? (d.vs as PoolState['verifiedSource']) : pools[id].verifiedSource,
-      };
-    }
-    const g = (parsed.g && typeof parsed.g === 'object' ? parsed.g : {}) as { o?: string; p?: string };
-    const creditTranches: CreditTranche[] | undefined = Array.isArray(parsed.ct)
-      ? (parsed.ct as Array<Record<string, unknown>>).map((tr, idx) => ({
-          id: typeof tr.i === 'string' ? tr.i : `tr-${idx}`,
-          grantMonth: typeof tr.m === 'string' ? tr.m : '',
-          grantedUsd: typeof tr.g === 'number' ? tr.g : 0,
-          spentUsd: typeof tr.s === 'number' ? tr.s : 0,
-          expiresAt: typeof tr.e === 'string' ? tr.e : new Date().toISOString(),
-          claimed: tr.c === 1,
-          source: 'monthly_grant',
-        }))
-      : undefined;
-    return {
-      selectedTier: tierId,
-      billingDayOfMonth: typeof parsed.d === 'number' ? parsed.d : 15,
-      billingCycle: parsed.c === 'a' ? 'annual' : 'monthly',
-      familySharingEnabled: parsed.f === 1,
-      familyMemberCount: typeof parsed.m === 'number' ? parsed.m : 1,
-      pools,
-      ...(creditTranches ? { creditTranches } : {}),
-      googleLiveSync: { oauthClientId: g.o || '', gcpProjectId: g.p || '' },
-      advisorConfig: { engine: 'gemini_api', model: 'gemini-4-hydrogen', agyModel: 'gemini-4-hydrogen-medium', rememberApiKeyLocally: false, savedApiKey: '' },
-    } as DashboardState;
+const minuteOf = (time: string | number): number => Math.floor(new Date(time).getTime() / 60_000);
+
+const entriesOf = <T extends object>(names: T) => Object.entries(names) as Array<{ [K in keyof T]: [K, T[K]] }[keyof T]>;
+
+function packPool(pool: PoolState, plan: PoolState | undefined, now: number): LinkPool {
+  const packed: LinkPool = {};
+  for (const [key, field] of entriesOf(NUMBERS)) {
+    if (pool[field] !== plan?.[field]) packed[key] = pool[field];
   }
-  const legacy = parsed as Partial<DashboardState>;
+  for (const [key, field] of entriesOf(TIMES)) {
+    const time = pool[field];
+    if (time) packed[key] = minuteOf(time) - now;
+  }
+  if (pool.visible !== plan?.visible) packed.v = pool.visible ? 1 : 0;
+  if (pool.verifiedSource) packed.f = pool.verifiedSource;
+  return packed;
+}
+
+function packTranche(t: CreditTranche, now: number): LinkTranche {
+  const source = SOURCES.indexOf(t.source);
+  const packed: [string, number, number, 0 | 1] = [t.grantMonth, t.grantedUsd, t.spentUsd, t.claimed ? 1 : 0];
+  if (t.expiresAt !== buildExpiryIsoForMonth(t.grantMonth)) return [...packed, source, minuteOf(t.expiresAt) - now];
+  return source > 0 ? [...packed, source] : packed;
+}
+
+function packState(state: DashboardState): LinkData {
+  const now = minuteOf(Date.now());
+  const plan = buildInitialPoolsForTier(state.selectedTier);
+  const { codexEnabled, codexTier, claudeEnabled, claudeTier } = state.externalSubscriptions;
+  const { oauthClientId, gcpProjectId } = state.googleLiveSync;
+  const pools = Object.entries(state.pools)
+    .filter(([, pool]) => pool.metering !== 'entitlement')
+    .map(([id, pool]): [string, LinkPool] => [id, packPool(pool, plan[id], now)]);
   return {
-    ...legacy,
-    advisorConfig: { engine: 'gemini_api', model: 'gemini-4-hydrogen', agyModel: 'gemini-4-hydrogen-medium', rememberApiKeyLocally: false, savedApiKey: '' },
-  } as DashboardState;
+    v: 4,
+    n: now,
+    t: [state.selectedTier, state.billingDayOfMonth, state.billingCycle === 'annual' ? 1 : 0, state.familySharingEnabled ? state.familyMemberCount : 0],
+    ...(codexEnabled || claudeEnabled ? { x: [codexEnabled ? codexTier : '', claudeEnabled ? claudeTier : ''] } : {}),
+    p: Object.fromEntries(pools.filter(([, packed]) => Object.keys(packed).length > 0)),
+    c: state.creditTranches.filter((t) => minuteOf(t.expiresAt) > now).map((t) => packTranche(t, now)),
+    k: state.perks.filter((p) => p.completed).map((p) => p.id),
+    ...(oauthClientId || gcpProjectId ? { g: [oauthClientId, gcpProjectId] } : {}),
+  };
 }
 
-export function mergeSnapshotIntoLocalState(local: DashboardState, snapshot: DashboardState): DashboardState {
+/** Puts the dashboard's plan, numbers and credits in a link that needs no sign-in. Never includes API keys. */
+export async function buildZeroLoginSnapshotUrl(baseUrl: string, state: DashboardState): Promise<string> {
+  const plain = new TextEncoder().encode(JSON.stringify(packState(state)));
+  const packed = typeof CompressionStream === 'function' ? `z.${toBase64Url(await pipe(plain, new CompressionStream('deflate-raw')))}` : `p.${toBase64Url(plain)}`;
+  return `${baseUrl.split('#')[0]}#snapshot=${packed}`;
+}
+
+/** A dashboard read from a link. What an older link does not carry is missing, not empty. */
+export type DashboardSnapshot = Omit<DashboardState, 'perks' | 'creditTranches'> & Partial<Pick<DashboardState, 'perks' | 'creditTranches'>>;
+
+function toSnapshot(saved: Record<string, unknown>): DashboardSnapshot {
+  // A link never sets how this browser talks to AI engines.
+  const { perks, creditTranches, ...state } = normalizeDashboardState({ ...saved, schemaVersion: 9, advisorConfig: undefined });
+  return { ...state, ...(saved.perks ? { perks } : {}), ...(saved.creditTranches ? { creditTranches } : {}) };
+}
+
+function unpackPool(packed: LinkPool, timeAt: (minutes?: number) => string | undefined): Record<string, unknown> {
+  const measuredAt = timeAt(packed.m);
+  const pool: Record<string, unknown> = { verifiedSource: packed.f, lastVerifiedAt: packed.f && measuredAt, lastUpdatedAt: measuredAt };
+  for (const [key, field] of entriesOf(NUMBERS)) pool[field] = packed[key];
+  for (const [key, field] of entriesOf(TIMES)) pool[field] = timeAt(packed[key]);
+  if (packed.v !== undefined) pool.visible = packed.v === 1;
+  return pool;
+}
+
+function unpackState(data: LinkData): Record<string, unknown> {
+  const timeAt = (minutes?: number) => (minutes === undefined ? undefined : new Date((data.n + minutes) * 60_000).toISOString());
+  const [tier, billingDay, yearly, family] = data.t;
+  const [codex, claude] = data.x ?? ['', ''];
+  return {
+    selectedTier: tier,
+    billingDayOfMonth: billingDay,
+    billingCycle: yearly ? 'annual' : 'monthly',
+    familySharingEnabled: family > 0,
+    familyMemberCount: family || 1,
+    externalSubscriptions: { codexEnabled: Boolean(codex), codexTier: codex || 'plus', claudeEnabled: Boolean(claude), claudeTier: claude || 'pro' },
+    pools: Object.fromEntries(Object.entries(data.p).map(([id, packed]) => [id, unpackPool(packed, timeAt)])),
+    creditTranches: data.c.map(([grantMonth, grantedUsd, spentUsd, claimed, source = 0, expiresAt], i) => ({
+      id: `tranche-${grantMonth}-${i}`, grantMonth, grantedUsd, spentUsd, claimed: claimed === 1, source: SOURCES[source], expiresAt: timeAt(expiresAt),
+    })),
+    perks: data.k.map((id) => ({ id, completed: true, lastCompletedMonth: getMonthString(new Date(data.n * 60_000)) })),
+    googleLiveSync: { oauthClientId: data.g?.[0] ?? '', gcpProjectId: data.g?.[1] ?? '' },
+  };
+}
+
+/** What links looked like before they were compact. A PC with an older tab open still makes them. */
+interface LinkDataV3 {
+  v: 3;
+  t: string;
+  d: number;
+  c: string;
+  f: number;
+  m: number;
+  p: Record<string, { u?: number; l?: number; p?: number; w?: number; v?: number; pr?: string; wr?: string; vs?: string }>;
+  ct?: Array<{ i: string; m: string; g: number; s: number; e: string; c: number }>;
+  g?: { o?: string; p?: string };
+}
+
+function unpackV3(data: LinkDataV3): Record<string, unknown> {
+  const pools = Object.entries(data.p).map(([id, p]) => [
+    id,
+    { used: p.u, limit: p.l, primaryRemainingPct: p.p, weeklyRemainingPct: p.w, visible: p.v === 1, exactPrimaryResetAt: p.pr, exactWeeklyResetAt: p.wr, verifiedSource: p.vs },
+  ]);
+  return {
+    selectedTier: data.t,
+    billingDayOfMonth: data.d,
+    billingCycle: data.c === 'a' ? 'annual' : 'monthly',
+    familySharingEnabled: data.f === 1,
+    familyMemberCount: data.m,
+    externalSubscriptions: { codexEnabled: data.p['openai-codex']?.v === 1, claudeEnabled: data.p['claude-code']?.v === 1 },
+    pools: Object.fromEntries(pools),
+    creditTranches: data.ct?.map((t) => ({ id: t.i, grantMonth: t.m, grantedUsd: t.g, spentUsd: t.s, expiresAt: t.e, claimed: t.c === 1 })),
+    googleLiveSync: { oauthClientId: data.g?.o, gcpProjectId: data.g?.p },
+  };
+}
+
+/** Longest compressed link that is read. Real ones stay far below it, and a longer one could unpack to gigabytes. */
+const MAX_COMPRESSED_LENGTH = 20_000;
+
+export async function decodeSnapshotFromHashValue(rawValue: string): Promise<DashboardSnapshot> {
+  const value = rawValue.trim();
+  const isCompressed = value.startsWith('z.');
+  if (isCompressed && typeof DecompressionStream !== 'function') throw new Error('This browser is too old to read the phone link. Update it and scan again.');
+  try {
+    if (isCompressed && value.length > MAX_COMPRESSED_LENGTH) throw new Error('too long');
+    const bytes = fromBase64Url(decodeURIComponent(value).replace(/^[pz]\./, ''));
+    const data = JSON.parse(new TextDecoder().decode(isCompressed ? await pipe(bytes, new DecompressionStream('deflate-raw')) : bytes));
+    if (data.v === 4) return toSnapshot(unpackState(data));
+    if (data.v === 3) return toSnapshot(unpackV3(data));
+    if (!data.pools) throw new Error('not a dashboard');
+    return toSnapshot(data);
+  } catch {
+    throw new Error('This phone link is damaged or incomplete. Create a new one with "Phone Sync QR" on your PC.');
+  }
+}
+
+/**
+ * Takes over the plan, credits and perks from a link. Each pool keeps whichever numbers were measured last, and keys,
+ * settings and Google IDs that are already here stay.
+ */
+export function mergeSnapshotIntoLocalState(current: DashboardState, snapshot: DashboardSnapshot): DashboardState {
+  const local = leaveDemo(current, new Date());
   return {
     ...local,
-    isDemoData: false,
     onboarded: true,
-    selectedTier: snapshot.selectedTier ?? local.selectedTier,
-    billingDayOfMonth: snapshot.billingDayOfMonth ?? local.billingDayOfMonth,
-    billingCycle: snapshot.billingCycle ?? local.billingCycle,
-    familySharingEnabled: snapshot.familySharingEnabled ?? local.familySharingEnabled,
-    familyMemberCount: snapshot.familyMemberCount ?? local.familyMemberCount,
-    pools: { ...local.pools, ...(snapshot.pools ?? {}) },
+    selectedTier: snapshot.selectedTier,
+    billingDayOfMonth: snapshot.billingDayOfMonth,
+    billingCycle: snapshot.billingCycle,
+    familySharingEnabled: snapshot.familySharingEnabled,
+    familyMemberCount: snapshot.familyMemberCount,
+    externalSubscriptions: snapshot.externalSubscriptions,
+    pools: { ...local.pools, ...withLaterReadings(snapshot, local) },
     creditTranches: snapshot.creditTranches ?? local.creditTranches,
     perks: snapshot.perks ?? local.perks,
     googleLiveSync: {
       ...local.googleLiveSync,
-      oauthClientId: local.googleLiveSync.oauthClientId || snapshot.googleLiveSync?.oauthClientId || '',
-      gcpProjectId: local.googleLiveSync.gcpProjectId || snapshot.googleLiveSync?.gcpProjectId || '',
+      oauthClientId: local.googleLiveSync.oauthClientId || snapshot.googleLiveSync.oauthClientId,
+      gcpProjectId: local.googleLiveSync.gcpProjectId || snapshot.googleLiveSync.gcpProjectId,
     },
-    advisorConfig: local.advisorConfig,
-    agySyncConfig: local.agySyncConfig,
-    theme: local.theme,
     stateUpdatedAt: new Date().toISOString(),
   };
 }

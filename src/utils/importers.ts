@@ -89,9 +89,12 @@ export function parseDriveQuotaJson(rawJson: string): ParsedDriveQuota {
   return { usedGb, limitGb: toGb(sq.limit), driveGb, trashGb: toGb(sq.usageInDriveTrash), otherGb: Math.max(0, Math.round((usedGb - driveGb) * 100) / 100), email: parsed.user?.emailAddress ?? null };
 }
 
-export function exportDashboardJson(state: DashboardState): string {
-  return JSON.stringify({ ...state, advisorConfig: { ...state.advisorConfig, savedApiKey: '', rememberApiKeyLocally: false } }, null, 2);
-}
+export const withoutApiKey = (state: DashboardState): DashboardState => ({
+  ...state,
+  advisorConfig: { ...state.advisorConfig, savedApiKey: '', rememberApiKeyLocally: false },
+});
+
+export const exportDashboardJson = (state: DashboardState): string => JSON.stringify(withoutApiKey(state), null, 2);
 
 export function validateDashboardBackup(rawText: string): Partial<DashboardState> {
   const parsed = JSON.parse(rawText) as Record<string, unknown>;

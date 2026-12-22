@@ -1,7 +1,10 @@
 import type { DashboardState, LiveCloudMonitoringSnapshot } from '../types/dashboard';
-import type { ParsedDriveQuota } from './importers';
+import { hasOwnData, mergeCloudState } from '../store/normalizeState';
+import { parseDriveQuotaJson, withoutApiKey, type ParsedDriveQuota } from './importers';
 
-export const PUBLIC_CLOUD_SYNC_CLIENT_ID = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_GOOGLE_PUBLIC_CLIENT_ID ?? '').trim();
+const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+/** Client ID for one-tap cloud sync, set when the site is built. Builds set up before v4.1 use the second name. */
+export const PUBLIC_CLOUD_SYNC_CLIENT_ID = (env?.VITE_GOOGLE_PUBLIC_CLIENT_ID || env?.VITE_PUBLIC_OAUTH_CLIENT_ID || '').trim();
 
 export const GOOGLE_SCOPES = {
   driveAppData: 'https://www.googleapis.com/auth/drive.appdata',
@@ -87,21 +90,34 @@ export function resolveOAuthClientForScopes(options: {
     : { mode: 'missing', clientId: '', requiresCustomClientId: true };
 }
 
+/** What may leave this browser: no keys, and nothing that was read from the user's own projects. */
 export function sanitizeStateForCloudSync(state: DashboardState): DashboardState {
-  return { ...state, advisorConfig: { ...state.advisorConfig, rememberApiKeyLocally: false, savedApiKey: '' } };
+  return { ...withoutApiKey(state), localProjectSignals: [], localProjectsLastSyncedAt: null, promptOutcomes: [], playbookSnapshots: [] };
 }
+
+const REQUEST_TIMEOUT_MS = 20_000;
 
 export async function googleApiFetch(url: string, accessToken: string, init?: RequestInit): Promise<Response> {
   if (activeSession && activeSession.accessToken === accessToken && isGoogleSessionExpired(activeSession)) {
     setSessionInternal(null, 'expired');
     throw new GoogleSessionExpiredError();
   }
-  const resp = await fetch(url, { ...init, headers: { ...(init?.headers || {}), Authorization: `Bearer ${accessToken}` } });
+  const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined;
+  const resp = await fetch(url, { signal, ...init, headers: { ...(init?.headers || {}), Authorization: `Bearer ${accessToken}` } });
   if (resp.status === 401) {
     setSessionInternal(null, 'expired');
     throw new GoogleSessionExpiredError();
   }
   return resp;
+}
+
+/** Runs a Google API request. A refusal becomes an error that says what failed and why, in Google's words. */
+async function requestGoogle(what: string, url: string, accessToken: string, init?: RequestInit): Promise<Response> {
+  const resp = await googleApiFetch(url, accessToken, init);
+  if (resp.ok) return resp;
+  const body = (await resp.json().catch(() => null)) as { error?: { message?: string } } | null;
+  const reason = body?.error?.message?.slice(0, 180);
+  throw new Error(`${what} failed (${resp.status})${reason ? `: ${reason}` : '.'}`);
 }
 
 declare global {
@@ -124,14 +140,21 @@ async function ensureGisScript(): Promise<void> {
 
 export async function requestGoogleOAuthSession(clientId: string, scopes: string[]): Promise<GoogleSessionToken> {
   await ensureGisScript();
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) throw new Error('Google sign-in did not load. A content blocker may be stopping it.');
   const token = await new Promise<GoogleSessionToken>((resolve, reject) => {
-    const client = window.google!.accounts!.oauth2!.initTokenClient({
+    const client = oauth2.initTokenClient({
       client_id: clientId,
       scope: scopes.join(' '),
-      callback: (resp: { access_token?: string; expires_in?: number; error?: string; scope?: string }) => {
-        if (resp.error || !resp.access_token) return reject(new Error(resp.error || 'Google sign-in cancelled.'));
-        resolve({ accessToken: resp.access_token, scopes: (resp.scope ?? scopes.join(' ')).split(' '), expiresAtMs: Date.now() + Math.max(60, Number(resp.expires_in ?? 3500)) * 1000, email: null });
+      callback: (resp: { access_token?: string; expires_in?: number; error?: string; error_description?: string; scope?: string }) => {
+        if (resp.error || !resp.access_token) return reject(new Error(resp.error_description || resp.error || 'Google sign-in cancelled.'));
+        // Ends a minute early, so no request leaves with a token that runs out on the way.
+        const lifetimeSec = Math.max(60, Number(resp.expires_in ?? 3600) - 60);
+        resolve({ accessToken: resp.access_token, scopes: (resp.scope ?? scopes.join(' ')).split(' '), expiresAtMs: Date.now() + lifetimeSec * 1000, email: null });
       },
+      // Google calls this one instead when its window is blocked or closed.
+      error_callback: (err: { type?: string }) =>
+        reject(new Error(err.type === 'popup_failed_to_open' ? 'Your browser blocked the Google sign-in window. Allow pop-ups for PoolDeck and try again.' : 'Google sign-in cancelled.')),
     });
     client.requestAccessToken({ prompt: '' });
   });
@@ -144,56 +167,106 @@ export async function requestGoogleOAuthSession(clientId: string, scopes: string
 }
 
 export async function fetchDriveStorageQuotaWithToken(accessToken: string): Promise<ParsedDriveQuota> {
-  const r = await googleApiFetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', accessToken);
-  if (!r.ok) throw new Error(`Google Drive API error (${r.status}).`);
-  const sq = ((await r.json()) as { storageQuota?: Record<string, string> }).storageQuota ?? {};
-  const toGb = (v?: string) => Math.round((Number(v || 0) / (1024 ** 3)) * 100) / 100;
-  const usedGb = toGb(sq.usage), driveGb = toGb(sq.usageInDrive);
-  return { usedGb, limitGb: toGb(sq.limit), driveGb, trashGb: toGb(sq.usageInDriveTrash), otherGb: Math.max(0, Math.round((usedGb - driveGb) * 100) / 100), email: null };
+  const resp = await requestGoogle('Reading your storage quota', 'https://www.googleapis.com/drive/v3/about?fields=storageQuota,user(emailAddress)', accessToken);
+  return parseDriveQuotaJson(await resp.text());
+}
+
+interface RequestCountSeries {
+  resource?: { labels?: { service?: string } };
+  points?: Array<{ interval?: { endTime?: string }; value?: { int64Value?: string; doubleValue?: number } }>;
 }
 
 export async function fetchLiveCloudMonitoringUsage(accessToken: string, projectId: string): Promise<LiveCloudMonitoringSnapshot> {
   const now = new Date();
-  const start = new Date(now.getTime() - 7 * 86400_000).toISOString();
-  const filter = encodeURIComponent('metric.type="serviceruntime.googleapis.com/api/request_count"');
-  const url = `https://monitoring.googleapis.com/v3/projects/${encodeURIComponent(projectId)}/timeSeries?filter=${filter}&interval.startTime=${encodeURIComponent(start)}&interval.endTime=${encodeURIComponent(now.toISOString())}&aggregation.alignmentPeriod=86400s&aggregation.perSeriesAligner=ALIGN_SUM`;
-  const r = await googleApiFetch(url, accessToken);
-  if (!r.ok) throw new Error(`Cloud Monitoring error (${r.status}). Verify project ID and scope.`);
-  const data = (await r.json()) as { timeSeries?: Array<{ resource?: { labels?: { service?: string } }; points?: Array<{ value?: { int64Value?: string; doubleValue?: number } }> }> };
-  let gem24 = 0, gem7d = 0, v24 = 0, v7d = 0;
-  for (const ts of data.timeSeries ?? []) {
-    const svc = ts.resource?.labels?.service ?? '';
-    const pts = ts.points ?? [];
-    const sum = pts.reduce((a, p) => a + Number(p.value?.int64Value ?? p.value?.doubleValue ?? 0), 0);
-    const last = Number(pts[0]?.value?.int64Value ?? pts[0]?.value?.doubleValue ?? 0);
-    if (svc.includes('generativelanguage')) { gem7d += sum; gem24 += last; }
-    else if (svc.includes('aiplatform')) { v7d += sum; v24 += last; }
-  }
-  return { projectId, fetchedAt: now.toISOString(), geminiApiRequests24h: gem24, geminiApiRequests7d: gem7d, vertexApiRequests24h: v24, vertexApiRequests7d: v7d, quotaMetrics: [] };
-}
+  const dayMs = 86400_000;
+  const query = new URLSearchParams({
+    filter: 'metric.type="serviceruntime.googleapis.com/api/request_count"',
+    'interval.startTime': new Date(now.getTime() - 7 * dayMs).toISOString(),
+    'interval.endTime': now.toISOString(),
+    'aggregation.alignmentPeriod': '3600s',
+    'aggregation.perSeriesAligner': 'ALIGN_SUM',
+    'aggregation.crossSeriesReducer': 'REDUCE_SUM',
+    'aggregation.groupByFields': 'resource.labels.service',
+  });
+  const url = `https://monitoring.googleapis.com/v3/projects/${encodeURIComponent(projectId)}/timeSeries?${query}`;
+  const resp = await requestGoogle('Reading Cloud Monitoring (check the project ID)', url, accessToken);
+  const { timeSeries = [] } = (await resp.json()) as { timeSeries?: RequestCountSeries[] };
 
-export async function syncStateWithDriveAppData(accessToken: string, localState: DashboardState): Promise<{ mergedState: DashboardState; direction: 'pushed' | 'pulled'; syncedAt: string }> {
-  const listResp = await googleApiFetch('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name=%27pooldeck-state.json%27&fields=files(id,modifiedTime)', accessToken);
-  const existingId = (((await listResp.json()) as { files?: Array<{ id: string }> }).files ?? [])[0]?.id ?? null;
-  const syncedAt = new Date().toISOString();
-
-  if (existingId) {
-    const getResp = await googleApiFetch(`https://www.googleapis.com/drive/v3/files/${existingId}?alt=media`, accessToken);
-    if (getResp.ok) {
-      const remote = (await getResp.json()) as Partial<DashboardState>;
-      if (Date.parse(remote.stateUpdatedAt || '') > Date.parse(localState.stateUpdatedAt || '')) {
-        return { mergedState: { ...localState, ...remote } as DashboardState, direction: 'pulled', syncedAt };
-      }
+  const gemini = { day: 0, week: 0 };
+  const vertex = { day: 0, week: 0 };
+  for (const { resource, points = [] } of timeSeries) {
+    const service = resource?.labels?.service ?? '';
+    const total = service.includes('generativelanguage') ? gemini : service.includes('aiplatform') ? vertex : null;
+    if (!total) continue;
+    for (const { interval, value } of points) {
+      const requests = Number(value?.int64Value ?? value?.doubleValue ?? 0) || 0;
+      total.week += requests;
+      // Hours without requests have no point at all, so even the newest point can be days old.
+      if (Date.parse(interval?.endTime ?? '') > now.getTime() - dayMs) total.day += requests;
     }
   }
+  return {
+    projectId,
+    fetchedAt: now.toISOString(),
+    geminiApiRequests24h: gemini.day,
+    geminiApiRequests7d: gemini.week,
+    vertexApiRequests24h: vertex.day,
+    vertexApiRequests7d: vertex.week,
+    quotaMetrics: [],
+  };
+}
 
-  const payload = JSON.stringify(sanitizeStateForCloudSync(localState));
-  if (existingId) {
-    await googleApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=media`, accessToken, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: payload });
-  } else {
-    const boundary = 'pooldeck_sync_boundary';
-    const multipart = `--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ name: 'pooldeck-state.json', parents: ['appDataFolder'] })}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${payload}\r\n--${boundary}--`;
-    await googleApiFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', accessToken, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body: multipart });
+const CLOUD_FILE_NAME = 'pooldeck-state.json';
+const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
+
+async function findCloudFile(accessToken: string): Promise<string | undefined> {
+  const query = new URLSearchParams({
+    spaces: 'appDataFolder',
+    q: `name='${CLOUD_FILE_NAME}' and trashed=false`,
+    fields: 'files(id)',
+    orderBy: 'modifiedTime desc',
+    pageSize: '1',
+  });
+  const resp = await requestGoogle('Looking for your cloud copy', `${DRIVE_FILES_URL}?${query}`, accessToken);
+  return ((await resp.json()) as { files?: Array<{ id: string }> }).files?.[0]?.id;
+}
+
+async function uploadCloudState(accessToken: string, fileId: string | undefined, state: DashboardState): Promise<void> {
+  const payload = JSON.stringify(sanitizeStateForCloudSync(state));
+  const json = 'Content-Type: application/json';
+  if (fileId) {
+    const url = `${DRIVE_UPLOAD_URL}/${encodeURIComponent(fileId)}?uploadType=media`;
+    await requestGoogle('Updating your cloud copy', url, accessToken, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: payload });
+    return;
   }
-  return { mergedState: localState, direction: 'pushed', syncedAt };
+  const boundary = 'pooldeck_sync_boundary';
+  const metadata = JSON.stringify({ name: CLOUD_FILE_NAME, parents: ['appDataFolder'] });
+  await requestGoogle('Creating your cloud copy', `${DRIVE_UPLOAD_URL}?uploadType=multipart`, accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+    body: [`--${boundary}`, json, '', metadata, `--${boundary}`, json, '', payload, `--${boundary}--`].join('\r\n'),
+  });
+}
+
+export interface CloudSyncResult {
+  /** `empty` when neither side has anything to sync yet. */
+  direction: 'pulled' | 'pushed' | 'empty';
+  /** The cloud copy as it was found. The store merges it into whatever this browser's state is by then. */
+  cloudState: unknown;
+  syncedAt: string;
+}
+
+/** Syncs this browser with the user's private copy on Drive. Any failed request stops it before anything is written. */
+export async function syncStateWithDriveAppData(accessToken: string, localState: DashboardState): Promise<CloudSyncResult> {
+  const fileId = await findCloudFile(accessToken);
+  const file = fileId && (await requestGoogle('Reading your cloud copy', `${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?alt=media`, accessToken));
+  const cloudState: unknown = file ? await file.json().catch(() => null) : null;
+
+  const syncedAt = new Date().toISOString();
+  const merged = mergeCloudState(localState, cloudState, syncedAt);
+  // A browser without data of its own only takes. It has nothing to add to the cloud copy.
+  const hasNews = hasOwnData(localState);
+  if (hasNews) await uploadCloudState(accessToken, fileId, merged.state);
+  return { direction: merged.pulled ? 'pulled' : hasNews ? 'pushed' : 'empty', cloudState, syncedAt };
 }
