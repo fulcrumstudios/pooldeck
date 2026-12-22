@@ -145,23 +145,26 @@ def check_domain_pronunciation(reference_text: str, hypothesis_text: str) -> dic
 def measure_loudness_ebur128(audio_path: Path, target_lufs: float, max_tp: float) -> dict[str, Any]:
     if not shutil.which("ffmpeg"):
         return {"status": "WARN", "note": "ffmpeg not found"}
-    proc = subprocess.run(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-nostats",
-            "-i",
-            str(audio_path),
-            "-af",
-            "ebur128=peak=true",
-            "-f",
-            "null",
-            "-",
-        ],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-nostats",
+                "-i",
+                str(audio_path),
+                "-af",
+                "ebur128=peak=true",
+                "-f",
+                "null",
+                "-",
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as err:
+        return {"status": "WARN", "note": f"ffmpeg unavailable: {err}"}
     stderr = proc.stderr
     m_i = re.findall(r"I:\s+(-?\d+(?:\.\d+)?)\s+LUFS", stderr)
     m_lra = re.findall(r"LRA:\s+(-?\d+(?:\.\d+)?)\s+LU", stderr)
