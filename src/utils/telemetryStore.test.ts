@@ -10,17 +10,20 @@ import { withFileLock } from '../../scripts/lib/atomicJson.mjs';
 let tmpDir: string;
 let stateFile: string;
 
+const CLI_AT = '2026-12-11T12:00:00.000Z';
+
 beforeEach(async () => {
+  // Stored readings age with the clock, so pin it to the moment these scenarios describe.
+  vi.setSystemTime('2026-12-11T14:00:00.000Z');
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-telemetry-'));
   stateFile = path.join(tmpDir, 'live-state.json');
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
-
-const CLI_AT = '2026-12-11T12:00:00.000Z';
 
 async function seedLiveCliPool() {
   await mergeTelemetryPatch(
