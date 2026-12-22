@@ -29,7 +29,7 @@
       "preferredTargets": ["codex_astra", "antigravity_claude", "claude_code", "antigravity_gemini"],
       "trigger": "subsystem_concentration"
     },
-    "ux_finishing_touches": {
+    "finishing_touches": {
       "label": "Finishing Touches",
       "defaultWeight": 1.0,
       "preferredTargets": ["antigravity_gemini", "codex_astra", "antigravity_claude"],

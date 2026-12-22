@@ -335,4 +335,17 @@ describe('pooldeck-mcp under real agent traffic', () => {
     expect(targets).not.toContain('openai-codex');
     expect(targets).not.toContain('google-flow');
   });
+
+  it.each([['ai_plus', 0], ['ai_pro', 1]])('reminds %s of an unconfirmed monthly credit %i times', async (selectedTier, times) => {
+    await start({ selectedTier, creditVault: { currentMonthClaimed: false } });
+    const { json } = await mcp.callTool('pooldeck_claim_reminders');
+    expect(json.reminders.filter((r: { poolId: string }) => r.poolId === 'cloud-credits')).toHaveLength(times);
+  });
+
+  it('learns from finishing-touches cards under the old name of the playbook too', async () => {
+    await start({});
+    const card = { cardId: 'c1', fingerprint: 'f1', projectId: 'demo', event: 'completed', targetAgent: 'codex_astra', targetPoolId: 'openai-codex' };
+    const { json } = await mcp.callTool('pooldeck_record_card_outcome', { ...card, archetype: 'ux_finishing_touches' });
+    expect(json.event).toMatchObject({ event: 'completed', archetype: 'finishing_touches' });
+  });
 });

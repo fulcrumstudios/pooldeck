@@ -1,4 +1,4 @@
-import { PLAN_TIERS, isTierAtLeast } from '../data/plans';
+import { PLAN_TIERS, isPoolRetired, isTierAtLeast } from '../data/plans';
 import type {
   AdvisorEngine,
   AdvisorModelId,
@@ -49,7 +49,7 @@ export function buildAdvisorSystemContext(state: DashboardState, now: Date = new
   const daysToRenewal = Math.max(0, Math.ceil((computeNextBillingReset(state.billingDayOfMonth, now).getTime() - now.getTime()) / 86400_000));
   const poolLines = state.poolOrder
     .map((id) => state.pools[id])
-    .filter((p): p is NonNullable<typeof p> => Boolean(p && p.visible))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p && p.visible) && !isPoolRetired(p.id, now))
     .map((p) => {
       const r = getPoolResetInfo(p, state.billingDayOfMonth, now);
       const rs = r.primaryResetAt ? formatCountdown(r.primaryResetAt.getTime() - now.getTime(), true) : r.primaryLabel;

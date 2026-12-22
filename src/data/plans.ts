@@ -58,6 +58,9 @@ export function getPoolSunsetNotice(poolId: string, now: Date = new Date()): { d
   };
 }
 
+/** True once a product has been shut down. Its card keeps the notice, but nothing recommends it any more. */
+export const isPoolRetired = (poolId: string, now: Date = new Date()): boolean => getPoolSunsetNotice(poolId, now)?.expired ?? false;
+
 export function buildInitialPoolsForTier(tierId: PlanTierId, now: Date = new Date()): Record<string, PoolState> {
   const s = PLAN_TIERS[tierId];
   const nowIso = now.toISOString();
@@ -137,7 +140,7 @@ export function buildInitialPoolsForTier(tierId: PlanTierId, now: Date = new Dat
     }),
     base({
       id: 'jules', name: 'Jules Coding Agent', shortName: 'Jules', category: 'developer', accent: 'cyan',
-      metering: 'daily_tasks', cadence: 'daily_utc', unit: 'tasks', limit: s.julesDailyTasks, secondaryUsed: 0, secondaryLimit: s.julesConcurrentTasks,
+      metering: 'daily_tasks', cadence: 'daily_utc', unit: 'tasks', limit: s.julesDailyTasks, secondaryUsed: 0, secondaryLimit: s.julesConcurrentTasks, visible: !isPoolRetired('jules', now),
       description: 'Autonomous GitHub PR agent (separate daily UTC cap).', officialUrl: 'https://jules.google.com/',
       includedModels: ['Jules Agent'],
       quickActions: [{ id: 'j-1', label: '+1 PR task', delta: 1 }, { id: 'j-5', label: '+5 batch tasks', delta: 5 }],

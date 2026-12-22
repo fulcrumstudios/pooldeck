@@ -1,3 +1,4 @@
+import { isPoolRetired } from '../data/plans';
 import type { DashboardState, PoolState } from '../types/dashboard';
 import { computeCreditSummary } from './creditLedger';
 
@@ -37,6 +38,9 @@ export interface WorkflowSplitBlueprint {
 
 type BalanceInput = Pick<DashboardState, 'pools' | 'poolOrder' | 'poolFlags' | 'creditTranches'>;
 
+/** Work can go to a pool the user shows and whose product still exists. */
+const isInUse = (pool: PoolState | undefined, now: Date): pool is PoolState => pool !== undefined && pool.visible && !isPoolRetired(pool.id, now);
+
 function poolRemainingPct(pool: PoolState, state: BalanceInput, now: Date): number {
   if (state.poolFlags?.[pool.id]?.depleted) return 0;
   if (pool.metering === 'dual_percent') return Math.min(pool.primaryRemainingPct, pool.weeklyRemainingPct);
@@ -55,7 +59,7 @@ export function analyzePoolBalance(state: BalanceInput, now: Date = new Date()):
 
   for (const id of state.poolOrder) {
     const p = state.pools[id];
-    if (!p || !p.visible || p.metering === 'storage_gb' || p.metering === 'entitlement') continue;
+    if (!isInUse(p, now) || p.metering === 'storage_gb' || p.metering === 'entitlement') continue;
     const rem = poolRemainingPct(p, state, now);
     const used = 100 - rem;
     const summaryText = p.metering === 'dual_percent'
@@ -79,7 +83,7 @@ export function analyzePoolBalance(state: BalanceInput, now: Date = new Date()):
   if (agyHot && agyP?.visible && poolRemainingPct(agyP, state, now) >= 70) {
     recs.push({ id: 'shift-agy-gemini-to-partner', severity: 'high', fromPoolId: 'antigravity', fromPoolName: 'AGY Gemini', toPoolId: 'antigravity-partner', toPoolName: 'AGY 3P', title: 'Shift reviews/coding to AGY Claude/GPT 3P bucket', detail: `AGY Gemini is at ${agy.primaryRemainingPct}% 5h while AGY 3P is ${agyP.primaryRemainingPct}% open.` });
   }
-  if (agyHot && jules?.visible && poolRemainingPct(jules, state, now) >= 70) {
+  if (agyHot && isInUse(jules, now) && poolRemainingPct(jules, state, now) >= 70) {
     recs.push({ id: 'shift-agy-to-jules', severity: 'medium', fromPoolId: 'antigravity', fromPoolName: 'AGY Gemini', toPoolId: 'jules', toPoolName: 'Jules', title: 'Offload unit tests & cleanup PRs to Jules', detail: `Jules has ${jules.limit - jules.used} daily tasks untouched.` });
   }
   if (agyHot && gem?.visible && poolRemainingPct(gem, state, now) >= 65) {
@@ -109,7 +113,7 @@ export function analyzePoolBalance(state: BalanceInput, now: Date = new Date()):
 export function buildWorkflowSplitBlueprints(state: BalanceInput, now: Date = new Date()): WorkflowSplitBlueprint[] {
   const candidates = ['antigravity-partner', 'jules', 'openai-codex', 'claude-code', 'gemini-cli', 'gemini-app', 'notebooklm', 'google-flow', 'google-colab', 'antigravity']
     .map((id) => state.pools[id])
-    .filter((p): p is PoolState => Boolean(p && p.visible))
+    .filter((p): p is PoolState => isInUse(p, now))
     .map((p) => ({ pool: p, rem: poolRemainingPct(p, state, now) }));
 
   const failoverSteps = candidates

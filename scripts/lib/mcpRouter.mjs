@@ -176,7 +176,8 @@ export function computeClaimRemindersForMcp(state, now = new Date()) {
   if (daysToJules > 0 && daysToJules <= 30) {
     reminders.push({ severity: 'medium', poolId: 'jules', title: `Jules winds down Dec 31, 2026 (${daysToJules}d left)`, detail: 'Shift async PR & test workflows to Antigravity Partner or Gemini CLI.', actionUrl: 'https://jules.google.com/' });
   }
-  if (Number(vault.unclaimedUsd || 0) > 0 || vault.currentMonthClaimed === false) {
+  const planHasGrant = (getTierCapabilitySpec(state?.selectedTier)?.cloudMonthlyCreditUsd ?? 0) > 0;
+  if (Number(vault.unclaimedUsd || 0) > 0 || (planHasGrant && vault.currentMonthClaimed === false)) {
     reminders.push({ severity: 'high', poolId: 'cloud-credits', title: 'Claim monthly AI Studio / Cloud credit grant', detail: Number(vault.unclaimedUsd || 0) > 0 ? `$${Number(vault.unclaimedUsd).toFixed(0)} in monthly Cloud/AI Studio credits marked unclaimed.` : 'Current month Cloud credit claim not confirmed.', actionUrl: 'https://aistudio.google.com/billing' });
   }
   if (Number(vault.expiringSoonUsd || 0) > 0) {

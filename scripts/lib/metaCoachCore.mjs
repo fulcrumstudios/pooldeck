@@ -57,7 +57,8 @@ export function sanitizeOutcomeEvent(raw) {
     event: raw.event,
     ...(typeof raw.reason === 'string' ? { reason: raw.reason.slice(0, 32) } : {}),
     ...(typeof raw.editBucket === 'string' ? { editBucket: raw.editBucket.slice(0, 24) } : {}),
-    archetype: String(raw.archetype || 'scoped_cleanup').slice(0, 40),
+    // Installed playbooks may still use the old name, which no card in the app has.
+    archetype: raw.archetype === 'ux_finishing_touches' ? 'finishing_touches' : String(raw.archetype || 'scoped_cleanup').slice(0, 40),
     targetAgent: String(raw.targetAgent || 'antigravity_gemini').slice(0, 40),
     targetPoolId: String(raw.targetPoolId || 'antigravity').slice(0, 40),
     policyVersion: typeof raw.policyVersion === 'number' ? raw.policyVersion : 1,
