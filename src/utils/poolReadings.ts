@@ -6,6 +6,10 @@ const SAME_READING_MS = 1500;
 
 export const clampPct = (v: number): number => Math.max(0, Math.min(100, Math.round(v)));
 
+/** The value to at most two decimals if it is a number in this range, otherwise nothing. */
+export const numberIn = (v: unknown, min: number, max: number): number | undefined =>
+  typeof v === 'number' && v >= min && v <= max ? Math.round(v * 100) / 100 : undefined;
+
 /** Quota numbers reported by one source. Fields left out keep the pool's current value. */
 export type PoolReading = Partial<
   Pick<PoolState, 'primaryRemainingPct' | 'weeklyRemainingPct' | 'used' | 'secondaryUsed' | 'limit' | 'exactPrimaryResetAt' | 'exactWeeklyResetAt' | 'freshnessState'>

@@ -35,7 +35,9 @@ export interface WorkflowSplitBlueprint {
   steps: Array<{ poolId: string; poolName: string; phase: string; action: string; remainingPct: number }>;
 }
 
-function poolRemainingPct(pool: PoolState, state: DashboardState, now: Date): number {
+type BalanceInput = Pick<DashboardState, 'pools' | 'poolOrder' | 'poolFlags' | 'creditTranches'>;
+
+function poolRemainingPct(pool: PoolState, state: BalanceInput, now: Date): number {
   if (state.poolFlags?.[pool.id]?.depleted) return 0;
   if (pool.metering === 'dual_percent') return Math.min(pool.primaryRemainingPct, pool.weeklyRemainingPct);
   if (pool.metering === 'cloud_vault') {
@@ -45,7 +47,7 @@ function poolRemainingPct(pool: PoolState, state: DashboardState, now: Date): nu
   return pool.limit > 0 ? Math.max(0, Math.min(100, Math.round(((pool.limit - pool.used) / pool.limit) * 100))) : 100;
 }
 
-export function analyzePoolBalance(state: DashboardState, now: Date = new Date()): PoolBalanceAnalysis {
+export function analyzePoolBalance(state: BalanceInput, now: Date = new Date()): PoolBalanceAnalysis {
   const vault = computeCreditSummary(state.creditTranches, now);
   const hotPools: PoolHeatSummary[] = [];
   const coldPools: PoolHeatSummary[] = [];
@@ -104,7 +106,7 @@ export function analyzePoolBalance(state: DashboardState, now: Date = new Date()
   return { balanceScore, scoreLabel, hotPools, coldPools, offloadRecommendations: recs };
 }
 
-export function buildWorkflowSplitBlueprints(state: DashboardState, now: Date = new Date()): WorkflowSplitBlueprint[] {
+export function buildWorkflowSplitBlueprints(state: BalanceInput, now: Date = new Date()): WorkflowSplitBlueprint[] {
   const candidates = ['antigravity-partner', 'jules', 'openai-codex', 'claude-code', 'gemini-cli', 'gemini-app', 'notebooklm', 'google-flow', 'google-colab', 'antigravity']
     .map((id) => state.pools[id])
     .filter((p): p is PoolState => Boolean(p && p.visible))

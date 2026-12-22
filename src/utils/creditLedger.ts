@@ -34,6 +34,8 @@ export interface CreditVaultSummary {
   expiringSoonUsd: number;
   expiringSoonCount: number;
   nextExpiryIso: string | null;
+  /** False for a grant that still waits, and on plans that have none. */
+  currentMonthClaimed: boolean;
   sortedTranches: CreditTranche[];
 }
 
@@ -69,6 +71,7 @@ export function computeCreditSummary(tranches: CreditTranche[], now: Date = new 
     expiringSoonUsd: roundUsd(expiringSoonUsd),
     expiringSoonCount,
     nextExpiryIso,
+    currentMonthClaimed: tranches.some((t) => t.claimed && t.grantMonth === getMonthString(now)),
     sortedTranches,
   };
 }
@@ -149,7 +152,9 @@ export interface PlanRoiSummary {
   recommendedTier: PlanTierId;
 }
 
-export function calculatePlanRoi(state: DashboardState, now: Date = new Date()): PlanRoiSummary {
+type RoiInput = Pick<DashboardState, 'selectedTier' | 'billingCycle' | 'customMonthlyPriceUsd' | 'creditTranches' | 'pools' | 'perks'>;
+
+export function calculatePlanRoi(state: RoiInput, now: Date = new Date()): PlanRoiSummary {
   const spec = PLAN_TIERS[state.selectedTier];
   const effectiveMonthlyCostUsd =
     state.customMonthlyPriceUsd !== null && state.customMonthlyPriceUsd >= 0
@@ -212,7 +217,9 @@ export interface CreditHealthDiagnostic {
   actionUrl: string;
 }
 
-export function diagnoseCloudCreditHealth(state: DashboardState, now: Date = new Date()): CreditHealthDiagnostic {
+type CreditHealthInput = Pick<DashboardState, 'creditTranches' | 'poolFlags' | 'apiBillingMode' | 'prepayBalanceUsd'>;
+
+export function diagnoseCloudCreditHealth(state: CreditHealthInput, now: Date = new Date()): CreditHealthDiagnostic {
   const vault = computeCreditSummary(state.creditTranches, now);
   const flag = state.poolFlags?.['cloud-credits'];
   if ((flag?.depleted || (state.apiBillingMode === 'prepay' && (state.prepayBalanceUsd ?? 1) <= 0)) && vault.activeBalanceUsd > 0) {

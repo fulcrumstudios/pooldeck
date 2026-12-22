@@ -4,6 +4,7 @@ import type { DashboardState } from '../types/dashboard';
 import { computeCreditSummary } from './creditLedger';
 import { detectUnverifiedDashboardGaps } from './dashboardGaps';
 import { analyzePoolBalance } from './loadBalancer';
+import { numberIn } from './poolReadings';
 
 export type { ExtensionPoolObservation as ExtensionObservation } from '../../extension/src/parsers';
 
@@ -16,8 +17,6 @@ export interface ValidatedExtensionTelemetry {
   observations: ExtensionPoolObservation[];
 }
 
-const numberIn = (v: unknown, min: number, max: number): number | undefined =>
-  typeof v === 'number' && v >= min && v <= max ? Math.round(v * 100) / 100 : undefined;
 const isoTime = (v: unknown): string | undefined => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : undefined);
 const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
 

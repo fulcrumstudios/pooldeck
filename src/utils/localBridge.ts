@@ -257,6 +257,6 @@ export const runHighEffortCouncilViaBridge = (
 ): Promise<CouncilSessionRecord | null> => postToBridge<CouncilSessionRecord>(bridgeUrl, '/meta-council/run', payload, 150_000);
 
 export const syncLivingWorkflowsToBridge = (
-  payload: { workflows: LivingWorkflowBlueprint[]; toolRadar: EmergingToolEntry[]; summary: string },
+  payload: { workflows?: LivingWorkflowBlueprint[]; toolRadar: EmergingToolEntry[]; summary: string },
   bridgeUrl?: string
 ): Promise<boolean> => postAccepted(bridgeUrl, '/workflows/sync', payload);

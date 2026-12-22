@@ -39,42 +39,48 @@
   }
 }
 
-.font-mono-tabular {
+/* As utilities, so that variants such as hover:text-ink work with them. The surfaces set their border one property at a
+   time, because Tailwind then puts them before border colors such as border-violet-500/25, which can override them. */
+@utility font-mono-tabular {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-.surface-card {
+@utility surface-card {
   background-color: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-}
-
-.surface-elevated {
-  background-color: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
-}
-
-.surface-subtle {
-  background-color: var(--bg-subtle);
-}
-
-.text-ink {
-  color: var(--text-primary);
-}
-
-.text-ink-secondary {
-  color: var(--text-secondary);
-}
-
-.text-ink-muted {
-  color: var(--text-muted);
-}
-
-.border-hairline {
+  border-width: 1px;
+  border-style: solid;
   border-color: var(--border-hairline);
 }
 
-.border-strong {
+@utility surface-elevated {
+  background-color: var(--bg-elevated);
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--border-hairline);
+}
+
+@utility surface-subtle {
+  background-color: var(--bg-subtle);
+}
+
+@utility text-ink {
+  color: var(--text-primary);
+}
+
+@utility text-ink-secondary {
+  color: var(--text-secondary);
+}
+
+@utility text-ink-muted {
+  color: var(--text-muted);
+}
+
+@utility border-hairline {
+  border-color: var(--border-hairline);
+}
+
+@utility border-strong {
   border-color: var(--border-strong);
 }
 

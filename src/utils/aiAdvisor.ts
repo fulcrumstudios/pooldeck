@@ -11,8 +11,10 @@ import type {
 } from '../types/dashboard';
 import { calculatePlanRoi, computeCreditSummary } from './creditLedger';
 import { callGeminiInteraction, getSessionGeminiApiKey, runAntigravityBridgeChat, streamGeminiInteraction } from './geminiClient';
+import { parseJsonReply } from './jsonReply';
 import { analyzePoolBalance } from './loadBalancer';
 import { resolveLocalBridgeBase } from './localBridge';
+import { numberIn } from './poolReadings';
 import { buildProjectLinksContextBlock, extractUrlsFromText } from './projectsContext';
 import { computeNextBillingReset, formatCountdown, formatGb, getPoolResetInfo } from './resetTimers';
 
@@ -133,8 +135,7 @@ const REPORT_SCHEMA = {
 };
 
 export function parseStructuredReportJson(rawText: string, meta: { presetId: OptimizerPresetId; presetTitle: string; model: string; engine?: AdvisorEngine; totalTokens?: number; now?: Date }): StructuredOptimizationReport {
-  const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  const obj = JSON.parse(cleaned) as Record<string, unknown>;
+  const obj = parseJsonReply(rawText);
   const arr = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')) : []);
   return {
     id: `opt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -170,7 +171,7 @@ export async function runStructuredOptimizerPreset(options: {
     const res = await runAntigravityBridgeChat({ bridgeUrl: options.state.agySyncConfig?.bridgeUrl, model: adv.agyModel, prompt, systemInstruction: sys, jsonSchema: REPORT_SCHEMA });
     return parseStructuredReportJson(res.fullText, { presetId: preset.id, presetTitle: preset.title, model: `Antigravity · ${res.model}`, engine: 'antigravity_cli', totalTokens: res.totalTokens, now });
   }
-  const key = (options.apiKey ?? getSessionGeminiApiKey() ?? adv.savedApiKey ?? '').trim();
+  const key = options.apiKey || getSessionGeminiApiKey() || adv.savedApiKey;
   const res = await callGeminiInteraction({ apiKey: key, model: adv.model, input: prompt, systemInstruction: sys, jsonSchema: REPORT_SCHEMA, enableUrlContext: (options.attachedLinks?.length ?? 0) > 0 });
   return parseStructuredReportJson(res.outputText, { presetId: preset.id, presetTitle: preset.title, model: adv.model, engine: 'gemini_api', totalTokens: res.totalTokens, now });
 }
@@ -179,22 +180,28 @@ export async function polishTopNextMoveCards(cards: NextMoveCard[], state: Dashb
   const top = cards.slice(0, 3);
   const payload = top.map((c) => ({ id: c.id, projectName: c.projectName, title: c.title, promptText: c.promptText, deliverable: c.deliverable }));
   const prompt = `Tighten these PoolDeck Next Move prompt cards so each prompt is crisp, concrete, and ready to paste. Return JSON { "cards": [{ "id": "...", "title": "...", "whyNow": "...", "promptText": "..." }] }.\n${JSON.stringify(payload)}`;
+  const textOf = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined);
   const parseUpdates = (txt: string) => {
-    const clean = txt.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const parsed = JSON.parse(clean) as { cards?: Array<{ id?: string; title?: string; whyNow?: string; promptText?: string }> };
+    const { cards: polished } = parseJsonReply(txt);
     const updates: Record<string, { title?: string; promptText?: string; whyNow?: string }> = {};
-    for (const c of parsed.cards ?? []) if (c.id) updates[c.id] = { title: c.title, whyNow: c.whyNow, promptText: c.promptText };
+    for (const c of (Array.isArray(polished) ? polished : []) as Array<Record<string, unknown> | null>) {
+      if (c && top.some((card) => card.id === c.id)) updates[String(c.id)] = { title: textOf(c.title), whyNow: textOf(c.whyNow), promptText: textOf(c.promptText) };
+    }
+    if (Object.keys(updates).length === 0) throw new Error('The reply did not contain any of your cards.');
     return updates;
   };
 
+  let bridgeProblem = 'Start the local bridge (`npm run agy-bridge`) to polish prompts.';
   if (resolveLocalBridgeBase(state.agySyncConfig?.bridgeUrl)) {
     try {
       const res = await runAntigravityBridgeChat({ bridgeUrl: state.agySyncConfig?.bridgeUrl, model: state.advisorConfig?.agyModel ?? 'gemini-4-hydrogen-medium', prompt });
       return { engine: 'antigravity_bridge', updates: parseUpdates(res.fullText) };
-    } catch { /* fall through to API key */ }
+    } catch (err) {
+      if (err instanceof Error) bridgeProblem = err.message;
+    }
   }
-  const key = (getSessionGeminiApiKey() || state.advisorConfig?.savedApiKey || '').trim();
-  if (!key) throw new Error('Start local bridge (`npm run agy-bridge`) or enter a Gemini API key to polish prompts.');
+  const key = getSessionGeminiApiKey() || state.advisorConfig?.savedApiKey;
+  if (!key) throw new Error(`${bridgeProblem} You can also enter a Gemini API key in AI Optimizer.`);
   const res = await callGeminiInteraction({ apiKey: key, model: state.advisorConfig?.model ?? 'gemini-4-hydrogen', input: prompt });
   return { engine: 'gemini_api', updates: parseUpdates(res.outputText) };
 }
@@ -214,6 +221,28 @@ export interface ScreenshotSyncResult {
   summary: string;
   updates: ScreenshotPoolUpdate[];
   syncedAt: string;
+}
+
+const SCREENSHOT_POOLS = ['antigravity', 'antigravity-partner', 'gemini-app', 'google-flow', 'notebooklm', 'jules', 'gemini-cli', 'google-one-storage'] as const;
+const WEEK_HOURS = 7 * 24;
+
+/** Keeps the numbers that can be true. A model that misreads a screenshot returns nulls and impossible values. */
+function readScreenshotUpdate(raw: Record<string, unknown> | null): ScreenshotPoolUpdate | null {
+  const poolId = SCREENSHOT_POOLS.find((id) => id === raw?.poolId);
+  if (!raw || !poolId) return null;
+  const measured = {
+    primaryRemainingPct: numberIn(raw.primaryRemainingPct, 0, 100),
+    weeklyRemainingPct: numberIn(raw.weeklyRemainingPct, 0, 100),
+    used: numberIn(raw.used, 0, 1_000_000),
+  };
+  if (Object.values(measured).every((v) => v === undefined)) return null;
+  return {
+    poolId,
+    ...measured,
+    limit: numberIn(raw.limit, 1, 1_000_000),
+    primaryResetMinutes: numberIn(raw.primaryResetMinutes, 0, WEEK_HOURS * 60),
+    weeklyResetHours: numberIn(raw.weeklyResetHours, 0, WEEK_HOURS),
+  };
 }
 
 export async function extractUsageFromScreenshot(options: { apiKey: string; file: File; model?: AdvisorModelId }): Promise<ScreenshotSyncResult> {
@@ -241,9 +270,13 @@ export async function extractUsageFromScreenshot(options: { apiKey: string; file
     ],
     jsonSchema: schema,
   });
-  const parsed = JSON.parse(res.outputText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')) as { detectedScreen?: string; summary?: string; updates?: ScreenshotPoolUpdate[] };
-  const valid = new Set(['antigravity', 'antigravity-partner', 'gemini-app', 'google-flow', 'notebooklm', 'jules', 'gemini-cli', 'google-one-storage']);
-  const updates = (parsed.updates ?? []).filter((u) => valid.has(u.poolId));
+  const parsed = parseJsonReply(res.outputText);
+  const updates = (Array.isArray(parsed.updates) ? parsed.updates : []).map(readScreenshotUpdate).filter((u): u is ScreenshotPoolUpdate => u !== null);
   if (updates.length === 0) throw new Error('No Google AI usage metrics detected in that screenshot.');
-  return { detectedScreen: parsed.detectedScreen || 'Usage Screenshot', summary: parsed.summary || `Extracted ${updates.length} pool(s).`, updates, syncedAt: new Date().toISOString() };
+  return {
+    detectedScreen: String(parsed.detectedScreen || 'Usage Screenshot'),
+    summary: String(parsed.summary || `Extracted ${updates.length} pool(s).`),
+    updates,
+    syncedAt: new Date().toISOString(),
+  };
 }

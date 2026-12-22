@@ -24,17 +24,27 @@ export interface ParsedBillingCsvResult {
   aiApiSpendUsd: number;
 }
 
-function splitCsvLine(line: string): string[] {
-  const out: string[] = [];
-  let cur = '', inQ = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') { if (inQ && line[i + 1] === '"') { cur += '"'; i++; } else inQ = !inQ; }
-    else if (ch === ',' && !inQ) { out.push(cur.trim()); cur = ''; }
-    else cur += ch;
+/** Splits CSV text into rows. A quoted field may contain commas, quotes and line breaks. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  const endCell = () => { row.push(cell.trim()); cell = ''; };
+  const endRow = () => { endCell(); if (row.some(Boolean)) rows.push(row); row = []; };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch !== '"') cell += ch;
+      else if (text[i + 1] === '"') cell += text[++i];
+      else quoted = false;
+    } else if (ch === '"' && !cell.trim()) quoted = true;
+    else if (ch === ',') endCell();
+    else if (ch === '\n') endRow();
+    else cell += ch;
   }
-  out.push(cur.trim());
-  return out;
+  endRow();
+  return rows;
 }
 
 const parseCurrency = (v?: string): number => {
@@ -45,9 +55,9 @@ const parseCurrency = (v?: string): number => {
 };
 
 export function parseGcpBillingCsv(csvText: string): ParsedBillingCsvResult {
-  const lines = csvText.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) throw new Error('CSV must include a header row and at least one billing row.');
-  const headers = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
+  const [headerRow, ...dataRows] = parseCsv(csvText.replace(/^\uFEFF/, ''));
+  if (dataRows.length === 0) throw new Error('CSV must include a header row and at least one billing row.');
+  const headers = headerRow.map((h) => h.toLowerCase());
   const costIdx = headers.findIndex((h) => h === 'cost' || h.startsWith('cost (') || h === 'gross_cost');
   const subIdx = headers.findIndex((h) => h.includes('subtotal') || h === 'net_cost');
   const svcIdx = headers.findIndex((h) => h.includes('service'));
@@ -59,8 +69,7 @@ export function parseGcpBillingCsv(csvText: string): ParsedBillingCsvResult {
   const rows: ParsedBillingCsvResult['rows'] = [];
   let totalGross = 0, totalCred = 0, totalNet = 0, aiGross = 0, aiCred = 0, aiNet = 0;
 
-  for (const line of lines.slice(1)) {
-    const cols = splitCsvLine(line);
+  for (const cols of dataRows) {
     const service = svcIdx >= 0 ? cols[svcIdx] ?? '' : '';
     if (/^total$/i.test(service.trim())) continue;
     const sku = skuIdx >= 0 ? cols[skuIdx] ?? '' : '';
@@ -111,5 +120,6 @@ export function downloadTextFile(filename: string, content: string, mime = 'appl
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
-  URL.revokeObjectURL(url);
+  // Some browsers start the download a moment after the click.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

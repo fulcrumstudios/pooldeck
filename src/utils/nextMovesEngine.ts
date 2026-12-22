@@ -184,6 +184,7 @@ export function generateNextMoveCards(state: DashboardState, now: Date = new Dat
 
   all.sort((a, b) => b.score - a.score);
   const topCards: NextMoveCard[] = [];
+  const isLeft = (c: NextMoveCard) => !topCards.some((top) => top.id === c.id);
   const usedProj = new Set<string>();
   for (const c of all) {
     if (topCards.length >= 2) break;
@@ -191,20 +192,13 @@ export function generateNextMoveCards(state: DashboardState, now: Date = new Dat
     topCards.push(c);
     usedProj.add(c.projectId);
   }
-  const exploreCand = all.find((c) => !topCards.includes(c) && c.exploration) ?? all.find((c) => !topCards.includes(c));
-  if (exploreCand && topCards.length < 3) {
-    topCards.push({ ...exploreCand, exploration: true });
-  }
-  while (topCards.length < 3 && topCards.length < all.length) {
-    const next = all.find((c) => !topCards.includes(c));
-    if (!next) break;
-    topCards.push(next);
-  }
+  const exploreCand = all.find((c) => isLeft(c) && c.exploration) ?? all.find(isLeft);
+  if (exploreCand) topCards.push({ ...exploreCand, exploration: true });
+  for (const c of all) if (topCards.length < 3 && isLeft(c)) topCards.push(c);
   if (topCards.length > 0 && !topCards.some((c) => c.exploration)) {
     topCards[topCards.length - 1] = { ...topCards[topCards.length - 1], exploration: true };
   }
 
-  const topIds = new Set(topCards.map((c) => c.id));
-  const moreCards = all.filter((c) => !topIds.has(c.id)).slice(0, 9);
+  const moreCards = all.filter(isLeft).slice(0, 9);
   return { topCards, moreCards, cards: [...topCards, ...moreCards], projectCount: projects.length };
 }

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
+import { useShallow } from 'zustand/react/shallow';
 import { PROVIDER_POOLS, buildDemoUltraState, buildFreshState, buildInitialPoolsForTier, getMonthString } from '../data/plans';
 import type {
   AdvisorConfig,
@@ -21,7 +22,6 @@ import type {
   UsageLogEntry,
   ValueDisplayMode,
 } from '../types/dashboard';
-import { applyCouncilProposalToState } from '../utils/adaptiveWorkflows';
 import type { ScreenshotSyncResult } from '../utils/aiAdvisor';
 import { applySpendFifo, claimTranches, createMonthlyTranche, isGrantMonth, roundUsd } from '../utils/creditLedger';
 import type { ValidatedExtensionTelemetry } from '../utils/extensionBridge';
@@ -36,6 +36,7 @@ import {
 import { applyBoundedPolicyPatch } from '../utils/metaCoach';
 import { applyManualEdit, clampPct } from '../utils/poolReadings';
 import { evaluatePoolAutoResets } from '../utils/resetTimers';
+import { applyCouncilProposalToState } from './councilProposals';
 import { MAX_LOGS, mergeCloudState, normalizeDashboardState } from './normalizeState';
 import { changeTier, rollMonthlyItems, withClaimDone, withCurrentGrant, type PlanChange } from './planTransitions';
 import {
@@ -435,7 +436,9 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
         applyCouncilWorkflowProposal: (sessionId, proposalId) => {
           const proposal = get().councilSessions.find((c) => c.id === sessionId)?.proposals.find((p) => p.id === proposalId);
           if (!proposal) return null;
-          const applied = applyCouncilProposalToState(get().livingWorkflows, get().toolRadar, proposal);
+          const { livingWorkflows, toolRadar } = get();
+          const applied = applyCouncilProposalToState(livingWorkflows, toolRadar, proposal);
+          if (applied.nextWorkflows === livingWorkflows && applied.nextRadar === toolRadar) return applied.summary;
           edit((s, now) => ({
             livingWorkflows: applied.nextWorkflows,
             workflowSnapshots: [{ savedAt: now.toISOString(), summary: proposal.title.slice(0, 120), workflows: s.livingWorkflows }, ...s.workflowSnapshots].slice(0, 10),
@@ -492,6 +495,10 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
     }
   )
 );
+
+/** Subscribes to just these parts of the data, so a component does not render again when other parts change. */
+export const useDashboardFields = <K extends keyof DashboardState>(...keys: K[]): Pick<DashboardState, K> =>
+  useDashboardStore(useShallow((s) => Object.fromEntries(keys.map((key) => [key, s[key]])) as unknown as Pick<DashboardState, K>));
 
 /** Remembers the given parts of the data, or all of it. Calling the result puts them back. */
 export function undoPoint(...keys: Array<keyof DashboardState>): () => void {

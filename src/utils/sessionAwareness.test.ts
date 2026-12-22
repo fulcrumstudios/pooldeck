@@ -7,7 +7,7 @@ import { buildDemoUltraState, buildFreshState } from '../data/plans';
 import {
   buildClientSideSessionBriefPreview,
   buildOneLineSetupCommand,
-} from './sessionAwarenessBridge';
+} from './sessionSetup';
 // @ts-expect-error ESM script module without TS declaration
 import { buildSessionBrief } from '../../scripts/lib/sessionBrief.mjs';
 // @ts-expect-error ESM script module without TS declaration

@@ -1,4 +1,4 @@
-import { parseAgyUsageOutput, syncAllFromLocalBridge, syncLocalBridgeTelemetry } from '../utils/localBridge';
+import { clearBridgePoolFlags, parseAgyUsageOutput, syncAllFromLocalBridge, syncLocalBridgeTelemetry } from '../utils/localBridge';
 import { useDashboardStore } from './useDashboardStore';
 
 /** Hands this browser's numbers to the local bridge and takes in what agents logged. False when the bridge is offline. */
@@ -6,6 +6,13 @@ export async function pushToBridge(bridgeUrl = useDashboardStore.getState().agyS
   const stored = await syncLocalBridgeTelemetry(useDashboardStore.getState(), bridgeUrl, endedFlags);
   if (stored) useDashboardStore.getState().applyBridgeTelemetryMerge(stored);
   return stored !== null;
+}
+
+/** Takes back an agent's report that a pool is used up, here and for the agents. */
+export function clearDepletionFlag(poolId: string): void {
+  const { setPoolDepletionFlag, agySyncConfig } = useDashboardStore.getState();
+  setPoolDepletionFlag(poolId, null);
+  void clearBridgePoolFlags([poolId], agySyncConfig.bridgeUrl);
 }
 
 export interface BridgeSyncSummary {

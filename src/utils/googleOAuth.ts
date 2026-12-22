@@ -1,75 +1,13 @@
 import type { DashboardState, LiveCloudMonitoringSnapshot } from '../types/dashboard';
 import { hasOwnData, mergeCloudState } from '../store/normalizeState';
+import { GoogleSessionExpiredError, isGoogleSessionExpired, peekGoogleSession, setGoogleSession, type GoogleSessionToken } from './googleSession';
 import { parseDriveQuotaJson, withoutApiKey, type ParsedDriveQuota } from './importers';
+
+export * from './googleSession';
 
 const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
 /** Client ID for one-tap cloud sync, set when the site is built. Builds set up before v4.1 use the second name. */
 export const PUBLIC_CLOUD_SYNC_CLIENT_ID = (env?.VITE_GOOGLE_PUBLIC_CLIENT_ID || env?.VITE_PUBLIC_OAUTH_CLIENT_ID || '').trim();
-
-export const GOOGLE_SCOPES = {
-  driveAppData: 'https://www.googleapis.com/auth/drive.appdata',
-  driveReadonly: 'https://www.googleapis.com/auth/drive.metadata.readonly',
-  monitoringReadonly: 'https://www.googleapis.com/auth/monitoring.read',
-  cloudProjectsReadonly: 'https://www.googleapis.com/auth/cloudplatformprojects.readonly',
-  email: 'https://www.googleapis.com/auth/userinfo.email',
-} as const;
-
-export interface GoogleSessionToken {
-  accessToken: string;
-  scopes: string[];
-  expiresAtMs: number;
-  email: string | null;
-}
-
-export class GoogleSessionExpiredError extends Error {
-  constructor(message = 'Your Google session expired — please sign in with Google again.') {
-    super(message);
-    this.name = 'GoogleSessionExpiredError';
-  }
-}
-
-type SessionEvent = 'signed_in' | 'signed_out' | 'expired';
-let activeSession: GoogleSessionToken | null = null;
-let expiryTimer: ReturnType<typeof setTimeout> | null = null;
-const listeners = new Set<(ev: SessionEvent) => void>();
-
-const emit = (ev: SessionEvent) => { for (const fn of listeners) fn(ev); };
-const clearExpiryTimer = () => { if (expiryTimer !== null) { clearTimeout(expiryTimer); expiryTimer = null; } };
-
-export const isGoogleSessionExpired = (s: GoogleSessionToken, nowMs: number = Date.now()): boolean => s.expiresAtMs <= nowMs;
-
-function setSessionInternal(next: GoogleSessionToken | null, reason: SessionEvent) {
-  clearExpiryTimer();
-  activeSession = next;
-  if (next) {
-    const msLeft = next.expiresAtMs - Date.now();
-    if (msLeft <= 0) { activeSession = null; emit('expired'); return; }
-    expiryTimer = setTimeout(() => { activeSession = null; expiryTimer = null; emit('expired'); }, msLeft);
-  }
-  emit(reason);
-}
-
-export function __setGoogleSessionForTests(session: GoogleSessionToken | null): void {
-  setSessionInternal(session, session ? 'signed_in' : 'signed_out');
-}
-
-export function onGoogleSessionChange(listener: (ev: SessionEvent) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-
-export function getActiveGoogleSession(nowMs: number = Date.now()): GoogleSessionToken | null {
-  if (!activeSession) return null;
-  if (isGoogleSessionExpired(activeSession, nowMs)) {
-    setSessionInternal(null, 'expired');
-    return null;
-  }
-  return activeSession;
-}
-
-export function signOutGoogleSession(): void {
-  setSessionInternal(null, 'signed_out');
-}
 
 export const hasPublicCloudSyncOAuth = (override = PUBLIC_CLOUD_SYNC_CLIENT_ID): boolean =>
   Boolean(override && override.endsWith('.apps.googleusercontent.com'));
@@ -98,14 +36,15 @@ export function sanitizeStateForCloudSync(state: DashboardState): DashboardState
 const REQUEST_TIMEOUT_MS = 20_000;
 
 export async function googleApiFetch(url: string, accessToken: string, init?: RequestInit): Promise<Response> {
-  if (activeSession && activeSession.accessToken === accessToken && isGoogleSessionExpired(activeSession)) {
-    setSessionInternal(null, 'expired');
+  const session = peekGoogleSession();
+  if (session?.accessToken === accessToken && isGoogleSessionExpired(session)) {
+    setGoogleSession(null, 'expired');
     throw new GoogleSessionExpiredError();
   }
   const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined;
   const resp = await fetch(url, { signal, ...init, headers: { ...(init?.headers || {}), Authorization: `Bearer ${accessToken}` } });
   if (resp.status === 401) {
-    setSessionInternal(null, 'expired');
+    setGoogleSession(null, 'expired');
     throw new GoogleSessionExpiredError();
   }
   return resp;
@@ -150,7 +89,7 @@ export async function requestGoogleOAuthSession(clientId: string, scopes: string
         if (resp.error || !resp.access_token) return reject(new Error(resp.error_description || resp.error || 'Google sign-in cancelled.'));
         // Ends a minute early, so no request leaves with a token that runs out on the way.
         const lifetimeSec = Math.max(60, Number(resp.expires_in ?? 3600) - 60);
-        resolve({ accessToken: resp.access_token, scopes: (resp.scope ?? scopes.join(' ')).split(' '), expiresAtMs: Date.now() + lifetimeSec * 1000, email: null });
+        resolve({ accessToken: resp.access_token, clientId, scopes: (resp.scope ?? scopes.join(' ')).split(' '), expiresAtMs: Date.now() + lifetimeSec * 1000, email: null });
       },
       // Google calls this one instead when its window is blocked or closed.
       error_callback: (err: { type?: string }) =>
@@ -162,7 +101,7 @@ export async function requestGoogleOAuthSession(clientId: string, scopes: string
     const r = await googleApiFetch('https://www.googleapis.com/oauth2/v3/userinfo', token.accessToken);
     if (r.ok) token.email = ((await r.json()) as { email?: string }).email ?? null;
   } catch { /* optional */ }
-  setSessionInternal(token, 'signed_in');
+  setGoogleSession(token, 'signed_in');
   return token;
 }
 

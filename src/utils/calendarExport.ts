@@ -1,58 +1,64 @@
 import { PLAN_TIERS } from '../data/plans';
 import type { DashboardState } from '../types/dashboard';
 import { computeCreditSummary } from './creditLedger';
+import { downloadTextFile } from './importers';
 import { computeNextBillingReset } from './resetTimers';
 
-const fmtIcsDate = (d: Date): string =>
-  `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
+const pad = (n: number) => String(n).padStart(2, '0');
+/** Reminders are whole days on the user's own calendar, so they go by the local date. */
+const icsDate = (d: Date): string => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+const icsText = (text: string): string => text.replace(/[\\;,]/g, (c) => `\\${c}`);
+const daysBefore = (d: Date, days: number): Date => new Date(d.getFullYear(), d.getMonth(), d.getDate() - days);
 
-export function buildPoolDeckIcsCalendar(state: DashboardState, now: Date = new Date()): { icsContent: string; eventCount: number } {
+type CalendarState = Pick<DashboardState, 'selectedTier' | 'billingDayOfMonth' | 'creditTranches'>;
+
+export function buildPoolDeckIcsCalendar(state: CalendarState, now: Date = new Date()): { icsContent: string; eventCount: number } {
   const spec = PLAN_TIERS[state.selectedTier];
-  const nextBill = computeNextBillingReset(state.billingDayOfMonth, now);
-  const claimDay = Math.min(28, state.billingDayOfMonth + 3);
   const events: string[] = [];
-  const addEvent = (uid: string, date: Date, summary: string, desc: string, rrule?: string) => {
-    const dt = fmtIcsDate(date);
-    events.push([
-      'BEGIN:VEVENT',
-      `UID:${uid}@pooldeck`,
-      `DTSTAMP:${fmtIcsDate(now)}T120000Z`,
-      `DTSTART;VALUE=DATE:${dt}`,
-      ...(rrule ? [`RRULE:${rrule}`] : []),
-      `SUMMARY:${summary}`,
-      `DESCRIPTION:${desc}`,
-      'END:VEVENT',
-    ].join('\r\n'));
+  const addEvent = (uid: string, date: Date, summary: string, description: string, rule?: string) =>
+    events.push(
+      [
+        'BEGIN:VEVENT',
+        `UID:${uid}@pooldeck`,
+        `DTSTAMP:${now.toISOString().replace(/[-:]|\.\d+/g, '')}`,
+        `DTSTART;VALUE=DATE:${icsDate(date)}`,
+        ...(rule ? [`RRULE:${rule}`] : []),
+        `SUMMARY:${icsText(summary)}`,
+        `DESCRIPTION:${icsText(description)}`,
+        'END:VEVENT',
+      ].join('\r\n')
+    );
+  /** Repeats on a day every month has. The first date has to match the rule, or calendars show it as an extra event. */
+  const addMonthly = (uid: string, dayOfMonth: number, summary: string, description: string) => {
+    const day = Math.min(28, dayOfMonth);
+    const first = new Date(now.getFullYear(), now.getMonth() + (day < now.getDate() ? 1 : 0), day);
+    addEvent(uid, first, summary, description, `FREQ=MONTHLY;BYMONTHDAY=${day}`);
   };
 
   if (spec.cloudMonthlyCreditUsd > 0) {
-    const claimDate = new Date(nextBill.getFullYear(), nextBill.getMonth(), claimDay);
-    addEvent('claim-cloud', claimDate, `Claim $${spec.cloudMonthlyCreditUsd} Google AI Studio / Cloud Credit`, 'Claim monthly grant so it stacks for 12 months FIFO.', `FREQ=MONTHLY;BYMONTHDAY=${claimDay}`);
+    addMonthly('claim-cloud', state.billingDayOfMonth + 3, `Claim $${spec.cloudMonthlyCreditUsd} Google AI Studio / Cloud Credit`, 'Claim monthly grant so it stacks for 12 months FIFO.');
   }
   if (spec.flowMonthlyCredits > 0) {
-    const sweepDate = new Date(nextBill.getTime() - 3 * 86400_000);
-    addEvent('sweep-flow', sweepDate, 'Spend Expiring Google Flow Credits', `Monthly ${spec.flowMonthlyCredits.toLocaleString()} Flow credits reset in 3 days.`, `FREQ=MONTHLY;BYMONTHDAY=${Math.max(1, Math.min(28, sweepDate.getDate()))}`);
+    const sweepDay = daysBefore(computeNextBillingReset(state.billingDayOfMonth, now), 3).getDate();
+    addMonthly('sweep-flow', sweepDay, 'Spend Expiring Google Flow Credits', `Monthly ${spec.flowMonthlyCredits.toLocaleString()} Flow credits reset in 3 days.`);
   }
-  const vault = computeCreditSummary(state.creditTranches, now);
-  for (const t of vault.sortedTranches) {
-    const rem = Math.max(0, t.grantedUsd - t.spentUsd);
-    if (!t.claimed || rem <= 0) continue;
-    const exp = new Date(t.expiresAt);
-    if (exp.getTime() <= now.getTime()) continue;
-    addEvent(`exp-${t.id}`, new Date(exp.getTime() - 14 * 86400_000), `Expiring Google Cloud Credit ($${rem.toFixed(0)})`, `Tranche ${t.grantMonth} expires ${t.expiresAt.slice(0, 10)}.`);
+  for (const t of computeCreditSummary(state.creditTranches, now).sortedTranches) {
+    const left = t.grantedUsd - t.spentUsd;
+    const expiresAt = new Date(t.expiresAt);
+    if (!t.claimed || left <= 0 || expiresAt <= now) continue;
+    // Two weeks ahead, or today for credits that expire sooner than that.
+    const remindAt = new Date(Math.max(now.getTime(), daysBefore(expiresAt, 14).getTime()));
+    addEvent(`exp-${t.id}`, remindAt, `Expiring Google Cloud Credit ($${left.toFixed(0)})`, `Tranche ${t.grantMonth} expires ${t.expiresAt.slice(0, 10)}.`);
   }
-  addEvent('monthly-review', nextBill, `PoolDeck Monthly ${spec.shortName} Billing Reset`, 'Review subscription ROI and usage balance.', `FREQ=MONTHLY;BYMONTHDAY=${Math.min(28, state.billingDayOfMonth)}`);
+  addMonthly('monthly-review', state.billingDayOfMonth, `PoolDeck Monthly ${spec.shortName} Billing Reset`, 'Review subscription ROI and usage balance.');
 
-  const icsContent = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//PoolDeck//Reset Calendar//EN', ...events, 'END:VCALENDAR'].join('\r\n');
+  const icsContent = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//PoolDeck//Reset Calendar//EN', ...events, 'END:VCALENDAR', ''].join('\r\n');
   return { icsContent, eventCount: events.length };
 }
 
-export function downloadIcsFile(icsContent: string, filename = 'pooldeck-reminders.ics'): void {
-  const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+/** Saves the reminders as a calendar file and returns how many there are. */
+export function downloadReminders(state: CalendarState): number {
+  const { icsContent, eventCount } = buildPoolDeckIcsCalendar(state);
+  downloadTextFile('pooldeck-reminders.ics', icsContent, 'text/calendar;charset=utf-8');
+  return eventCount;
 }
