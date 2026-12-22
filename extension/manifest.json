@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PoolDeck Live Companion",
   "short_name": "PoolDeck",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Read-only live usage observer and toolbar mini-HUD for PoolDeck — syncs Google Flow, AI Studio Billing, Gemini App, Jules, NotebookLM, plus optional Claude.ai and ChatGPT/Codex usage pages with zero backend.",
   "permissions": ["storage", "alarms", "scripting"],
   "host_permissions": [

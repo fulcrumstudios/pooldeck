@@ -35,36 +35,70 @@ function parseRelativeResetIso(text: string, now: Date): string | null {
   return mins > 0 && mins <= 1440 ? new Date(now.getTime() + mins * 60_000).toISOString() : null;
 }
 
-function matchPctWindow(text: string, prefixRe: string, preferRemFirst: boolean): number | undefined {
-  const remRe = new RegExp(`(?:${prefixRe})[\\s\\S]{0,140}?(\\d{1,3})\\s*%\\s*(?:remaining|left)\\b`, 'i');
-  const usedRe = new RegExp(`(?:${prefixRe})[\\s\\S]{0,140}?(\\d{1,3})\\s*%\\s*used\\b`, 'i');
-  const order = preferRemFirst ? [[remRe, false], [usedRe, true]] as const : [[usedRe, true], [remRe, false]] as const;
-  for (const [re, isUsed] of order) {
-    const m = text.match(re);
-    if (m) return clamp(isUsed ? 100 - Number.parseInt(m[1], 10) : Number.parseInt(m[1], 10), 0, 100);
+/** "until 3:45 PM", read as the next time the clock shows that. Half a day ahead or more means the notice is an old one. */
+function parseClockResetIso(text: string, now: Date): string | null {
+  const m = text.match(/(?:until|resets?\s+at|again\s+at)\s+(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b/i);
+  if (!m) return null;
+  const at = new Date(now);
+  at.setHours((Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0), Number(m[2] ?? 0), 0, 0);
+  if (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1);
+  return at.getTime() - now.getTime() < 12 * 3600_000 ? at.toISOString() : null;
+}
+
+interface QuotaWindow { remainingPct?: number; resetAt?: string | null; }
+
+/** Reads what the page says under a window's heading, up to the heading of the other window. */
+function readWindow(text: string, heading: string, otherHeading: string, now: Date): QuotaWindow {
+  for (const found of text.matchAll(new RegExp(heading, 'gi'))) {
+    const start = found.index + found[0].length;
+    const [section] = text.slice(start, start + 220).split(new RegExp(otherHeading, 'i'));
+    const pct = section.match(/(\d{1,3})\s*%\s*(used|remaining|left)\b/i);
+    if (pct) {
+      const shown = clamp(Number.parseInt(pct[1], 10), 0, 100);
+      return { remainingPct: pct[2].toLowerCase() === 'used' ? 100 - shown : shown, resetAt: parseRelativeResetIso(section, now) };
+    }
   }
-  return undefined;
+  return {};
+}
+
+const FLOW_CREDITS = '(?:google\\s+flow|flow|ai)\\s+credits?';
+/** Only numbers the page calls Flow or AI credits, or says are left. A bare "100 credits" is the price of a clip. */
+const FLOW_BALANCES = [
+  new RegExp(`(?<![\\d.,])([\\d,]{1,7})\\s*${FLOW_CREDITS}\\b`, 'gi'),
+  /(?<![\d.,])([\d,]{1,7})\s*credits?\s+(?:remaining|left|available)\b/gi,
+  /\b(?:have|balance(?:\s+of)?|remaining|left|available)\s*:?\s*([\d,]{1,7})\s*credits?\b/gi,
+  new RegExp(`\\b(?:${FLOW_CREDITS}|credits?)(?:\\s+(?:remaining|left|available|balance))?\\s*[:\\-]\\s*([\\d,]{1,7})\\b`, 'gi'),
+];
+const PRICE_OR_OFFER_BEFORE = /\b(?:costs?|us(?:e|es|ing)|spends?|needs?|requires?|get|buy|add|top\s*-?\s*up|up\s+to|includes?|upgrade\b[^·|\n]*)\s*[:+]?\s*$/i;
+const PRICE_OR_OFFER_AFTER = /^\s*(?:\/|per\b|each\b|every\b|an?\s+month|monthly|for\s+[$€£])/i;
+
+function readFlowBalance(text: string): number | null {
+  for (const re of FLOW_BALANCES) {
+    for (const m of text.matchAll(re)) {
+      const isPriceOrOffer = PRICE_OR_OFFER_BEFORE.test(text.slice(Math.max(0, m.index - 60), m.index)) || PRICE_OR_OFFER_AFTER.test(text.slice(m.index + m[0].length));
+      const credits = parseIntFmt(m[1]);
+      if (!isPriceOrOffer && credits !== null && credits <= 250_000) return credits;
+    }
+  }
+  return null;
 }
 
 export function parseFlowPageText(rawText: string, now: Date = new Date(), surfaceHost = 'flow.google.com'): ExtensionPoolObservation | null {
   const text = rawText.slice(0, 40_000);
   if (!text.trim()) return null;
   const renew = text.match(/(?:renews?|resets?)\s+(?:on\s+)?([A-Z][a-z]{2,8}\s+\d{1,2}(?:\s+at\s+\d{1,2}:\d{2}\s*(?:AM|PM))?)/i);
-  const ratio = text.match(/\b([\d,]{1,7})\s*(?:\/|of)\s*([\d,]{2,7})\s*(?:google\s+flow\s+|flow\s+|ai\s+)?credits?\b/i);
+  const resetHintText = renew ? `Resets ${renew[1]}` : undefined;
+  const ratio = text.match(/(?<![\d.,])([\d,]{1,7})\s*(?:\/|of)\s*([\d,]{2,7})\s*(?:google\s+flow\s+|flow\s+|ai\s+)?credits?(\s+(?:used|spent))?\b/i);
   if (ratio) {
-    const remaining = parseIntFmt(ratio[1]), limit = parseIntFmt(ratio[2]);
-    if (remaining !== null && limit !== null && limit >= 100 && limit <= 250_000 && remaining >= 0 && remaining <= limit) {
-      return { poolId: 'google-flow', capturedAt: now.toISOString(), surfaceHost, confidence: 'high', remaining, limit, used: Math.max(0, limit - remaining), resetHintText: renew ? `Resets ${renew[1]}` : undefined, summary: `${remaining.toLocaleString()} / ${limit.toLocaleString()} Flow credits left` };
+    const first = parseIntFmt(ratio[1]), limit = parseIntFmt(ratio[2]);
+    if (first !== null && limit !== null && limit >= 100 && limit <= 250_000 && first <= limit) {
+      const remaining = ratio[3] ? limit - first : first;
+      return { poolId: 'google-flow', capturedAt: now.toISOString(), surfaceHost, confidence: 'high', remaining, limit, used: limit - remaining, resetHintText, summary: `${remaining.toLocaleString()} / ${limit.toLocaleString()} Flow credits left` };
     }
   }
-  for (const re of [/\b([\d,]{2,7})\s*(?:google\s+flow\s+|flow\s+|ai\s+)?credits?(?:\s+(?:remaining|left|available))?\b/i, /\b(?:google\s+flow\s+|flow\s+|ai\s+)?credits?\s*[:\-]\s*([\d,]{2,7})\b/i]) {
-    const m = text.match(re);
-    const remaining = m ? parseIntFmt(m[1]) : null;
-    if (remaining !== null && remaining >= 0 && remaining <= 250_000) {
-      return { poolId: 'google-flow', capturedAt: now.toISOString(), surfaceHost, confidence: 'high', remaining, resetHintText: renew ? `Resets ${renew[1]}` : undefined, summary: `${remaining.toLocaleString()} Flow credits remaining` };
-    }
-  }
-  return null;
+  const remaining = readFlowBalance(text);
+  if (remaining === null) return null;
+  return { poolId: 'google-flow', capturedAt: now.toISOString(), surfaceHost, confidence: 'high', remaining, resetHintText, summary: `${remaining.toLocaleString()} Flow credits remaining` };
 }
 
 export function parseAiStudioBillingPageText(rawText: string, now: Date = new Date()): ExtensionPoolObservation | null {
@@ -103,7 +137,7 @@ export function parseGeminiAppPageText(rawText: string, now: Date = new Date()):
   const tierHint = tierMatch ? `Google AI ${tierMatch[1]}` : undefined;
   if (/(?:you(?:'|’)ve\s+reached\s+(?:your\s+)?(?:usage\s+)?limit|limit\s+reached\s+until|temporarily\s+limited|switch\s+to\s+another\s+model\s+until)/i.test(text)) {
     const hint = text.match(/(?:until|resets?\s+(?:at|in))\s+([0-9]{1,2}(?::[0-9]{2})?\s*(?:AM|PM|h|hr|min)[^\n.]{0,18})/i)?.[0].trim();
-    return { poolId: 'gemini-app', capturedAt: now.toISOString(), surfaceHost: 'gemini.google.com', confidence: 'high', primaryRemainingPct: 0, exactPrimaryResetAt: parseRelativeResetIso(text, now), resetHintText: hint ?? 'Cooldown active', tierHint, summary: hint ? `Gemini App 5h limit reached (${hint})` : 'Gemini App 5h limit reached' };
+    return { poolId: 'gemini-app', capturedAt: now.toISOString(), surfaceHost: 'gemini.google.com', confidence: 'high', primaryRemainingPct: 0, exactPrimaryResetAt: parseRelativeResetIso(text, now) ?? parseClockResetIso(text, now), resetHintText: hint ?? 'Cooldown active', tierHint, summary: hint ? `Gemini App 5h limit reached (${hint})` : 'Gemini App 5h limit reached' };
   }
   const pctMatch = text.match(/(?:five\s*hour|5\s*-?\s*hour|daily|usage)\s+limit\s+remaining[^\d]{0,20}(\d{1,3})%/i);
   if (!pctMatch) return null;
@@ -155,18 +189,30 @@ export function parseNotebookLmPageText(rawText: string, now: Date = new Date())
   return null;
 }
 
+/** Both windows of a usage page. One the page does not show stays unknown; reaching the limit empties the 5-hour one. */
+function readUsagePage(text: string, fiveHourHeading: string, weeklyHeading: string, hitWall: boolean, now: Date) {
+  const fiveHour = readWindow(text, fiveHourHeading, weeklyHeading, now);
+  const isEmpty = fiveHour.remainingPct === undefined && hitWall;
+  return {
+    primary: isEmpty ? 0 : fiveHour.remainingPct,
+    weekly: readWindow(text, weeklyHeading, fiveHourHeading, now).remainingPct,
+    exactPrimaryResetAt: isEmpty ? parseRelativeResetIso(text, now) : fiveHour.resetAt,
+  };
+}
+
 export function parseClaudeUsagePageText(rawText: string, now: Date = new Date()): ExtensionPoolObservation | null {
   const text = rawText.slice(0, 40_000);
   if (!text.trim()) return null;
   const tierMatch = text.match(/\bClaude\s+(Max\s*(?:20x|5x)|Pro|Ultra)\b/i);
   const tierHint = tierMatch ? `Claude ${tierMatch[1].replace(/\s+/g, ' ')}` : undefined;
   const hitWall = /(?:you(?:'|’)ve\s+reached\s+your\s+(?:session|usage|claude)\s+limit|message\s+limit\s+reached|usage\s+limit\s+reached)/i.test(text);
-  const primary = matchPctWindow(text, 'current\\s+session|5\\s*-?\\s*hour(?:\\s+limit)?|session\\s+limit', false) ?? (hitWall ? 0 : undefined);
-  const weekly = matchPctWindow(text, 'weekly\\s+(?:limits?|usage)|all\\s+models|7\\s*-?\\s*day(?:\\s+limit)?', false);
+  const session = 'current\\s+session|5\\s*-?\\s*hour(?:\\s+limit)?|session\\s+limit';
+  const week = 'weekly\\s+(?:limits?|usage)|all\\s+models|7\\s*-?\\s*day(?:\\s+limit)?';
+  const { primary, weekly, exactPrimaryResetAt } = readUsagePage(text, session, week, hitWall, now);
   if (primary === undefined && weekly === undefined) return null;
   const resetHint = text.match(/resets?\s+(?:in\s+\d+\s*(?:hr|h|hour|min|m)[^\n.]{0,20}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^\n.]{0,24}|\d{1,2}:\d{2}\s*(?:AM|PM))/i)?.[0].trim();
   const parts = [primary !== undefined ? `${primary}% 5h left` : '', weekly !== undefined ? `${weekly}% wk left` : ''].filter(Boolean);
-  return { poolId: 'claude-code', capturedAt: now.toISOString(), surfaceHost: 'claude.ai', confidence: 'high', primaryRemainingPct: primary ?? weekly, weeklyRemainingPct: weekly, exactPrimaryResetAt: parseRelativeResetIso(text, now), resetHintText: resetHint, tierHint, summary: `Claude.ai: ${parts.join(' · ')}` };
+  return { poolId: 'claude-code', capturedAt: now.toISOString(), surfaceHost: 'claude.ai', confidence: 'high', primaryRemainingPct: primary, weeklyRemainingPct: weekly, exactPrimaryResetAt, resetHintText: resetHint, tierHint, summary: `Claude.ai: ${parts.join(' · ')}` };
 }
 
 export function parseChatGptUsagePageText(rawText: string, now: Date = new Date()): ExtensionPoolObservation | null {
@@ -175,12 +221,13 @@ export function parseChatGptUsagePageText(rawText: string, now: Date = new Date(
   const tierMatch = text.match(/\bChatGPT\s+(Pro|Plus|Team)\b/i);
   const tierHint = tierMatch ? `ChatGPT ${tierMatch[1]}` : undefined;
   const hitWall = /(?:you(?:'|’)ve\s+reached\s+(?:your\s+)?(?:codex|usage|message)\s+limit|usage\s+limit\s+reached)/i.test(text);
-  const primary = matchPctWindow(text, '5\\s*-?\\s*hour(?:\\s+usage)?(?:\\s+limit)?|session\\s+limit', true) ?? (hitWall ? 0 : undefined);
-  const weekly = matchPctWindow(text, 'weekly(?:\\s+usage)?(?:\\s+limit)?|7\\s*-?\\s*day(?:\\s+limit)?', true);
+  const fiveHours = '5\\s*-?\\s*hour(?:\\s+usage)?(?:\\s+limit)?|session\\s+limit';
+  const week = 'weekly(?:\\s+usage)?(?:\\s+limit)?|7\\s*-?\\s*day(?:\\s+limit)?';
+  const { primary, weekly, exactPrimaryResetAt } = readUsagePage(text, fiveHours, week, hitWall, now);
   if (primary === undefined && weekly === undefined) return null;
   const resetHint = text.match(/resets?\s+(?:in\s+\d+\s*(?:hr|h|hour|min|m)[^\n.]{0,20}|on\s+[A-Z][a-z]{2,8}\s+\d{1,2})/i)?.[0].trim();
   const parts = [primary !== undefined ? `${primary}% 5h left` : '', weekly !== undefined ? `${weekly}% wk left` : ''].filter(Boolean);
-  return { poolId: 'openai-codex', capturedAt: now.toISOString(), surfaceHost: 'chatgpt.com', confidence: 'high', primaryRemainingPct: primary ?? weekly, weeklyRemainingPct: weekly, exactPrimaryResetAt: parseRelativeResetIso(text, now), resetHintText: resetHint, tierHint, summary: `ChatGPT / Codex: ${parts.join(' · ')}` };
+  return { poolId: 'openai-codex', capturedAt: now.toISOString(), surfaceHost: 'chatgpt.com', confidence: 'high', primaryRemainingPct: primary, weeklyRemainingPct: weekly, exactPrimaryResetAt, resetHintText: resetHint, tierHint, summary: `ChatGPT / Codex: ${parts.join(' · ')}` };
 }
 
 export function parseSurfaceText(hostname: string, rawText: string, now: Date = new Date()): ExtensionPoolObservation | null {
