@@ -4,10 +4,9 @@
  * kills full child process trees on timeout, and stores workflows outside git in `~/.pooldeck/workflows.json`.
  */
 import { execFile, spawn } from 'node:child_process';
-import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { writeJsonFileAtomic } from './atomicJson.mjs';
+import { readJsonForUpdate, readJsonOrNull, withFileLock, writeFileAtomicUnlocked } from './atomicJson.mjs';
 import { readTelemetryState } from './telemetryStore.mjs';
 
 const AGY_BIN = process.platform === 'win32' ? 'agy.exe' : 'agy';
@@ -16,7 +15,7 @@ const CLAUDE_BIN = process.platform === 'win32' ? 'claude.cmd' : 'claude';
 const MAX_SNAPSHOTS = 10;
 const AVAIL_TTL_MS = 60_000;
 const METERED_API_KEY_VARS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'];
-const VALID_AGENTS = new Set(['antigravity_gemini', 'antigravity_claude', 'claude_code', 'codex_astra', 'google_flow', 'cloud_api', 'gemini_cli', 'notebooklm', 'gemini_app']);
+const VALID_AGENTS = new Set(['antigravity_gemini', 'antigravity_claude', 'claude_code', 'codex_astra', 'google_flow', 'google_colab', 'cloud_api', 'gemini_cli', 'notebooklm', 'gemini_app']);
 
 let availCache = null;
 
@@ -59,8 +58,10 @@ export function spawnStaticCli(bin, staticArgs, { stdinText = null, timeoutMs = 
       finish(new Error(`${bin} timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
 
-    child.stdout.on('data', (d) => { if (stdout.length < 4 * 1024 * 1024) stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { if (stderr.length < 512 * 1024) stderr += d.toString('utf8'); });
+    // Decode as a stream: a multi-byte character can straddle two chunks.
+    child.stdout.setEncoding('utf8').on('data', (text) => { if (stdout.length < 4 * 1024 * 1024) stdout += text; });
+    child.stderr.setEncoding('utf8').on('data', (text) => { if (stderr.length < 512 * 1024) stderr += text; });
+    child.stdin.on('error', () => {}); // a CLI that exits before reading its prompt; `close` reports why
     child.on('error', (err) => finish(err));
     child.on('close', (code) => {
       if (code !== 0) {
@@ -77,48 +78,57 @@ export function spawnStaticCli(bin, staticArgs, { stdinText = null, timeoutMs = 
 export const getWorkflowsStorePath = () =>
   process.env.POOLDECK_WORKFLOWS_FILE?.trim() ? path.resolve(process.env.POOLDECK_WORKFLOWS_FILE.trim()) : path.join(os.homedir(), '.pooldeck', 'workflows.json');
 
+const asArray = (value) => (Array.isArray(value) ? value : []);
+
+const hydrateWorkflowsStore = (stored) => ({
+  version: 1,
+  updatedAt: stored?.updatedAt || new Date().toISOString(),
+  workflows: asArray(stored?.workflows),
+  toolRadar: asArray(stored?.toolRadar),
+  councilSessions: asArray(stored?.councilSessions).slice(0, 5),
+  snapshots: asArray(stored?.snapshots).slice(0, MAX_SNAPSHOTS),
+});
+
 export async function readWorkflowsStore(filePath = getWorkflowsStorePath()) {
-  try {
-    const p = JSON.parse(await fs.readFile(filePath, 'utf8'));
-    return {
-      version: 1,
-      updatedAt: p.updatedAt || new Date().toISOString(),
-      workflows: Array.isArray(p.workflows) ? p.workflows : [],
-      toolRadar: Array.isArray(p.toolRadar) ? p.toolRadar : [],
-      councilSessions: Array.isArray(p.councilSessions) ? p.councilSessions.slice(0, 5) : [],
-      snapshots: Array.isArray(p.snapshots) ? p.snapshots.slice(0, MAX_SNAPSHOTS) : [],
-    };
-  } catch {
-    return { version: 1, updatedAt: new Date().toISOString(), workflows: [], toolRadar: [], councilSessions: [], snapshots: [] };
-  }
+  return hydrateWorkflowsStore(await readJsonOrNull(filePath));
 }
 
-export async function writeWorkflowsStore(patch, summary = 'Updated PoolDeck living workflows', filePath = getWorkflowsStorePath()) {
-  const cur = await readWorkflowsStore(filePath);
-  const nowIso = new Date().toISOString();
-  const snapshots = Array.isArray(patch.workflows) && cur.workflows.length > 0
-    ? [{ savedAt: nowIso, summary: String(summary).slice(0, 120), workflows: cur.workflows }, ...cur.snapshots].slice(0, MAX_SNAPSHOTS)
-    : cur.snapshots;
-  const next = {
-    version: 1,
-    updatedAt: nowIso,
-    workflows: Array.isArray(patch.workflows) ? patch.workflows.slice(0, 16) : cur.workflows,
-    toolRadar: Array.isArray(patch.toolRadar) ? patch.toolRadar.slice(0, 24) : cur.toolRadar,
-    councilSessions: Array.isArray(patch.councilSessions) ? patch.councilSessions.slice(0, 5) : cur.councilSessions,
-    snapshots,
-  };
-  await writeJsonFileAtomic(filePath, next);
-  return next;
-}
+/** Locked read-modify-write; `change(current)` returns the fields to replace, or `null` to leave the file alone. */
+const updateWorkflowsStore = (filePath, change) =>
+  withFileLock(filePath, async () => {
+    const current = hydrateWorkflowsStore(await readJsonForUpdate(filePath));
+    const patch = change(current);
+    if (!patch) return current;
+    const next = { ...current, ...patch, updatedAt: new Date().toISOString() };
+    await writeFileAtomicUnlocked(filePath, JSON.stringify(next, null, 2));
+    return next;
+  });
+
+export const writeWorkflowsStore = (patch, summary = 'Updated PoolDeck living workflows', filePath = getWorkflowsStorePath()) =>
+  updateWorkflowsStore(filePath, (current) => {
+    const fields = {};
+    if (Array.isArray(patch.toolRadar)) fields.toolRadar = patch.toolRadar.slice(0, 24);
+    if (Array.isArray(patch.workflows)) {
+      fields.workflows = patch.workflows.slice(0, 16);
+      if (current.workflows.length > 0) {
+        const snapshot = { savedAt: new Date().toISOString(), summary: String(summary).slice(0, 120), workflows: current.workflows };
+        fields.snapshots = [snapshot, ...current.snapshots].slice(0, MAX_SNAPSHOTS);
+      }
+    }
+    return fields;
+  });
 
 export async function rollbackWorkflowsStore(filePath = getWorkflowsStorePath()) {
-  const cur = await readWorkflowsStore(filePath);
-  if (cur.snapshots.length === 0) return { ok: false, store: cur };
-  const [latest, ...rest] = cur.snapshots;
-  const next = { ...cur, updatedAt: new Date().toISOString(), workflows: latest.workflows, snapshots: rest };
-  await writeJsonFileAtomic(filePath, next);
-  return { ok: true, restoredSummary: latest.summary, store: next };
+  let restored = null;
+  const store = await updateWorkflowsStore(filePath, ({ snapshots: [latest, ...rest] }) => {
+    restored = latest;
+    return latest ? { workflows: latest.workflows, snapshots: rest } : null;
+  });
+  return restored ? { ok: true, restoredSummary: restored.summary, store } : { ok: false, store };
 }
+
+const recordCouncilSession = (session) =>
+  updateWorkflowsStore(getWorkflowsStorePath(), (current) => ({ councilSessions: [session, ...current.councilSessions].slice(0, 5) }));
 
 async function checkBinVersion(bin) {
   try {
@@ -132,8 +142,9 @@ async function checkBinVersion(bin) {
 export async function inspectCouncilAvailability({ force = false } = {}) {
   if (!force && availCache && Date.now() - availCache.at < AVAIL_TTL_MS) return availCache.res;
   const [agy, codex, claude, state] = await Promise.all([checkBinVersion(AGY_BIN), checkBinVersion(CODEX_BIN), checkBinVersion(CLAUDE_BIN), readTelemetryState()]);
-  const partner = state?.pools?.['antigravity-partner'];
-  const agy3pOpen = agy.installed && (partner?.weeklyRemainingPct ?? 100) > 5 && (partner?.primaryRemainingPct ?? 100) > 5;
+  const partner = state.pools['antigravity-partner'];
+  const partnerFlagged = Boolean(state.poolFlags['antigravity-partner']?.depleted);
+  const agy3pOpen = agy.installed && !partnerFlagged && (partner?.weeklyRemainingPct ?? 100) > 5 && (partner?.primaryRemainingPct ?? 100) > 5;
   const res = {
     checkedAt: new Date().toISOString(),
     clis: { agy, codex, claude },
@@ -191,9 +202,9 @@ function normalizeSeatOutput(seatMeta, rawText, durationMs, quotaSourceNote) {
     return { take: { ...seatMeta, status: 'ok', durationMs, quotaSourceNote, headlineTake: String(rawText || '').replace(/\s+/g, ' ').trim().slice(0, 280) || 'Completed council review.' }, proposals: [] };
   }
   const proposals = [];
-  for (const wf of (Array.isArray(parsed.workflowProposals) ? parsed.workflowProposals : []).slice(0, 2)) {
+  for (const wf of asArray(parsed.workflowProposals).slice(0, 2)) {
     if (!wf || typeof wf.title !== 'string') continue;
-    const steps = (Array.isArray(wf.steps) ? wf.steps : []).slice(0, 5).map((s, idx) => ({
+    const steps = asArray(wf.steps).slice(0, 5).map((s, idx) => ({
       id: `step-${idx + 1}-${Date.now().toString(36)}`,
       phase: String(s?.phase || `Step ${idx + 1}`).slice(0, 60),
       preferredAgent: VALID_AGENTS.has(s?.preferredAgent) ? s.preferredAgent : 'antigravity_gemini',
@@ -223,7 +234,7 @@ function normalizeSeatOutput(seatMeta, rawText, durationMs, quotaSourceNote) {
       });
     }
   }
-  for (const t of (Array.isArray(parsed.emergingToolsToAdopt) ? parsed.emergingToolsToAdopt : []).slice(0, 2)) {
+  for (const t of asArray(parsed.emergingToolsToAdopt).slice(0, 2)) {
     if (!t || typeof t.name !== 'string') continue;
     proposals.push({
       id: `council-tool-${seatMeta.seatId}-${Date.now().toString(36)}-${proposals.length}`,
@@ -273,27 +284,28 @@ const SEAT_SPECS = {
   },
 };
 
-export async function runHighEffortCouncil({ focusTopic = '', includeWebResearch = false, seats = ['gemini_neon', 'codex_astra', 'claude_opus'], contextSummary = '' } = {}) {
-  const availability = await inspectCouncilAvailability({ force: true });
-  const wanted = Array.isArray(seats) && seats.length > 0 ? seats : ['gemini_neon'];
+/** Each seat spends real subscription quota, so every known seat runs at most once. */
+function resolveSeats(requested) {
+  const known = [...new Set(requested)].filter((id) => Object.hasOwn(SEAT_SPECS, id));
+  return requested.length === 0 ? ['gemini_neon'] : known;
+}
 
-  const results = (
-    await Promise.all(
-      wanted.map(async (seatId) => {
-        const spec = SEAT_SPECS[seatId];
-        if (!spec) return null;
-        const startMs = Date.now();
-        if (!availability.seats[seatId]?.available) return { take: { ...spec.meta, status: 'skipped', headlineTake: spec.missing }, proposals: [] };
-        try {
-          const prompt = buildSeatPrompt({ ...spec.meta, focusTopic, includeWebResearch, contextSummary });
-          const { raw, note } = await spec.run(prompt, includeWebResearch, availability);
-          return normalizeSeatOutput(spec.meta, raw, Date.now() - startMs, note);
-        } catch (err) {
-          return { take: { ...spec.meta, status: 'error', durationMs: Date.now() - startMs, headlineTake: `${spec.meta.modelName} seat failed during run.`, errorMessage: err instanceof Error ? err.message : String(err) }, proposals: [] };
-        }
-      })
-    )
-  ).filter(Boolean);
+export async function runHighEffortCouncil({ focusTopic = '', includeWebResearch = false, seats = Object.keys(SEAT_SPECS), contextSummary = '' } = {}) {
+  const availability = await inspectCouncilAvailability({ force: true });
+  const results = await Promise.all(
+    resolveSeats(seats).map(async (seatId) => {
+      const spec = SEAT_SPECS[seatId];
+      const startMs = Date.now();
+      if (!availability.seats[seatId]?.available) return { take: { ...spec.meta, status: 'skipped', headlineTake: spec.missing }, proposals: [] };
+      try {
+        const prompt = buildSeatPrompt({ ...spec.meta, focusTopic, includeWebResearch, contextSummary });
+        const { raw, note } = await spec.run(prompt, includeWebResearch, availability);
+        return normalizeSeatOutput(spec.meta, raw, Date.now() - startMs, note);
+      } catch (err) {
+        return { take: { ...spec.meta, status: 'error', durationMs: Date.now() - startMs, headlineTake: `${spec.meta.modelName} seat failed during run.`, errorMessage: err instanceof Error ? err.message : String(err) }, proposals: [] };
+      }
+    })
+  );
 
   const seatsOut = results.map((r) => r.take);
   const proposalsOut = results.flatMap((r) => r.proposals).slice(0, 8);
@@ -308,7 +320,6 @@ export async function runHighEffortCouncil({ focusTopic = '', includeWebResearch
     consensusSummary: okCount > 0 ? `${okCount} high-effort model(s) completed review and generated ${proposalsOut.length} proposal(s).` : 'No council seats succeeded — check CLI sign-in or quota.',
     proposals: proposalsOut,
   };
-  const store = await readWorkflowsStore();
-  await writeWorkflowsStore({ councilSessions: [session, ...store.councilSessions].slice(0, 5) }, `Council session (${okCount} seats)`);
+  await recordCouncilSession(session);
   return session;
 }

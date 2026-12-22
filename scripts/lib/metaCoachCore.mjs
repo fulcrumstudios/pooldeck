@@ -5,13 +5,18 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { writeFileAtomic, writeJsonFileAtomic } from './atomicJson.mjs';
+import { readTailUtf8 } from '../providers/fileTailCache.mjs';
+import { readJsonForUpdate, readJsonOrNull, withFileLock, writeFileAtomicUnlocked, writeJsonFileAtomic } from './atomicJson.mjs';
 
 const MAX_PLAYBOOK_BYTES = 6 * 1024;
 const MAX_SNAPSHOTS = 10;
 const MIN_EXPLORATION_RATE = 0.2;
 const MAX_STEP_DELTA = 0.1;
+/** Holds more than the 500 events a review looks at, so an ever-growing ledger never slows one down. */
+const LEDGER_TAIL_BYTES = 512 * 1024;
 const VALID_EVENTS = new Set(['impression', 'copied', 'edited', 'launched', 'completed', 'snoozed', 'dismissed']);
+const WEIGHT_FIELD_BY_KIND = { archetype_weight: 'archetypeWeights', agent_weight: 'agentWeights' };
+const WEIGHT_KEY_RE = /^[a-z][a-z0-9_-]{0,39}$/i;
 
 export const getPoolDeckHomeDir = () => (process.env.POOLDECK_HOME?.trim() ? path.resolve(process.env.POOLDECK_HOME.trim()) : path.join(os.homedir(), '.pooldeck'));
 export const getOutcomeLedgerPath = (baseDir = getPoolDeckHomeDir()) => path.join(baseDir, 'prompt-outcomes.jsonl');
@@ -71,59 +76,63 @@ export async function appendOutcomeEvent(rawEvent, baseDir = getPoolDeckHomeDir(
 }
 
 export async function readOutcomeEvents(baseDir = getPoolDeckHomeDir(), limit = 500) {
-  try {
-    const raw = await fs.readFile(getOutcomeLedgerPath(baseDir), 'utf8');
-    const events = [];
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const parsed = sanitizeOutcomeEvent(JSON.parse(line));
-        if (parsed) events.push(parsed);
-      } catch { /* partial line */ }
-    }
-    return events.slice(-limit);
-  } catch {
-    return [];
+  const filePath = getOutcomeLedgerPath(baseDir);
+  const size = await fs.stat(filePath).then((st) => st.size, () => 0);
+  const events = [];
+  for (const line of (await readTailUtf8(filePath, size, LEDGER_TAIL_BYTES)).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = sanitizeOutcomeEvent(JSON.parse(line));
+      if (parsed) events.push(parsed);
+    } catch { /* partial line */ }
   }
+  return events.slice(-limit);
 }
 
+const hydratePolicy = (stored) => ({
+  ...createDefaultPlaybookPolicy(),
+  ...stored,
+  explorationRate: Math.max(MIN_EXPLORATION_RATE, Number(stored?.explorationRate) || MIN_EXPLORATION_RATE),
+});
+
 export async function readPlaybookPolicy(baseDir = getPoolDeckHomeDir()) {
-  try {
-    const parsed = JSON.parse(await fs.readFile(getPlaybookOverridesPath(baseDir), 'utf8'));
-    return { ...createDefaultPlaybookPolicy(), ...parsed, explorationRate: Math.max(MIN_EXPLORATION_RATE, Number(parsed?.explorationRate) || MIN_EXPLORATION_RATE) };
-  } catch {
-    return createDefaultPlaybookPolicy();
-  }
+  return hydratePolicy(await readJsonOrNull(getPlaybookOverridesPath(baseDir)));
 }
 
 export async function readPolicySnapshots(baseDir = getPoolDeckHomeDir()) {
-  try {
-    const parsed = JSON.parse(await fs.readFile(getPolicySnapshotsPath(baseDir), 'utf8'));
-    return Array.isArray(parsed) ? parsed.slice(0, MAX_SNAPSHOTS) : [];
-  } catch {
-    return [];
-  }
+  const stored = await readJsonOrNull(getPolicySnapshotsPath(baseDir));
+  return Array.isArray(stored) ? stored.slice(0, MAX_SNAPSHOTS) : [];
 }
 
-export async function writePlaybookPolicyBounded(policy, summary = 'Policy update', baseDir = getPoolDeckHomeDir()) {
-  const safePolicy = { ...createDefaultPlaybookPolicy(), ...policy, explorationRate: Math.max(MIN_EXPLORATION_RATE, Number(policy?.explorationRate) || MIN_EXPLORATION_RATE), updatedAt: new Date().toISOString() };
-  const serialized = JSON.stringify(safePolicy, null, 2);
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_PLAYBOOK_BYTES) throw new Error(`Playbook policy exceeds strict ${MAX_PLAYBOOK_BYTES} byte budget.`);
+/** Applies one reviewed proposal and keeps the policy it replaces as the newest rollback snapshot. */
+export function applyPatchProposal(proposal, baseDir = getPoolDeckHomeDir()) {
+  const policyPath = getPlaybookOverridesPath(baseDir);
+  return withFileLock(policyPath, async () => {
+    const previous = hydratePolicy(await readJsonForUpdate(policyPath));
+    const policy = applyPatchProposalToPolicy(previous, proposal);
+    const serialized = JSON.stringify(policy, null, 2);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_PLAYBOOK_BYTES) throw new Error(`Playbook policy exceeds strict ${MAX_PLAYBOOK_BYTES} byte budget.`);
 
-  await fs.mkdir(baseDir, { recursive: true });
-  const [prev, snapshots] = await Promise.all([readPlaybookPolicy(baseDir), readPolicySnapshots(baseDir)]);
-  const nextSnapshots = [{ version: prev.version, savedAt: new Date().toISOString(), summary: summary.slice(0, 140), policy: prev }, ...snapshots].slice(0, MAX_SNAPSHOTS);
-  await Promise.all([writeJsonFileAtomic(getPolicySnapshotsPath(baseDir), nextSnapshots), writeFileAtomic(getPlaybookOverridesPath(baseDir), serialized)]);
-  return { policy: safePolicy, snapshots: nextSnapshots };
+    const summary = String(proposal.reason || 'Applied Meta Coach patch').slice(0, 140);
+    const snapshots = [{ version: previous.version, savedAt: policy.updatedAt, summary, policy: previous }, ...(await readPolicySnapshots(baseDir))].slice(0, MAX_SNAPSHOTS);
+    await writeJsonFileAtomic(getPolicySnapshotsPath(baseDir), snapshots);
+    await writeFileAtomicUnlocked(policyPath, serialized);
+    return { policy, snapshots };
+  });
 }
 
-export async function rollbackPlaybookPolicy(targetVersion, baseDir = getPoolDeckHomeDir()) {
-  const snapshots = await readPolicySnapshots(baseDir);
-  const match = typeof targetVersion === 'number' ? snapshots.find((s) => s.version === targetVersion) : snapshots[0];
-  if (!match?.policy) throw new Error('No policy snapshot available to roll back to.');
-  const restored = { ...match.policy, updatedAt: new Date().toISOString() };
-  await writeJsonFileAtomic(getPlaybookOverridesPath(baseDir), restored);
-  return { policy: restored, restoredFromVersion: match.version };
+/** Restores a snapshot and uses it up, as the web app does, so that repeated rollbacks keep stepping back. */
+export function rollbackPlaybookPolicy(targetVersion, baseDir = getPoolDeckHomeDir()) {
+  const policyPath = getPlaybookOverridesPath(baseDir);
+  return withFileLock(policyPath, async () => {
+    const snapshots = await readPolicySnapshots(baseDir);
+    const match = typeof targetVersion === 'number' ? snapshots.find((s) => s?.version === targetVersion) : snapshots[0];
+    if (!match?.policy) throw new Error('No policy snapshot available to roll back to.');
+    const restored = { ...match.policy, updatedAt: new Date().toISOString() };
+    await writeFileAtomicUnlocked(policyPath, JSON.stringify(restored, null, 2));
+    await writeJsonFileAtomic(getPolicySnapshotsPath(baseDir), snapshots.filter((s) => s !== match));
+    return { policy: restored, restoredFromVersion: match.version };
+  });
 }
 
 export function runMetaCoachAnalysis(events, currentPolicy, nowMs = Date.now()) {
@@ -152,7 +161,7 @@ export function runMetaCoachAnalysis(events, currentPolicy, nowMs = Date.now()) 
       if (['google-flow', 'openai-codex', 'antigravity-partner'].includes(evt.targetPoolId)) expiringPoolMovesCompleted += 1;
     } else if (evt.event === 'dismissed') {
       dismissedCount += 1; aStat.dismissed += 1; agStat.dismissed += 1;
-      if (evt.reason && evt.reason in dismissReasonCounts) dismissReasonCounts[evt.reason] += 1;
+      if (Object.hasOwn(dismissReasonCounts, evt.reason ?? '')) dismissReasonCounts[evt.reason] += 1;
       if (evt.reason === 'too_generic') aStat.tooGeneric += 1;
       if (evt.reason === 'wrong_agent') agStat.wrongAgent += 1;
     }
@@ -187,23 +196,19 @@ export function runMetaCoachAnalysis(events, currentPolicy, nowMs = Date.now()) 
   return { generatedAt: new Date(nowMs).toISOString(), policyVersion: policy.version, totalEvents: list.length, sessionsObserved, completedLast7d, copiedCount, completedCount, dismissedCount, copyToDoneRatePct, expiringPoolMovesCompleted, dismissReasonCounts, proposals, headline, meetsMinimumEvidence: list.length >= 10 && sessionsObserved >= 3 };
 }
 
-export function applyPatchProposalToPolicy(currentPolicy, proposal) {
-  const next = {
-    ...createDefaultPlaybookPolicy(),
-    ...currentPolicy,
-    version: (currentPolicy?.version || 1) + 1,
-    updatedAt: new Date().toISOString(),
-    explorationRate: Math.max(MIN_EXPLORATION_RATE, Number(currentPolicy?.explorationRate) || MIN_EXPLORATION_RATE),
-    archetypeWeights: { ...(currentPolicy?.archetypeWeights || {}) },
-    agentWeights: { ...(currentPolicy?.agentWeights || {}) },
-    projectArchetypeMultipliers: { ...(currentPolicy?.projectArchetypeMultipliers || {}) },
-    activeMetaRules: [...(currentPolicy?.activeMetaRules || [])],
-  };
-  const stepBound = (prev, target) => clampWeight(prev + Math.max(-MAX_STEP_DELTA, Math.min(MAX_STEP_DELTA, target - prev)));
-  if (proposal.kind === 'archetype_weight' && typeof proposal.toValue === 'number') next.archetypeWeights[proposal.key] = stepBound(next.archetypeWeights[proposal.key] ?? 1.0, proposal.toValue);
-  else if (proposal.kind === 'agent_weight' && typeof proposal.toValue === 'number') next.agentWeights[proposal.key] = stepBound(next.agentWeights[proposal.key] ?? 1.0, proposal.toValue);
-  else if (proposal.kind === 'meta_rule' && proposal.ruleText && !next.activeMetaRules.includes(proposal.ruleText)) {
-    next.activeMetaRules = [...next.activeMetaRules.slice(-7), proposal.ruleText.slice(0, 220)];
+function applyPatchProposalToPolicy(policy, proposal) {
+  const next = { ...policy, version: (policy.version || 1) + 1, updatedAt: new Date().toISOString() };
+  const weightField = Object.hasOwn(WEIGHT_FIELD_BY_KIND, proposal.kind) ? WEIGHT_FIELD_BY_KIND[proposal.kind] : null;
+  if (weightField && typeof proposal.key === 'string' && WEIGHT_KEY_RE.test(proposal.key) && Number.isFinite(proposal.toValue)) {
+    const weights = policy[weightField] ?? {};
+    const prev = Object.hasOwn(weights, proposal.key) ? weights[proposal.key] : 1;
+    const step = Math.max(-MAX_STEP_DELTA, Math.min(MAX_STEP_DELTA, proposal.toValue - prev));
+    return { ...next, [weightField]: { ...weights, [proposal.key]: clampWeight(prev + step) } };
   }
-  return next;
+  if (proposal.kind === 'meta_rule' && typeof proposal.ruleText === 'string' && proposal.ruleText.trim()) {
+    const rule = proposal.ruleText.slice(0, 220);
+    const rules = policy.activeMetaRules ?? [];
+    return rules.includes(rule) ? next : { ...next, activeMetaRules: [...rules.slice(-7), rule] };
+  }
+  throw new Error('Invalid Meta Coach patch proposal.');
 }
