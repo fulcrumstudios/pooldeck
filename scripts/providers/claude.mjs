@@ -16,6 +16,20 @@ const MAX_FILES_TO_SCAN = 120;
 const sessionParseCache = createTailParseCache({ tailBytes: 256 * 1024 });
 const roundUsd = (n) => Math.round(Math.max(0, n) * 100) / 100;
 
+/** Costs are cumulative per session, so the highest total counts; times and models accumulate over all its snapshots. */
+function addSessionRecord(bySession, rec) {
+  const prev = bySession.get(rec.sessionId);
+  bySession.set(rec.sessionId, !prev ? rec : {
+    sessionId: rec.sessionId,
+    totalCostUSD: Math.max(prev.totalCostUSD, rec.totalCostUSD),
+    activityMs: Math.max(prev.activityMs, rec.activityMs),
+    earliestMs: Math.min(prev.earliestMs, rec.earliestMs),
+    models: [...new Set([...prev.models, ...rec.models])],
+  });
+}
+
+const positiveNumber = (n) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0);
+
 export function extractClaudeCostStatesFromText(jsonlText, fallbackSessionId = 'unknown', fallbackMs = 0) {
   const bySession = new Map();
   if (!jsonlText || typeof jsonlText !== 'string') return bySession;
@@ -30,24 +44,15 @@ export function extractClaudeCostStatesFromText(jsonlText, fallbackSessionId = '
       continue;
     }
     if (parsed?.type !== 'cost-state') continue;
-    const sid = String(parsed.sessionId || fallbackSessionId);
-    const cost = typeof parsed.totalCostUSD === 'number' && Number.isFinite(parsed.totalCostUSD) ? Math.max(0, parsed.totalCostUSD) : 0;
-    const startMs = typeof parsed.startTime === 'number' && Number.isFinite(parsed.startTime) ? parsed.startTime : fallbackMs;
-    const models = parsed.modelUsage && typeof parsed.modelUsage === 'object' ? Object.keys(parsed.modelUsage) : [];
-
-    const prev = bySession.get(sid);
-    const earliestMs = prev ? Math.min(prev.earliestMs || Infinity, startMs || fallbackMs) : (startMs || fallbackMs);
-    if (!prev || cost >= prev.totalCostUSD) {
-      bySession.set(sid, {
-        sessionId: sid,
-        totalCostUSD: cost,
-        activityMs: startMs || fallbackMs,
-        earliestMs,
-        models: Array.from(new Set([...(prev?.models || []), ...models])),
-      });
-    } else if (earliestMs < prev.earliestMs) {
-      prev.earliestMs = earliestMs;
-    }
+    const startMs = positiveNumber(parsed.startTime) || fallbackMs;
+    addSessionRecord(bySession, {
+      sessionId: String(parsed.sessionId || fallbackSessionId),
+      totalCostUSD: positiveNumber(parsed.totalCostUSD),
+      // Sessions can run for many hours, so the last activity is the end of the session, not its start.
+      activityMs: startMs + positiveNumber(parsed.totalDuration),
+      earliestMs: startMs,
+      models: parsed.modelUsage && typeof parsed.modelUsage === 'object' ? Object.keys(parsed.modelUsage) : [],
+    });
   }
   return bySession;
 }
@@ -135,22 +140,7 @@ export async function readClaudeTelemetry({ claudeHome = path.join(os.homedir(),
     )
   );
 
-  const mergedBySession = new Map();
-  for (const extracted of parsedList) {
-    for (const [sid, rec] of extracted.entries()) {
-      const prev = mergedBySession.get(sid);
-      const earliestMs = prev ? Math.min(prev.earliestMs || Infinity, rec.earliestMs || rec.activityMs) : (rec.earliestMs || rec.activityMs);
-      if (!prev || rec.totalCostUSD >= prev.totalCostUSD) {
-        mergedBySession.set(sid, {
-          ...rec,
-          activityMs: Math.max(rec.activityMs, prev?.activityMs || 0),
-          earliestMs,
-          models: Array.from(new Set([...(prev?.models || []), ...rec.models])),
-        });
-      } else {
-        prev.earliestMs = earliestMs;
-      }
-    }
-  }
-  return aggregateClaudeSessions(Array.from(mergedBySession.values()), nowMs);
+  const bySession = new Map();
+  for (const rec of parsedList.flatMap((extracted) => [...extracted.values()])) addSessionRecord(bySession, rec);
+  return aggregateClaudeSessions([...bySession.values()], nowMs);
 }

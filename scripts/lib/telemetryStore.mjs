@@ -28,10 +28,14 @@ const FRESHNESS_TIE_MS = 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 const AUTHORITATIVE_SOURCES = new Set(['agy_cli_live', 'codex_local_live', 'claude_local_activity']);
 const POOL_METADATA_FIELDS = ['id', 'name', 'shortName', 'metering', 'officialUrl', 'visible', 'unit'];
+const QUOTA_VALUE_FIELDS = ['primaryRemainingPct', 'weeklyRemainingPct', 'used'];
+const QUOTA_READING_FIELDS = new Set([...QUOTA_VALUE_FIELDS, 'exactPrimaryResetAt', 'exactWeeklyResetAt']);
 
 const clamp = (n, min, max) => (typeof n !== 'number' || Number.isNaN(n) ? min : Math.min(max, Math.max(min, n)));
 const round2 = (n, max = 100_000) => Math.round(clamp(n, 0, max) * 100) / 100;
 const asRecord = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+
+export const isValidPoolId = (poolId) => POOL_ID_RE.test(poolId);
 
 /** Copies JSON-like data without credential-looking keys or values. Anything nested deeper than 8 levels is dropped. */
 export function scrubSecretsDeep(value, depth = 0) {
@@ -178,24 +182,34 @@ export function isStalePoolPatch(existing, incoming) {
 const pickPoolMetadata = (pool) =>
   Object.fromEntries(POOL_METADATA_FIELDS.filter((k) => pool[k] !== undefined).map((k) => [k, pool[k]]));
 
-const hasPercentages = (pool) => typeof pool?.primaryRemainingPct === 'number' || typeof pool?.weeklyRemainingPct === 'number';
+const hasQuotaReading = (pool) => QUOTA_VALUE_FIELDS.some((k) => typeof pool?.[k] === 'number');
 
-/** Percentages age from when they were measured; a later activity- or usage-only patch must not make them look fresh. */
-function percentStamp(existing, incoming) {
-  if (hasPercentages(incoming)) return { percentObservedAt: new Date(poolSampleMs(incoming)).toISOString() };
-  return hasPercentages(existing) && !existing.percentObservedAt ? { percentObservedAt: existing.lastUpdatedAt } : {};
+/**
+ * Combines a non-stale patch with the stored pool. `quotaObservedAt` records when the quota numbers themselves were
+ * measured, because `lastVerifiedAt` does not move when an agent logs usage on top of a verified reading, and activity
+ * or metadata patches move `lastUpdatedAt` without measuring anything.
+ */
+function combinePool(existing, incoming) {
+  if (!hasQuotaReading(incoming)) {
+    const stamp = hasQuotaReading(existing) && !existing.quotaObservedAt ? { quotaObservedAt: existing.lastUpdatedAt } : {};
+    return { ...existing, ...incoming, ...stamp };
+  }
+  const observedMs = poolSampleMs(incoming);
+  if (observedMs < parseSampleMs(existing?.quotaObservedAt) - FRESHNESS_TIE_MS) {
+    const rest = Object.fromEntries(Object.entries(incoming).filter(([k]) => !QUOTA_READING_FIELDS.has(k)));
+    return { ...existing, ...rest };
+  }
+  return { ...existing, ...incoming, quotaObservedAt: new Date(observedMs).toISOString() };
 }
 
 function mergePools(current, patch) {
   const next = { ...current };
   for (const [poolId, rawPool] of Object.entries(asRecord(patch))) {
     const existing = next[poolId];
-    const incoming = POOL_ID_RE.test(poolId) ? sanitizePoolPatch(poolId, rawPool) : null;
+    const incoming = isValidPoolId(poolId) ? sanitizePoolPatch(poolId, rawPool) : null;
     if (!incoming || (!existing && Object.keys(next).length >= MAX_POOLS)) continue;
-    next[poolId] =
-      existing && isStalePoolPatch(existing, incoming)
-        ? { ...existing, ...pickPoolMetadata(incoming) }
-        : { ...existing, ...incoming, ...percentStamp(existing, incoming) };
+    const stale = hasQuotaReading(incoming) && isStalePoolPatch(existing, incoming);
+    next[poolId] = stale ? { ...existing, ...pickPoolMetadata(incoming) } : combinePool(existing, incoming);
   }
   return next;
 }
@@ -205,7 +219,7 @@ function mergeFlags(current, patch, nowIso) {
   for (const [poolId, flag] of Object.entries(asRecord(patch))) {
     if (flag === null || flag?.depleted === false) {
       delete next[poolId];
-    } else if (flag && typeof flag === 'object' && POOL_ID_RE.test(poolId) && (next[poolId] || Object.keys(next).length < MAX_POOLS)) {
+    } else if (flag && typeof flag === 'object' && isValidPoolId(poolId) && (next[poolId] || Object.keys(next).length < MAX_POOLS)) {
       next[poolId] = {
         depleted: true,
         note: typeof flag.note === 'string' ? flag.note.slice(0, 240) : '',

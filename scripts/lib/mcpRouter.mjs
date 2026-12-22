@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { getTierCapabilitySpec } from './sessionBrief.mjs';
+import { daysUntilBillingDay, getTierCapabilitySpec } from './planState.mjs';
 
 const ROUTING_CONFIG = JSON.parse(fs.readFileSync(new URL('../../src/data/routingRules.json', import.meta.url), 'utf8'));
 const JULES_SUNSET_ISO = '2026-12-31T23:59:59Z';
@@ -61,12 +61,6 @@ export function getMergedPool(state, poolId) {
     ...(stored || {}),
     visible: poolId === 'openai-codex' || poolId === 'claude-code' ? defaultVisible : stored?.visible !== undefined ? stored.visible : defaultVisible,
   };
-}
-
-function daysUntilBillingDay(billingDay, now = new Date()) {
-  const candidate = new Date(now.getFullYear(), now.getMonth(), Math.min(28, Math.max(1, billingDay || 15)));
-  if (candidate.getTime() <= now.getTime()) candidate.setMonth(candidate.getMonth() + 1);
-  return Math.max(0, Math.ceil((candidate.getTime() - now.getTime()) / DAY_MS));
 }
 
 export function scorePoolForMcp(pool, state, now = new Date(), preferZeroCost = false) {
@@ -253,7 +247,7 @@ const MCP_RECIPES = Object.fromEntries(
 );
 
 export function resolveRecipeForMcp(recipeId, state, projectName = 'your project', now = new Date()) {
-  const recipe = MCP_RECIPES[recipeId] || MCP_RECIPES.feature_ship;
+  const recipe = Object.hasOwn(MCP_RECIPES, recipeId) ? MCP_RECIPES[recipeId] : MCP_RECIPES.feature_ship;
   const cleanProject = String(projectName || 'your project').trim() || 'your project';
   return {
     id: recipe.id,

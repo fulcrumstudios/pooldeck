@@ -143,8 +143,8 @@ function mostRecentBillingMs(billingDay, now) {
 
 const toMs = (iso) => (typeof iso === 'string' ? Date.parse(iso) : Number.NaN);
 
-/** When the stored percentages were measured. Older files lack the stamp; `lastUpdatedAt` is never earlier than it. */
-const percentSampleMs = (pool) => toMs(pool.percentObservedAt ?? pool.lastUpdatedAt);
+/** When the stored quota numbers were measured. Older files lack the stamp; `lastUpdatedAt` is never earlier than it. */
+const quotaSampleMs = (pool) => toMs(pool.quotaObservedAt ?? pool.lastUpdatedAt);
 
 function windowElapsed(resetIso, sampleMs, windowMs, nowMs) {
   const exactMs = toMs(resetIso);
@@ -156,7 +156,7 @@ function windowElapsed(resetIso, sampleMs, windowMs, nowMs) {
 function rollPercentPool(poolId, pool, state, nowMs) {
   const hasPrimary = typeof pool.primaryRemainingPct === 'number';
   if (!hasPrimary && typeof pool.weeklyRemainingPct !== 'number') return pool;
-  const sampleMs = percentSampleMs(pool);
+  const sampleMs = quotaSampleMs(pool);
   if (windowElapsed(pool.exactWeeklyResetAt, sampleMs, WEEK_MS, nowMs)) {
     return { ...pool, primaryRemainingPct: 100, weeklyRemainingPct: 100, exactPrimaryResetAt: null, exactWeeklyResetAt: null };
   }
@@ -170,7 +170,7 @@ function rollPercentPool(poolId, pool, state, nowMs) {
 }
 
 function rollCountedPool(poolId, pool, state, now) {
-  const loggedMs = toMs(pool.lastUpdatedAt);
+  const loggedMs = quotaSampleMs(pool);
   if (!(pool.used > 0) || !Number.isFinite(loggedMs)) return pool;
   let elapsed = false;
   if (MONTHLY_POOL_IDS.has(poolId)) elapsed = loggedMs < mostRecentBillingMs(state.billingDayOfMonth, now);
@@ -196,7 +196,7 @@ function isFlagActive(poolId, flag, pool, state, now) {
   if (!pool || nowMs < flaggedMs + FIVE_HOURS_MS) return true;
 
   const headroom = Math.min(pool.primaryRemainingPct ?? 100, pool.weeklyRemainingPct ?? 100);
-  const measuredHealthy = toMs(pool.percentObservedAt) > flaggedMs && headroom > HOT_POOL_PCT;
+  const measuredHealthy = toMs(pool.quotaObservedAt) > flaggedMs && headroom > HOT_POOL_PCT;
   const usedSince = pool.observedApiActivityUsd5h > 0 && toMs(pool.lastVerifiedAt) >= flaggedMs + FIVE_HOURS_MS;
   return !(measuredHealthy || usedSince);
 }

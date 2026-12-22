@@ -1,79 +1,21 @@
 /**
  * High-Effort Multi-Lab Meta Coach Council Runner & Living Workflows Store for PoolDeck.
- * Security: runs strictly on demand inside `os.tmpdir()`, strips metered API keys from child envs,
- * kills full child process trees on timeout, and stores workflows outside git in `~/.pooldeck/workflows.json`.
+ * Runs strictly on demand (see `subprocess.mjs` for the CLI sandboxing) and stores workflows outside git in
+ * `~/.pooldeck/workflows.json`.
  */
-import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { readJsonForUpdate, readJsonOrNull, withFileLock, writeFileAtomicUnlocked } from './atomicJson.mjs';
+import { AGY_BIN, spawnStaticCli } from './subprocess.mjs';
 import { readTelemetryState } from './telemetryStore.mjs';
 
-const AGY_BIN = process.platform === 'win32' ? 'agy.exe' : 'agy';
 const CODEX_BIN = process.platform === 'win32' ? 'codex.cmd' : 'codex';
 const CLAUDE_BIN = process.platform === 'win32' ? 'claude.cmd' : 'claude';
 const MAX_SNAPSHOTS = 10;
 const AVAIL_TTL_MS = 60_000;
-const METERED_API_KEY_VARS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'];
 const VALID_AGENTS = new Set(['antigravity_gemini', 'antigravity_claude', 'claude_code', 'codex_astra', 'google_flow', 'google_colab', 'cloud_api', 'gemini_cli', 'notebooklm', 'gemini_app']);
 
 let availCache = null;
-
-export function buildSubscriptionCliEnv(baseEnv = process.env) {
-  const env = { ...baseEnv };
-  for (const key of METERED_API_KEY_VARS) delete env[key];
-  return env;
-}
-
-export function killProcessTree(child) {
-  const fallbackKill = () => { try { child.kill(); } catch { /* exited */ } };
-  if (process.platform !== 'win32' || !child.pid) return fallbackKill();
-  execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, (err) => {
-    if (err && child.exitCode === null) fallbackKill();
-  });
-}
-
-export function spawnStaticCli(bin, staticArgs, { stdinText = null, timeoutMs = 110_000, env = buildSubscriptionCliEnv() } = {}) {
-  return new Promise((resolve, reject) => {
-    const needsCmdShell = process.platform === 'win32' && /\.cmd$/i.test(bin);
-    let child;
-    try {
-      child = needsCmdShell
-        ? spawn([bin, ...staticArgs].join(' '), [], { cwd: os.tmpdir(), env, windowsHide: true, shell: true, stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(bin, staticArgs, { cwd: os.tmpdir(), env, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
-    } catch (err) {
-      return reject(err);
-    }
-
-    let stdout = '', stderr = '', settled = false;
-    const finish = (err, out) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      err ? reject(err) : resolve(out);
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      killProcessTree(child);
-      finish(new Error(`${bin} timed out after ${Math.round(timeoutMs / 1000)}s`));
-    }, timeoutMs);
-
-    // Decode as a stream: a multi-byte character can straddle two chunks.
-    child.stdout.setEncoding('utf8').on('data', (text) => { if (stdout.length < 4 * 1024 * 1024) stdout += text; });
-    child.stderr.setEncoding('utf8').on('data', (text) => { if (stderr.length < 512 * 1024) stderr += text; });
-    child.stdin.on('error', () => {}); // a CLI that exits before reading its prompt; `close` reports why
-    child.on('error', (err) => finish(err));
-    child.on('close', (code) => {
-      if (code !== 0) {
-        const combined = (stderr || stdout || `${bin} exited with code ${code}`).trim();
-        return finish(new Error(combined.length > 340 ? `...${combined.slice(-340)}` : combined));
-      }
-      finish(null, stdout.trim());
-    });
-    if (stdinText !== null) child.stdin.write(stdinText);
-    child.stdin.end();
-  });
-}
 
 export const getWorkflowsStorePath = () =>
   process.env.POOLDECK_WORKFLOWS_FILE?.trim() ? path.resolve(process.env.POOLDECK_WORKFLOWS_FILE.trim()) : path.join(os.homedir(), '.pooldeck', 'workflows.json');

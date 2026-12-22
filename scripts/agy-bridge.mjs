@@ -26,7 +26,6 @@ import {
   readWorkflowsStore,
   rollbackWorkflowsStore,
   runHighEffortCouncil,
-  spawnStaticCli,
   writeWorkflowsStore,
 } from './lib/metaCouncilRunner.mjs';
 import {
@@ -34,10 +33,10 @@ import {
   installSessionAwareness,
   uninstallSessionAwareness,
 } from './lib/sessionAwarenessInstaller.mjs';
+import { AGY_BIN, spawnStaticCli } from './lib/subprocess.mjs';
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.POOLDECK_BRIDGE_PORT || 47321);
-const AGY_BIN = process.platform === 'win32' ? 'agy.exe' : 'agy';
 const MAX_PROMPT_CHARS = 24_000;
 const ALLOWED_MODELS = new Set([
   'gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high',

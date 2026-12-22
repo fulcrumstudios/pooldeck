@@ -58,7 +58,8 @@ async function collectRecentJsonlFiles(dir, cutoffMs, relSegments = []) {
   return results.flat();
 }
 
-export function extractLatestCodexRateLimitsFromText(jsonlText) {
+/** `fallbackMs` dates an event that carries no timestamp of its own. */
+export function extractLatestCodexRateLimitsFromText(jsonlText, fallbackMs = Date.now()) {
   if (!jsonlText || typeof jsonlText !== 'string') return null;
   const lines = jsonlText.split(/\r?\n/);
   let latest = null, latestTsMs = -1;
@@ -78,7 +79,7 @@ export function extractLatestCodexRateLimitsFromText(jsonlText) {
     const tsMs = typeof parsed.timestamp === 'string' && !Number.isNaN(Date.parse(parsed.timestamp)) ? Date.parse(parsed.timestamp) : 0;
     if (tsMs >= latestTsMs) {
       latestTsMs = tsMs;
-      latest = { observedAtMs: tsMs || Date.now(), rateLimits: rl };
+      latest = { observedAtMs: tsMs || fallbackMs, rateLimits: rl };
       if (tsMs > 0) break;
     }
   }
@@ -133,11 +134,10 @@ export async function readCodexTelemetry({ codexHome = path.join(os.homedir(), '
 
   let best = null;
   for (const f of files.slice(0, MAX_FILES_TO_SCAN)) {
-    const obs = await rolloutParseCache.parse(f, extractLatestCodexRateLimitsFromText);
-    if (obs && (!best || obs.observedAtMs > best.observedAtMs)) {
-      best = obs;
-      break;
-    }
+    // The most recently written log need not hold the newest reading, but no reading is newer than its file.
+    if (best && f.mtimeMs <= best.observedAtMs) break;
+    const obs = await rolloutParseCache.parse(f, (tail) => extractLatestCodexRateLimitsFromText(tail, f.mtimeMs));
+    if (obs && (!best || obs.observedAtMs > best.observedAtMs)) best = obs;
   }
   return (best && normalizeCodexObservation(best, nowMs)) || { available: false, reason: 'No rate_limits events found in recent Codex sessions.' };
 }

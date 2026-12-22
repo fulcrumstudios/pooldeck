@@ -52,27 +52,27 @@ describe('plan specs shared with Node scripts', () => {
 
 describe('ageTelemetryState', () => {
   it('refills an elapsed 5h window up to the weekly headroom', () => {
-    const { pools } = age({ pools: { 'claude-code': { primaryRemainingPct: 0, weeklyRemainingPct: 64, percentObservedAt: hoursAgo(6) } } });
+    const { pools } = age({ pools: { 'claude-code': { primaryRemainingPct: 0, weeklyRemainingPct: 64, quotaObservedAt: hoursAgo(6) } } });
     expect(pools['claude-code'].primaryRemainingPct).toBe(64);
     expect(pools['claude-code'].weeklyRemainingPct).toBe(64);
   });
 
   it('keeps a reading taken after the stored reset time', () => {
     const { pools } = age({
-      pools: { antigravity: { primaryRemainingPct: 12, weeklyRemainingPct: 70, exactPrimaryResetAt: hoursAgo(2), percentObservedAt: hoursAgo(1) } },
+      pools: { antigravity: { primaryRemainingPct: 12, weeklyRemainingPct: 70, exactPrimaryResetAt: hoursAgo(2), quotaObservedAt: hoursAgo(1) } },
     });
     expect(pools.antigravity.primaryRemainingPct).toBe(12);
   });
 
   it('resets both windows once the weekly reset has passed', () => {
     const { pools } = age({
-      pools: { 'openai-codex': { primaryRemainingPct: 5, weeklyRemainingPct: 0, exactWeeklyResetAt: hoursAgo(1), percentObservedAt: hoursAgo(20) } },
+      pools: { 'openai-codex': { primaryRemainingPct: 5, weeklyRemainingPct: 0, exactWeeklyResetAt: hoursAgo(1), quotaObservedAt: hoursAgo(20) } },
     });
     expect(pools['openai-codex']).toMatchObject({ primaryRemainingPct: 100, weeklyRemainingPct: 100, exactWeeklyResetAt: null });
   });
 
   it('does not invent a 5h refill for plans that only have a weekly Antigravity limit', () => {
-    const { pools } = age({ selectedTier: 'free', pools: { antigravity: { primaryRemainingPct: 0, weeklyRemainingPct: 40, percentObservedAt: hoursAgo(30) } } });
+    const { pools } = age({ selectedTier: 'free', pools: { antigravity: { primaryRemainingPct: 0, weeklyRemainingPct: 40, quotaObservedAt: hoursAgo(30) } } });
     expect(pools.antigravity.primaryRemainingPct).toBe(0);
   });
 
@@ -86,8 +86,8 @@ describe('ageTelemetryState', () => {
     const flag = (flaggedAt: string) => ({ depleted: true, note: 'quota', flaggedAt, source: 'mcp_agent' });
     const { poolFlags } = age({
       pools: {
-        'openai-codex': { primaryRemainingPct: 90, weeklyRemainingPct: 60, percentObservedAt: hoursAgo(1) },
-        'antigravity-partner': { primaryRemainingPct: 100, weeklyRemainingPct: 5, percentObservedAt: hoursAgo(1) },
+        'openai-codex': { primaryRemainingPct: 90, weeklyRemainingPct: 60, quotaObservedAt: hoursAgo(1) },
+        'antigravity-partner': { primaryRemainingPct: 100, weeklyRemainingPct: 5, quotaObservedAt: hoursAgo(1) },
         'claude-code': { observedApiActivityUsd5h: 4, lastVerifiedAt: hoursAgo(1) },
       },
       poolFlags: {
@@ -147,8 +147,23 @@ describe('live-state.json safety', () => {
     const sampledAt = new Date(Date.now() - 6 * 3600_000).toISOString();
     await mergeTelemetryPatch({ pools: { 'claude-code': { primaryRemainingPct: 0, weeklyRemainingPct: 80, lastUpdatedAt: sampledAt } } }, stateFile);
     const merged = await mergeTelemetryPatch({ pools: { 'claude-code': { observedApiActivityUsd5h: 2 } } }, stateFile);
-    expect(merged.pools['claude-code'].percentObservedAt).toBe(sampledAt);
+    expect(merged.pools['claude-code'].quotaObservedAt).toBe(sampledAt);
     expect(merged.pools['claude-code'].primaryRemainingPct).toBe(80);
+  });
+
+  it('keeps usage an agent logged on top of a verified reading when the web app echoes that reading back', async () => {
+    const verifiedAt = new Date(Date.now() - 60 * 60_000).toISOString();
+    const echo = {
+      pools: {
+        'google-flow': { used: 500, limit: 25000, verifiedSource: 'extension_live', lastVerifiedAt: verifiedAt, lastUpdatedAt: verifiedAt },
+        antigravity: { primaryRemainingPct: 90, weeklyRemainingPct: 95, verifiedSource: 'agy_cli_live', lastVerifiedAt: verifiedAt, lastUpdatedAt: verifiedAt },
+      },
+    };
+    await mergeTelemetryPatch(echo, stateFile);
+    await mergeTelemetryPatch({ pools: { 'google-flow': { used: 600 }, antigravity: { primaryRemainingPct: 40 } } }, stateFile);
+    const merged = await mergeTelemetryPatch(echo, stateFile);
+    expect(merged.pools['google-flow'].used).toBe(600);
+    expect(merged.pools.antigravity).toMatchObject({ primaryRemainingPct: 40, weeklyRemainingPct: 95 });
   });
 
   it('redacts credential formats at any depth', () => {

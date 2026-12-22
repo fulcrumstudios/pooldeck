@@ -81,4 +81,14 @@ describe('providerTelemetry (Codex & Claude local adapters)', () => {
     expect(agg.recentSessions5h).toBe(1);
     expect(agg.recentSessions7d).toBe(2);
   });
+
+  it('counts a session that started hours ago but is still running as recent activity', () => {
+    const nowMs = Date.parse('2026-12-11T12:00:00Z');
+    const hour = 3600 * 1000;
+    const line = JSON.stringify({ type: 'cost-state', sessionId: 'long', totalCostUSD: 9, startTime: nowMs - 7 * hour, totalDuration: 6.5 * hour });
+    const agg = aggregateClaudeSessions([...extractClaudeCostStatesFromText(line).values()], nowMs);
+    expect(agg.observedApiActivityUsd5h).toBe(9);
+    expect(agg.lastActivityAt).toBe('2026-12-11T11:30:00.000Z');
+    expect(agg.estimatedPrimaryResetAt).toBeNull(); // the 5h window it opened has already ended
+  });
 });

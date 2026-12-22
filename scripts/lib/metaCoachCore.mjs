@@ -79,7 +79,8 @@ export async function readOutcomeEvents(baseDir = getPoolDeckHomeDir(), limit = 
   const filePath = getOutcomeLedgerPath(baseDir);
   const size = await fs.stat(filePath).then((st) => st.size, () => 0);
   const events = [];
-  for (const line of (await readTailUtf8(filePath, size, LEDGER_TAIL_BYTES)).split(/\r?\n/)) {
+  const tail = (await readTailUtf8(filePath, size, LEDGER_TAIL_BYTES)) ?? '';
+  for (const line of tail.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
       const parsed = sanitizeOutcomeEvent(JSON.parse(line));

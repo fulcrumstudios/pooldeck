@@ -58,4 +58,30 @@ describe('projectScanner security & signal relationships', () => {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('reads renames and non-ASCII paths, hides sensitive folders, and never calls an unreadable tree clean', async () => {
+    const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-scan-status-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { stdio: 'ignore' });
+    try {
+      await fs.mkdir(path.join(repo, 'secrets'));
+      await fs.writeFile(path.join(repo, 'old name.ts'), 'export const a = 1;\n');
+      await fs.writeFile(path.join(repo, 'secrets', 'vault.ts'), 'export const b = 1;\n');
+      git('init');
+      git('add', '.');
+      git('commit', '-m', 'feat: start');
+      git('mv', 'old name.ts', 'new name.ts');
+      await fs.writeFile(path.join(repo, 'café.ts'), 'export {};\n');
+
+      const { handoffBrief } = await scanSingleLocalRepo(repo);
+      expect(handoffBrief.dirtyFilesPreview).toEqual(['new name.ts', 'café.ts']);
+      expect(JSON.stringify(handoffBrief)).not.toContain('vault');
+
+      await fs.writeFile(path.join(repo, '.git', 'index'), 'not an index');
+      const damaged = await scanSingleLocalRepo(repo);
+      expect(damaged.handoffBrief.whereLeftOff).toContain('feat: start');
+      expect(damaged.handoffBrief.whereLeftOff).not.toContain('clean');
+    } finally {
+      await fs.rm(repo, { recursive: true, force: true });
+    }
+  });
 });
