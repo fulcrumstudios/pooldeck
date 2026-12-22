@@ -39,7 +39,7 @@ export interface BurnRateInsight {
   agyWeeklyDetail: string;
 }
 
-export function analyzeBurnRatePace(state: DashboardState, now: Date = new Date()): BurnRateInsight {
+export function analyzeBurnRatePace(state: Pick<DashboardState, 'pools'>, now: Date = new Date()): BurnRateInsight {
   const agy = state.pools['antigravity'];
   const agyP = state.pools['antigravity-partner'];
   const wkRem = agy?.weeklyRemainingPct ?? 100;

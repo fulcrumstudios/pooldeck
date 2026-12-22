@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 class StdioMcpHarness {
   private child;
@@ -15,6 +15,8 @@ class StdioMcpHarness {
       env: {
         ...process.env,
         POOLDECK_STATE_FILE: stateFile,
+        POOLDECK_HOME: path.dirname(stateFile),
+        POOLDECK_PROJECTS_CONFIG: path.join(path.dirname(stateFile), 'projects.json'),
         POOLDECK_DISABLE_LIVE_AGY: '1',
         POOLDECK_DISABLE_LOCAL_PROVIDERS: '1',
       },
@@ -47,8 +49,18 @@ class StdioMcpHarness {
         clearTimeout(timer);
         resolve(msg);
       });
-      this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      this.sendLine(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
     });
+  }
+
+  sendLine(line: string): void {
+    this.child.stdin.write(`${line}\n`);
+  }
+
+  async callTool(name: string, args: Record<string, unknown> = {}) {
+    const { result } = await this.request('tools/call', { name, arguments: args });
+    const { isError = false, content } = result as { isError?: boolean; content: Array<{ text: string }> };
+    return { isError, text: content[0].text, json: isError ? null : JSON.parse(content[0].text) };
   }
 
   async close(): Promise<void> {
@@ -263,5 +275,77 @@ describe('pooldeck-mcp stdio server & telemetry store', () => {
       await mcp.close();
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('pooldeck-mcp under real agent traffic', () => {
+  let tmpDir: string;
+  let mcp: StdioMcpHarness;
+
+  const start = async (state: Record<string, unknown>) => {
+    const stateFile = path.join(tmpDir, 'live-state.json');
+    await fs.writeFile(stateFile, JSON.stringify({ schemaVersion: 2, tierConfigured: true, selectedTier: 'ai_pro', billingDayOfMonth: 15, ...state }));
+    mcp = new StdioMcpHarness(stateFile);
+  };
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-mcp-traffic-'));
+  });
+
+  afterEach(async () => {
+    await mcp.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('ignores lines that are not requests and does not mistake object members for tools', async () => {
+    await start({});
+    for (const line of ['null', '7', '"ping"', '[]', '{oops', '']) mcp.sendLine(line);
+    expect((await mcp.request('ping')).result).toEqual({});
+    expect(await mcp.callTool('toString')).toMatchObject({ isError: true, text: 'Unknown tool: toString' });
+    expect((await mcp.callTool('pooldeck_workflow_recipe', { recipeId: 'constructor' })).json.id).toBe('feature_ship');
+  });
+
+  it('adds up usage logged in parallel and points out pools it does not know', async () => {
+    await start({});
+    await Promise.all(Array.from({ length: 8 }, () => mcp.callTool('pooldeck_log_usage', { poolId: 'google-flow', label: 'clip', delta: 100 })));
+    const { json } = await mcp.callTool('pooldeck_status', { refreshAgy: false });
+    expect(json.pools['google-flow']).toMatchObject({ used: 800, limit: 1000, remaining: 200 });
+
+    const typo = await mcp.callTool('pooldeck_log_usage', { poolId: 'google_flow', label: 'clip', delta: 100 });
+    expect(typo.json).toMatchObject({ ok: true, warning: expect.stringContaining('`google_flow` is not a PoolDeck pool') });
+    expect((await mcp.callTool('pooldeck_log_usage', { poolId: 'google flow', label: 'clip' })).isError).toBe(true);
+  });
+
+  it('keeps next moves away from flagged pools and within the Flow credits of the plan', async () => {
+    const repo = path.join(tmpDir, 'demo');
+    await fs.mkdir(path.join(repo, 'src'), { recursive: true });
+    await Promise.all(['a.tsx', 'b.tsx', 'c.tsx'].map((name) => fs.writeFile(path.join(repo, 'src', name), 'export {};\n')));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { stdio: 'ignore' });
+    git('init');
+    git('add', '.');
+    git('commit', '-m', 'feat: screens');
+    await fs.writeFile(path.join(tmpDir, 'projects.json'), JSON.stringify({ roots: [repo] }));
+
+    const flag = { depleted: true, note: '429', flaggedAt: new Date().toISOString(), source: 'mcp_agent' };
+    await start({ externalSubscriptions: { codexEnabled: true }, poolFlags: { 'openai-codex': flag, 'google-flow': flag } });
+    const { json } = await mcp.callTool('pooldeck_next_moves', { limit: 8 });
+    expect(json.poolSurplus.flowRemaining).toBe(1000);
+    const targets = json.nextMoves.map((move: { targetPoolId: string }) => move.targetPoolId);
+    expect(targets).toContain('antigravity-partner');
+    expect(targets).not.toContain('openai-codex');
+    expect(targets).not.toContain('google-flow');
+  });
+
+  it.each([['ai_plus', 0], ['ai_pro', 1]])('reminds %s of an unconfirmed monthly credit %i times', async (selectedTier, times) => {
+    await start({ selectedTier, creditVault: { currentMonthClaimed: false } });
+    const { json } = await mcp.callTool('pooldeck_claim_reminders');
+    expect(json.reminders.filter((r: { poolId: string }) => r.poolId === 'cloud-credits')).toHaveLength(times);
+  });
+
+  it('learns from finishing-touches cards under the old name of the playbook too', async () => {
+    await start({});
+    const card = { cardId: 'c1', fingerprint: 'f1', projectId: 'demo', event: 'completed', targetAgent: 'codex_astra', targetPoolId: 'openai-codex' };
+    const { json } = await mcp.callTool('pooldeck_record_card_outcome', { ...card, archetype: 'ux_finishing_touches' });
+    expect(json.event).toMatchObject({ event: 'completed', archetype: 'finishing_touches' });
   });
 });

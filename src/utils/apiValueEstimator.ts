@@ -63,7 +63,11 @@ function poolMonthlyCeiling(poolId: string, tierId: PlanTierId): number {
   }
 }
 
-export function computePoolApiValue(pool: PoolState, state: DashboardState, now: Date = new Date()): PoolApiValueBreakdown {
+export function computePoolApiValue(
+  pool: PoolState,
+  state: Pick<DashboardState, 'selectedTier' | 'creditTranches'>,
+  now: Date = new Date()
+): PoolApiValueBreakdown {
   const monthlyCeilingUsd = poolMonthlyCeiling(pool.id, state.selectedTier);
   if (pool.metering === 'dual_percent') {
     const util = Math.max(0, Math.min(100, 100 - pool.weeklyRemainingPct));
@@ -117,7 +121,9 @@ export interface PlanApiValueSummary {
   byPoolId: Record<string, PoolApiValueBreakdown>;
 }
 
-export function computePlanApiValueSummary(state: DashboardState, now: Date = new Date()): PlanApiValueSummary {
+type PlanValueInput = Pick<DashboardState, 'selectedTier' | 'customMonthlyPriceUsd' | 'billingCycle' | 'pools' | 'creditTranches'>;
+
+export function computePlanApiValueSummary(state: PlanValueInput, now: Date = new Date()): PlanApiValueSummary {
   const b = TIER_API_VALUE_BENCHMARKS[state.selectedTier];
   const spec = PLAN_TIERS[state.selectedTier];
   const price = state.customMonthlyPriceUsd ?? (state.billingCycle === 'annual' && spec.annualPriceUsd ? spec.annualPriceUsd / 12 : spec.monthlyPriceUsd);

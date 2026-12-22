@@ -35,6 +35,13 @@ BigQuery,Analysis,3.00,0,3.00`;
     expect(res.totalGrossUsd).toBe(58);
   });
 
+  it('reads quoted line breaks and quotes, and is not thrown off by a lone quote', () => {
+    const csv = 'Service,SKU,Cost ($)\r\nVertex AI,"Veo ""Fast"",\r\n1080p",2.50\r\nVertex AI,19" display test,1.25\r\n\r\nVertex AI,Imagen,1.00\r\n';
+    const { rows, aiGrossUsd } = parseGcpBillingCsv(csv);
+    expect(rows.map((r) => r.sku.replace(/\s+/g, ' '))).toEqual(['Veo "Fast", 1080p', '19" display test', 'Imagen']);
+    expect(aiGrossUsd).toBe(4.75);
+  });
+
   it('rejects malformed CSV without cost columns', () => {
     expect(() => parseGcpBillingCsv('name,value\nfoo,bar')).toThrow(/Cost or Subtotal/);
   });

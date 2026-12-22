@@ -1,4 +1,4 @@
-import { PLAN_TIERS, isTierAtLeast } from './plans';
+import { isTierAtLeast } from './plans';
 import type { DashboardState, PlanTierId, PoolState } from '../types/dashboard';
 import { computeCreditSummary } from '../utils/creditLedger';
 
@@ -50,11 +50,12 @@ export function searchFeatures(query: string): FeatureRoutingEntry[] {
 
 export interface TaskRouteOption { poolId: string; poolName: string; surfaceName: string; statusText: string; score: number; recommended: boolean; officialUrl: string; }
 
-export function routeTaskToOpenPools(query: string, state: DashboardState, now: Date = new Date()): { feature: FeatureRoutingEntry; options: TaskRouteOption[] } | null {
-  const feature = searchFeatures(query)[0];
-  if (!feature) return null;
+type RoutingInput = Pick<DashboardState, 'pools' | 'poolFlags' | 'creditTranches' | 'selectedTier'>;
+
+/** Pools of the plan that can do this, the one with the most room first. */
+export function rankFeaturePools(feature: FeatureRoutingEntry, state: RoutingInput, now: Date = new Date()): TaskRouteOption[] {
   const vault = computeCreditSummary(state.creditTranches, now);
-  const options = feature.routes
+  return feature.routes
     .map((r, idx): TaskRouteOption | null => {
       const pool: PoolState | undefined = state.pools[r.poolId];
       if (!pool || !pool.visible || !isTierAtLeast(state.selectedTier, feature.minTier)) return null;
@@ -67,10 +68,9 @@ export function routeTaskToOpenPools(query: string, state: DashboardState, now: 
     })
     .filter((x): x is TaskRouteOption => Boolean(x))
     .sort((a, b) => b.score - a.score);
-  return { feature, options };
 }
 
-export const getTierFeatureSummary = (tierId: PlanTierId): string => {
-  const s = PLAN_TIERS[tierId];
-  return `${s.shortName}: ${s.geminiMultiplierLabel} · ${s.flowMonthlyCredits.toLocaleString()} Flow · $${s.cloudMonthlyCreditUsd}/mo Cloud`;
-};
+export function routeTaskToOpenPools(query: string, state: RoutingInput, now?: Date): { feature: FeatureRoutingEntry; options: TaskRouteOption[] } | null {
+  const feature = searchFeatures(query)[0];
+  return feature ? { feature, options: rankFeaturePools(feature, state, now) } : null;
+}

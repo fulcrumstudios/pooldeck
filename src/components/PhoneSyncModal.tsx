@@ -1,76 +1,86 @@
 import { useEffect, useState } from 'react';
-import { Copy, QrCode, X } from 'lucide-react';
-import type { DashboardState } from '../types/dashboard';
+import { Copy, QrCode } from 'lucide-react';
+import { useDashboardStore } from '../store/useDashboardStore';
+import { copyText } from '../utils/clipboard';
 import { buildOAuthPhoneSetupUrl, buildZeroLoginSnapshotUrl } from '../utils/syncLink';
+import { Modal } from './ui/Modal';
+import type { Notify } from './ui/Toast';
 
-interface PhoneSyncModalProps {
-  open: boolean;
-  state: DashboardState;
-  onClose: () => void;
-  onNotify: (msg: string) => void;
+type Mode = 'snapshot' | 'oauth';
+
+const MODES: Array<{ id: Mode; label: string; about: string }> = [
+  { id: 'snapshot', label: 'Zero-Login Snapshot', about: 'Encodes your sanitized pool snapshot in the URL hash (API keys stripped). Scan from your phone camera.' },
+  { id: 'oauth', label: 'Carry OAuth Client ID', about: 'Transfers your OAuth Client ID & GCP Project ID to your phone so you can sign in with 1 tap.' },
+];
+
+interface PhoneLink {
+  url: string;
+  /** Null when the link is too long for a QR code. */
+  qr: string | null;
 }
 
-export function PhoneSyncModal({ open, state, onClose, onNotify }: PhoneSyncModalProps) {
-  const [mode, setMode] = useState<'snapshot' | 'oauth'>('snapshot');
-  const [url, setUrl] = useState('');
-  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+async function createLink(mode: Mode): Promise<PhoneLink> {
+  const state = useDashboardStore.getState();
+  const { oauthClientId, gcpProjectId } = state.googleLiveSync;
+  const base = `${window.location.origin}${window.location.pathname}`;
+  const url = mode === 'oauth' ? buildOAuthPhoneSetupUrl(base, oauthClientId, gcpProjectId) : await buildZeroLoginSnapshotUrl(base, state);
+  try {
+    const { default: QRCode } = await import('qrcode');
+    // The lowest error correction needs the fewest squares, so they stay large enough for a phone camera.
+    return { url, qr: await QRCode.toDataURL(url, { width: 512, margin: 2, errorCorrectionLevel: 'L' }) };
+  } catch {
+    return { url, qr: null };
+  }
+}
+
+export function PhoneSyncModal({ onNotify, onClose }: { onNotify: Notify; onClose: () => void }) {
+  const isDemoData = useDashboardStore((s) => s.isDemoData);
+  const hasClientId = useDashboardStore((s) => Boolean(s.googleLiveSync.oauthClientId));
+  const [mode, setMode] = useState<Mode>('snapshot');
+  const [link, setLink] = useState<PhoneLink | null>(null);
+  const isMissingClientId = mode === 'oauth' && !hasClientId;
 
   useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    (async () => {
-      const base = window.location.href.split('#')[0];
-      const nextUrl = mode === 'oauth' && state.googleLiveSync.oauthClientId
-        ? buildOAuthPhoneSetupUrl(base, state.googleLiveSync.oauthClientId, state.googleLiveSync.gcpProjectId)
-        : await buildZeroLoginSnapshotUrl(base, state);
-      if (cancelled) return;
-      setUrl(nextUrl);
-      try {
-        const QRCode = (await import('qrcode')).default;
-        const data = await QRCode.toDataURL(nextUrl, { width: 220, margin: 1 });
-        if (!cancelled) setQrDataUrl(data);
-      } catch {
-        if (!cancelled) setQrDataUrl(null);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [open, mode, state]);
-
-  if (!open) return null;
+    if (isMissingClientId) return;
+    let isCurrent = true;
+    void createLink(mode).then((next) => {
+      if (isCurrent) setLink(next);
+    });
+    return () => {
+      isCurrent = false;
+      setLink(null);
+    };
+  }, [mode, isMissingClientId]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-      <div className="surface-card rounded-2xl max-w-md w-full p-5 space-y-4 text-xs">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2"><QrCode className="h-4 w-4 text-blue-500" /><h3 className="text-sm font-bold text-ink">Sync PoolDeck to Phone</h3></div>
-          <button type="button" onClick={onClose} aria-label="Close" className="text-ink-muted hover:text-ink cursor-pointer"><X className="h-4 w-4" /></button>
-        </div>
-
-        <div className="flex gap-1.5">
-          {([['snapshot', 'Zero-Login Snapshot'], ['oauth', 'Carry OAuth Client ID']] as const).map(([m, lbl]) => (
-            <button key={m} type="button" onClick={() => setMode(m)} className={`flex-1 rounded-xl py-1.5 font-bold cursor-pointer ${mode === m ? 'bg-blue-600 text-white' : 'surface-elevated text-ink-secondary'}`}>
-              {lbl}
-            </button>
-          ))}
-        </div>
-
-        <p className="text-ink-secondary">
-          {mode === 'snapshot' ? 'Encodes your sanitized pool snapshot in the URL hash (API keys stripped). Scan from your phone camera.' : 'Transfers your OAuth Client ID & GCP Project ID to your phone so you can sign in with 1 tap.'}
-        </p>
-
-        {qrDataUrl && (
-          <div className="flex justify-center">
-            <img src={qrDataUrl} alt="Phone sync QR code" className="rounded-xl bg-white p-2 w-48 h-48" />
-          </div>
-        )}
-
-        <div className="flex gap-2">
-          <input readOnly value={url} className="flex-1 rounded-xl border border-hairline surface-elevated px-2.5 py-1.5 font-mono-tabular text-[11px] text-ink" />
-          <button type="button" onClick={() => { navigator.clipboard?.writeText(url); onNotify('Copied phone sync link!'); }} className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 font-bold text-white cursor-pointer">
-            <Copy className="h-3.5 w-3.5" /> Copy
+    <Modal title="Sync PoolDeck to Phone" icon={QrCode} onClose={onClose}>
+      <div className="flex gap-1.5">
+        {MODES.map(({ id, label }) => (
+          <button key={id} type="button" aria-pressed={mode === id} onClick={() => setMode(id)} className={`flex-1 rounded-xl py-1.5 font-bold cursor-pointer ${mode === id ? 'bg-blue-600 text-white' : 'surface-elevated text-ink-secondary hover:text-ink'}`}>
+            {label}
           </button>
-        </div>
+        ))}
       </div>
-    </div>
+
+      <p className="text-ink-secondary">{MODES.find((m) => m.id === mode)?.about}</p>
+      {isMissingClientId && <p className="text-amber-500">Add your Google OAuth Client ID in Sync &amp; Setup first.</p>}
+      {mode === 'snapshot' && isDemoData && <p className="text-amber-500">You are looking at demo data, so that is what your phone will get.</p>}
+
+      {link && (
+        <>
+          {link.qr ? (
+            <img src={link.qr} alt="Phone sync QR code" className="mx-auto rounded-xl bg-white w-64 h-64" />
+          ) : (
+            <p className="text-amber-500">This link is too long for a QR code. Copy it and send it to your phone instead.</p>
+          )}
+          <div className="flex gap-2">
+            <input readOnly value={link.url} aria-label="Phone sync link" onFocus={(e) => e.target.select()} className="flex-1 min-w-0 rounded-xl border border-hairline surface-elevated px-2.5 py-1.5 font-mono-tabular text-[11px] text-ink" />
+            <button type="button" onClick={() => void copyText(link.url, onNotify, 'Copied phone sync link!')} className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 font-bold text-white hover:bg-blue-500 cursor-pointer">
+              <Copy className="h-3.5 w-3.5" /> Copy
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }

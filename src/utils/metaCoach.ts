@@ -66,7 +66,7 @@ export function runBrowserMetaCoachAnalysis(events: PromptOutcomeEvent[], curren
       if (['google-flow', 'openai-codex', 'antigravity-partner'].includes(e.targetPoolId)) expiringPoolMovesCompleted += 1;
     } else if (e.event === 'dismissed') {
       dismissedCount += 1; a.dismissed += 1;
-      if (e.reason && e.reason in dismissReasonCounts) dismissReasonCounts[e.reason] += 1;
+      if (e.reason && Object.hasOwn(dismissReasonCounts, e.reason)) dismissReasonCounts[e.reason] += 1;
       if (e.reason === 'too_generic') a.tooGeneric += 1;
       if (e.reason === 'wrong_agent') ag.wrongAgent += 1;
     }

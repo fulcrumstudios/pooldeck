@@ -7,8 +7,8 @@ across 5 deterministic quality gates BEFORE shipping to an app — catching robo
 metallic mastering, clipping, and mispronounced Latin anatomy or Hawaiian terms.
 
 Supports:
-  - Trevor's Helm-Voice-Audition `audition-manifest.json` natively!
-  - Any generic audio directory (`--audio-dir`) + optional JSON/CSV script manifest.
+  - Voice audition manifests (`audition-manifest.json`) and plain JSON lists of clips (`--manifest`).
+  - Any folder of audio files (`--audio-dir`).
   - Full GPU mode on Colab T4/L4 (`faster-whisper large-v3` for Gates 2 & 3).
   - Local fast DSP pre-check mode (`--no-whisper` runs Gates 1, 4, 5 with zero GPU needed).
 
@@ -22,13 +22,13 @@ The 5 Gates:
 Usage:
   # Local fast DSP check on real Audition Deck (Gates 1, 4, 5):
   python voice_5gate_qa.py \
-    --manifest C:/Users/trevp/Documents/Helm-Voice-Audition/audition-manifest.json \
-    --outdir C:/Users/trevp/Documents/Helm-Voice-Audition/qa-report \
+    --manifest ./voice-audition/audition-manifest.json \
+    --outdir ./voice-audition/qa-report \
     --no-whisper
 
   # Full 5-gate GPU QA on Colab T4/L4 via colab-mcp:
   python voice_5gate_qa.py \
-    --manifest /content/drive/MyDrive/Helm-Voice-Audition/audition-manifest.json \
+    --manifest /content/drive/MyDrive/voice-audition/audition-manifest.json \
     --outdir /content/out/voice-qa \
     --whisper-model large-v3 \
     --auto-unassign
@@ -37,7 +37,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import math
 import re
@@ -146,23 +145,26 @@ def check_domain_pronunciation(reference_text: str, hypothesis_text: str) -> dic
 def measure_loudness_ebur128(audio_path: Path, target_lufs: float, max_tp: float) -> dict[str, Any]:
     if not shutil.which("ffmpeg"):
         return {"status": "WARN", "note": "ffmpeg not found"}
-    proc = subprocess.run(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-nostats",
-            "-i",
-            str(audio_path),
-            "-af",
-            "ebur128=peak=true",
-            "-f",
-            "null",
-            "-",
-        ],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-nostats",
+                "-i",
+                str(audio_path),
+                "-af",
+                "ebur128=peak=true",
+                "-f",
+                "null",
+                "-",
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as err:
+        return {"status": "WARN", "note": f"ffmpeg unavailable: {err}"}
     stderr = proc.stderr
     m_i = re.findall(r"I:\s+(-?\d+(?:\.\d+)?)\s+LUFS", stderr)
     m_lra = re.findall(r"LRA:\s+(-?\d+(?:\.\d+)?)\s+LU", stderr)
@@ -196,54 +198,41 @@ def measure_loudness_ebur128(audio_path: Path, target_lufs: float, max_tp: float
     }
 
 
-def load_mono_pcm16(audio_path: Path) -> tuple[list[float], int]:
-    """Decode any audio file into normalized float mono samples [-1, 1] at 16 kHz."""
-    tmp_wav: Path | None = None
-    src = audio_path
+def read_wav_pcm16(path: Path) -> tuple[bytes, int, int] | None:
+    """Samples, channel count and rate of a 16-bit WAV file. None for any other format."""
     try:
-        if audio_path.suffix.lower() != ".wav":
-            fd, tmp_name = tempfile.mkstemp(suffix=".wav")
-            os.close(fd)
-            tmp_wav = Path(tmp_name)
+        with wave.open(str(path), "rb") as wf:
+            return (wf.readframes(wf.getnframes()), wf.getnchannels(), wf.getframerate()) if wf.getsampwidth() == 2 else None
+    except (wave.Error, EOFError):
+        return None
+
+
+def load_mono_pcm16(audio_path: Path) -> tuple[list[float], int]:
+    """Decode any audio file into normalized float mono samples [-1, 1] at about 16 kHz."""
+    pcm = read_wav_pcm16(audio_path)
+    if pcm is None:
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = Path(tmp) / "decoded.wav"
             subprocess.run(
-                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(audio_path), "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", str(tmp_wav)],
+                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(audio_path), "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", str(decoded)],
                 check=True,
             )
-            src = tmp_wav
-        with wave.open(str(src), "rb") as wf:
-            n_ch = wf.getnchannels()
-            sw = wf.getsampwidth()
-            sr = wf.getframerate()
-            n_frames = wf.getnframes()
-            raw = wf.readframes(n_frames)
-        if sw != 2:
-            # Re-encode via ffmpeg if 24/32-bit wav
-            fd, tmp_name = tempfile.mkstemp(suffix=".wav")
-            os.close(fd)
-            tmp_wav = Path(tmp_name)
-            subprocess.run(
-                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(audio_path), "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", str(tmp_wav)],
-                check=True,
-            )
-            with wave.open(str(tmp_wav), "rb") as wf2:
-                n_ch = wf2.getnchannels()
-                sr = wf2.getframerate()
-                raw = wf2.readframes(wf2.getnframes())
-        total_samples = len(raw) // 2
-        ints = struct.unpack(f"<{total_samples}h", raw)
-        if n_ch > 1:
-            samples = [sum(ints[i : i + n_ch]) / (n_ch * 32768.0) for i in range(0, total_samples, n_ch)]
-        else:
-            samples = [v / 32768.0 for v in ints]
-        # Downsample naively to <= 16 kHz for fast pitch/noise math
-        if sr > 16000:
-            stride = max(1, sr // 16000)
-            samples = samples[::stride]
-            sr = sr // stride
-        return samples, sr
-    finally:
-        if tmp_wav and tmp_wav.exists():
-            tmp_wav.unlink(missing_ok=True)
+            pcm = read_wav_pcm16(decoded)
+    if pcm is None:
+        raise ValueError("ffmpeg could not decode it")
+    raw, n_ch, sr = pcm
+    total_samples = len(raw) // 2
+    ints = struct.unpack(f"<{total_samples}h", raw[: total_samples * 2])
+    if n_ch > 1:
+        samples = [sum(ints[i : i + n_ch]) / (n_ch * 32768.0) for i in range(0, total_samples, n_ch)]
+    else:
+        samples = [v / 32768.0 for v in ints]
+    # Downsample naively for fast pitch/noise math
+    if sr > 16000:
+        stride = max(1, sr // 16000)
+        samples = samples[::stride]
+        sr = sr // stride
+    return samples, sr
 
 
 def analyze_prosody_and_noise(audio_path: Path, expected_word_count: int) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -369,7 +358,7 @@ def load_clips_from_args(manifest_path: Path | None, audio_dir: Path | None, var
     if manifest_path:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
         base = manifest_path.parent
-        items = data.get("results") or data.get("clips") or data.get("items") or (data if isinstance(data, list) else [])
+        items = data if isinstance(data, list) else data.get("results") or data.get("clips") or data.get("items") or []
         for it in items:
             files = it.get("files") or {}
             rel = files.get(variant) or files.get("master") or it.get("path") or it.get("file")
@@ -392,6 +381,43 @@ def load_clips_from_args(manifest_path: Path | None, audio_dir: Path | None, var
             if p.suffix.lower() in (".wav", ".mp3", ".m4a", ".ogg"):
                 clips.append({"id": p.stem, "section": "", "voiceLabel": "", "text": "", "audioPath": p})
     return clips
+
+
+def audit_clip(clip: dict[str, Any], target_lufs: float, max_tp: float, whisper: Any) -> dict[str, Any]:
+    """Run one clip through all gates."""
+    apath = Path(clip["audioPath"])
+    g1 = measure_loudness_ebur128(apath, target_lufs, max_tp)
+    g4, g5 = analyze_prosody_and_noise(apath, len(normalize_for_wer(clip["text"])))
+
+    if whisper is not None and clip["text"]:
+        segs, _ = whisper.transcribe(str(apath), vad_filter=True)
+        hyp = " ".join(s.text.strip() for s in segs).strip()
+        wer = compute_wer(clip["text"], hyp)
+        g2 = {
+            "status": "PASS" if wer <= 0.08 else ("WARN" if wer <= 0.15 else "FAIL"),
+            "wer": wer,
+            "transcript": hyp,
+        }
+        g3 = check_domain_pronunciation(clip["text"], hyp)
+    else:
+        g2 = {"status": "SKIPPED", "note": "Run on Colab GPU (without --no-whisper) for WER"}
+        g3 = {"status": "SKIPPED", "note": "Requires Gate 2 Whisper transcript"}
+
+    statuses = [g["status"] for g in (g1, g2, g3, g4, g5) if g["status"] != "SKIPPED"]
+    return {
+        "id": clip["id"],
+        "voiceLabel": clip["voiceLabel"],
+        "section": clip["section"],
+        "file": apath.name,
+        "verdict": "FAIL" if "FAIL" in statuses else ("WARN" if "WARN" in statuses else "PASS"),
+        "gates": {
+            "gate1_loudness": g1,
+            "gate2_wer": g2,
+            "gate3_pronunciation": g3,
+            "gate4_prosody": g4,
+            "gate5_noise": g5,
+        },
+    }
 
 
 def maybe_unassign_colab(enabled: bool) -> bool:
@@ -453,43 +479,10 @@ def main(argv: list[str] | None = None) -> int:
             if not apath.exists():
                 results.append({"id": clip["id"], "verdict": "FAIL", "error": f"Missing file: {apath}"})
                 continue
-
-            g1 = measure_loudness_ebur128(apath, args.target_lufs, args.max_tp)
-            ref_words = len(normalize_for_wer(clip["text"]))
-            g4, g5 = analyze_prosody_and_noise(apath, ref_words)
-
-            if whisper is not None and clip["text"]:
-                segs, _ = whisper.transcribe(str(apath), vad_filter=True)
-                hyp = " ".join(s.text.strip() for s in segs).strip()
-                wer = compute_wer(clip["text"], hyp)
-                g2 = {
-                    "status": "PASS" if wer <= 0.08 else ("WARN" if wer <= 0.15 else "FAIL"),
-                    "wer": wer,
-                    "transcript": hyp,
-                }
-                g3 = check_domain_pronunciation(clip["text"], hyp)
-            else:
-                g2 = {"status": "SKIPPED", "note": "Run on Colab GPU (without --no-whisper) for WER"}
-                g3 = {"status": "SKIPPED", "note": "Requires Gate 2 Whisper transcript"}
-
-            statuses = [g["status"] for g in (g1, g2, g3, g4, g5) if g["status"] != "SKIPPED"]
-            verdict = "FAIL" if "FAIL" in statuses else ("WARN" if "WARN" in statuses else "PASS")
-            results.append(
-                {
-                    "id": clip["id"],
-                    "voiceLabel": clip["voiceLabel"],
-                    "section": clip["section"],
-                    "file": str(apath.name),
-                    "verdict": verdict,
-                    "gates": {
-                        "gate1_loudness": g1,
-                        "gate2_wer": g2,
-                        "gate3_pronunciation": g3,
-                        "gate4_prosody": g4,
-                        "gate5_noise": g5,
-                    },
-                }
-            )
+            try:
+                results.append(audit_clip(clip, args.target_lufs, args.max_tp, whisper))
+            except Exception as err:  # one broken file must not cost the report on all the others
+                results.append({"id": clip["id"], "verdict": "FAIL", "error": f"Could not check {apath.name}: {err}"})
 
         elapsed = round(time.perf_counter() - t0, 2)
         cu = round((elapsed / 3600.0) * GPU_CU_PER_HOUR.get(gpu_tier, 0.08), 4)
@@ -519,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
         for r in results:
             if "gates" not in r:
-                md_lines.append(f"| `{r['id']}` | - | **FAIL** | missing | - | - | - | - | - |")
+                md_lines.append(f"| `{r['id']}` | - | **FAIL** | {r['error']} | - | - | - | - | - |")
                 continue
             g1, g2, g3, g4, g5 = (
                 r["gates"]["gate1_loudness"],

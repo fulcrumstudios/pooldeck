@@ -7,7 +7,7 @@ import { CODEX_LIVE_WINDOW_MS, isDateFolderBeforeCutoff, readCodexTelemetry } fr
 // @ts-expect-error ESM script module without TS declaration
 import { readClaudeTelemetry } from '../../scripts/providers/claude.mjs';
 // @ts-expect-error ESM script module without TS declaration
-import { buildSubscriptionCliEnv, spawnStaticCli } from '../../scripts/lib/metaCouncilRunner.mjs';
+import { buildSubscriptionCliEnv, spawnStaticCli } from '../../scripts/lib/subprocess.mjs';
 
 let tmpDir: string;
 
@@ -83,6 +83,33 @@ describe('Codex adapter', () => {
     const third = await readCodexTelemetry({ codexHome: tmpDir, nowMs: now.getTime() + 1000 });
     expect(third.primaryRemainingPct).toBe(45);
     expect(openSpy.mock.calls.length).toBe(opensAfterFirst + 1);
+  });
+
+  it('reports the newest reading even when an older session log was written last', async () => {
+    const now = Date.now();
+    const dayDir = path.join(tmpDir, 'sessions', ...dateSegments(new Date(now)));
+    await fs.mkdir(dayDir, { recursive: true });
+    const write = async (name: string, usedPct: number, readingAgeMin: number, writtenAgeMin: number) => {
+      const file = path.join(dayDir, name);
+      await fs.writeFile(file, `${codexLine(usedPct, new Date(now - readingAgeMin * 60_000).toISOString())}\n`);
+      const written = new Date(now - writtenAgeMin * 60_000);
+      await fs.utimes(file, written, written);
+    };
+    await write('rollout-resumed.jsonl', 10, 90, 0);
+    await write('rollout-current.jsonl', 80, 5, 5);
+    const reading = await readCodexTelemetry({ codexHome: tmpDir, nowMs: now });
+    expect(reading.primaryRemainingPct).toBe(20);
+    expect(reading.observedAt).toBe(new Date(now - 5 * 60_000).toISOString());
+  });
+
+  it('retries a log that could not be opened instead of caching it as empty', async () => {
+    const now = Date.now();
+    const dayDir = path.join(tmpDir, 'sessions', ...dateSegments(new Date(now)));
+    await fs.mkdir(dayDir, { recursive: true });
+    await fs.writeFile(path.join(dayDir, 'rollout-locked.jsonl'), `${codexLine(30, new Date(now).toISOString())}\n`);
+    vi.spyOn(fs, 'open').mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EBUSY' }));
+    expect((await readCodexTelemetry({ codexHome: tmpDir, nowMs: now })).available).toBe(false);
+    expect((await readCodexTelemetry({ codexHome: tmpDir, nowMs: now })).primaryRemainingPct).toBe(70);
   });
 });
 

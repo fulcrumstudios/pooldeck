@@ -17,13 +17,15 @@ Usage (on Google Colab L4 via colab-mcp, or locally with --dry-run / --mode audi
     --input /content/drive/MyDrive/captures/pooldeck-demo.mp4 \
     --outdir /content/out/pooldeck-demo \
     --mode all \
-    --redact-terms "trevpless@gmail.com,192.168.86" \
+    --redact-terms "you@example.com,my-server.local" \
     --shorts 3 \
     --auto-unassign
 
 Guardrails:
   - Always verify --auto-unassign on Colab so idle GPUs never burn Compute Units.
   - Upload large raw videos to Google Drive so Colab mounts & pulls at datacenter speed.
+  - Only --mode all and blur hide secrets. master and shorts render whatever the input shows.
+  - privacy_contact_sheet.jpg shows the secrets next to their blurred version: check it, then delete it.
   - All dependencies are Apache-2.0 / MIT / BSD commercial-safe.
 """
 
@@ -32,8 +34,6 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
-import math
-import os
 import re
 import shutil
 import subprocess
@@ -184,19 +184,17 @@ def merge_blur_regions(
     return merged
 
 
-def run_cmd(cmd: list[str], quiet: bool = False) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        check=True,
-        text=True,
-        stdout=subprocess.PIPE if quiet else None,
-        stderr=subprocess.PIPE if quiet else None,
-    )
+def run_cmd(cmd: list[str]) -> str:
+    """Run a tool quietly and return what it logged. When it fails, the error says why."""
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(f"{cmd[0]} failed with exit code {proc.returncode}:\n{proc.stderr.strip()[-1500:]}")
+    return proc.stderr
 
 
 def ffprobe_metadata(video_path: Path) -> dict[str, Any]:
     if not shutil.which("ffprobe"):
-        return {"duration": 0.0, "width": 0, "height": 0, "fps": 30.0}
+        return {"duration": 0.0, "width": 0, "height": 0, "fps": 30.0, "hasAudio": True}
     out = subprocess.check_output(
         [
             "ffprobe",
@@ -211,15 +209,17 @@ def ffprobe_metadata(video_path: Path) -> dict[str, Any]:
         text=True,
     )
     data = json.loads(out)
-    vstream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
+    streams = data.get("streams", [])
+    vstream = next((s for s in streams if s.get("codec_type") == "video"), {})
     fps_raw = str(vstream.get("r_frame_rate", "30/1"))
     num, _, den = fps_raw.partition("/")
-    fps = float(num) / float(den or 1) if num.isdigit() else 30.0
+    fps = float(num) / float(den or 1) if num.isdigit() and den != "0" else 30.0
     return {
         "duration": float(data.get("format", {}).get("duration", 0.0)),
         "width": int(vstream.get("width", 1920)),
         "height": int(vstream.get("height", 1080)),
         "fps": round(fps, 3),
+        "hasAudio": any(s.get("codec_type") == "audio" for s in streams),
     }
 
 
@@ -233,21 +233,21 @@ def has_nvenc() -> bool:
         return False
 
 
+def split_time(sec: float, units_per_second: int) -> tuple[int, int, int, int]:
+    """Hours, minutes, seconds and fraction. Rounds first, so 1.9996 s becomes 2.000 and never 1.1000."""
+    rest, fraction = divmod(round(max(0.0, sec) * units_per_second), units_per_second)
+    minutes, s = divmod(rest, 60)
+    h, m = divmod(minutes, 60)
+    return h, m, s, fraction
+
+
 def format_srt_ts(sec: float) -> str:
-    sec = max(0.0, sec)
-    h = int(sec // 3600)
-    m = int((sec % 3600) // 60)
-    s = int(sec % 60)
-    ms = int(round((sec - math.floor(sec)) * 1000))
+    h, m, s, ms = split_time(sec, 1000)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
 def format_ass_ts(sec: float) -> str:
-    sec = max(0.0, sec)
-    h = int(sec // 3600)
-    m = int((sec % 3600) // 60)
-    s = int(sec % 60)
-    cs = int(round((sec - math.floor(sec)) * 100))
+    h, m, s, cs = split_time(sec, 100)
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
@@ -261,21 +261,21 @@ def stage_audio_master(
     t0 = time.perf_counter()
     raw_wav = outdir / "audio_raw.wav"
     master_wav = outdir / "audio_master.wav"
-    run_cmd(["ffmpeg", "-y", "-i", str(input_video), "-vn", "-ac", "2", "-ar", "48000", str(raw_wav)], quiet=True)
+    run_cmd(["ffmpeg", "-y", "-i", str(input_video), "-vn", "-ac", "2", "-ar", "48000", str(raw_wav)])
 
     source_for_loudnorm = raw_wav
     detail = "ffmpeg extract + 2-pass loudnorm"
     if use_demucs and shutil.which("demucs"):
         demucs_dir = outdir / "demucs_sep"
         device = "cuda" if gpu_tier != "CPU" else "cpu"
-        run_cmd(["demucs", "--two-stems=vocals", "-n", "htdemucs", "-d", device, "-o", str(demucs_dir), str(raw_wav)], quiet=True)
+        run_cmd(["demucs", "--two-stems=vocals", "-n", "htdemucs", "-d", device, "-o", str(demucs_dir), str(raw_wav)])
         vocals = demucs_dir / "htdemucs" / raw_wav.stem / "vocals.wav"
         if vocals.exists():
             source_for_loudnorm = vocals
             detail = f"demucs htdemucs ({device}) + 2-pass loudnorm"
 
     # 2-pass EBU R128 broadcast loudness normalization (-14 LUFS / -1.0 dBTP default)
-    pass1 = subprocess.run(
+    log = run_cmd(
         [
             "ffmpeg",
             "-hide_banner",
@@ -286,14 +286,10 @@ def stage_audio_master(
             "-f",
             "null",
             "-",
-        ],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True,
+        ]
     )
-    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", pass1.stderr, re.DOTALL)
-    if m:
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", log, re.DOTALL)
+    if m and "inf" not in m.group(0):  # silence measures as -inf, which the second pass refuses
         stats = json.loads(m.group(0))
         af = (
             f"highpass=f=75,loudnorm=I={target_lufs}:TP=-1.0:LRA=9:"
@@ -304,7 +300,7 @@ def stage_audio_master(
     else:
         af = f"highpass=f=75,loudnorm=I={target_lufs}:TP=-1.0:LRA=9"
 
-    run_cmd(["ffmpeg", "-y", "-i", str(source_for_loudnorm), "-af", af, "-ar", "48000", "-ac", "2", str(master_wav)], quiet=True)
+    run_cmd(["ffmpeg", "-y", "-i", str(source_for_loudnorm), "-af", af, "-ar", "48000", "-ac", "2", str(master_wav)])
     dt = time.perf_counter() - t0
     cu, cents = estimate_cost(dt, gpu_tier)
     return master_wav, StageMetric("audio_master", round(dt, 2), cu, cents, "ok", detail)
@@ -394,50 +390,62 @@ def stage_ocr_autoblur(
     reader = easyocr.Reader(["en"], gpu=(gpu_tier != "CPU"), verbose=False)
     cap = cv2.VideoCapture(str(input_video))
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    step = max(1, int(round(fps / max(0.5, scan_fps))))
+    scan_every = 1.0 / max(0.5, scan_fps)
 
     raw_hits: list[BlurRegion] = []
+    latest_hits: list[BlurRegion] = []
     evidence_tiles: list[Any] = []
     frame_idx = 0
+    t_sec = 0.0
+    next_scan = 0.0
 
     while True:
         ok, frame = cap.read()
         if not ok:
             break
-        if frame_idx % step == 0:
-            t_sec = frame_idx / fps
-            results = reader.readtext(frame)
-            for bbox, text, conf in results:
-                if conf < 0.35:
-                    continue
-                hit = detect_secret_match(text, extra_terms)
-                if not hit:
-                    continue
-                rule, preview = hit
-                xs = [int(pt[0]) for pt in bbox]
-                ys = [int(pt[1]) for pt in bbox]
-                x, y = max(0, min(xs)), max(0, min(ys))
-                w, h = max(1, max(xs) - x), max(1, max(ys) - y)
-                raw_hits.append(BlurRegion(t_sec, t_sec + (step / fps), x, y, w, h, rule, preview))
-                if len(evidence_tiles) < 12:
-                    fh, fw = frame.shape[:2]
-                    cx1, cy1 = max(0, x - 20), max(0, y - 20)
-                    cx2, cy2 = min(fw, x + w + 20), min(fh, y + h + 20)
-                    crop = frame[cy1:cy2, cx1:cx2].copy()
-                    blurred = cv2.GaussianBlur(crop, (51, 51), 0)
-                    pair = cv2.resize(np.hstack([crop, blurred]), (480, 120))
-                    cv2.putText(
-                        pair,
-                        f"{t_sec:.1f}s [{rule}] -> BLURRED",
-                        (8, 22),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55,
-                        (0, 220, 255),
-                        2,
-                    )
-                    evidence_tiles.append(pair)
+        # Screen recordings rarely have a constant frame rate, so the frame number does not tell the time.
+        pos_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+        t_sec = pos_ms / 1000.0 if pos_ms > 0 else frame_idx / fps
         frame_idx += 1
+        if t_sec < next_scan:
+            continue
+        next_scan = t_sec + scan_every
+        # Nobody looked since the last scan, so what it found stays covered until this one.
+        for region in latest_hits:
+            region.t_end = max(region.t_end, t_sec)
+        latest_hits = []
+        # The reader is often unsure about random characters. A text that matches a rule is blurred all the same.
+        for bbox, text, _confidence in reader.readtext(frame):
+            hit = detect_secret_match(text, extra_terms)
+            if not hit:
+                continue
+            rule, preview = hit
+            xs = [int(pt[0]) for pt in bbox]
+            ys = [int(pt[1]) for pt in bbox]
+            x, y = max(0, min(xs)), max(0, min(ys))
+            w, h = max(1, max(xs) - x), max(1, max(ys) - y)
+            latest_hits.append(BlurRegion(t_sec, t_sec + scan_every, x, y, w, h, rule, preview))
+            if len(evidence_tiles) < 12:
+                fh, fw = frame.shape[:2]
+                cx1, cy1 = max(0, x - 20), max(0, y - 20)
+                cx2, cy2 = min(fw, x + w + 20), min(fh, y + h + 20)
+                crop = frame[cy1:cy2, cx1:cx2].copy()
+                blurred = cv2.GaussianBlur(crop, (51, 51), 0)
+                pair = cv2.resize(np.hstack([crop, blurred]), (480, 120))
+                cv2.putText(
+                    pair,
+                    f"{t_sec:.1f}s [{rule}] -> BLURRED",
+                    (8, 22),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (0, 220, 255),
+                    2,
+                )
+                evidence_tiles.append(pair)
+        raw_hits.extend(latest_hits)
     cap.release()
+    for region in latest_hits:
+        region.t_end = max(region.t_end, t_sec)
 
     merged = merge_blur_regions(raw_hits)
     (outdir / "blur_regions.json").write_text(
@@ -448,6 +456,7 @@ def stage_ocr_autoblur(
         sheet = np.vstack(evidence_tiles)
         contact_sheet = outdir / "privacy_contact_sheet.jpg"
         cv2.imwrite(str(contact_sheet), sheet)
+        print(f"NOTE: {contact_sheet.name} shows the secrets unblurred. Check it, then delete it.", file=sys.stderr)
 
     dt = time.perf_counter() - t0
     cu, cents = estimate_cost(dt, gpu_tier)
@@ -461,54 +470,53 @@ def stage_ocr_autoblur(
     )
 
 
+def build_blur_graph(regions: list[BlurRegion], frame_w: int, frame_h: int) -> tuple[str, str]:
+    """Filter graph that blurs every region during its time window, and the label of its output."""
+    chains: list[str] = []
+    label = "0:v"
+    for idx, r in enumerate(regions):
+        w, h = min(r.w, frame_w or r.w), min(r.h, frame_h or r.h)
+        # ffmpeg refuses a radius above half of the blurred area. Colour planes are half as large as the picture.
+        radius, colour_radius = min(20, min(w, h) // 2), min(20, min(w, h) // 4)
+        chains.append(
+            f"[{label}]split[base{idx}][tmp{idx}];"
+            f"[tmp{idx}]crop={w}:{h}:{r.x}:{r.y},boxblur={radius}:5:{colour_radius}:5[b{idx}];"
+            f"[base{idx}][b{idx}]overlay={r.x}:{r.y}:enable='between(t,{r.t_start:.2f},{r.t_end:.2f})'[v{idx}]"
+        )
+        label = f"v{idx}"
+    return ";".join(chains), label
+
+
 def stage_render_master_and_preview(
     input_video: Path,
-    master_audio: Path,
+    master_audio: Path | None,
     blur_regions: list[BlurRegion],
     outdir: Path,
     gpu_tier: str,
     upscale_4k: bool,
+    meta: dict[str, Any],
 ) -> tuple[Path, Path, StageMetric]:
     t0 = time.perf_counter()
     use_nv = has_nvenc() and gpu_tier != "CPU"
     vcodec = "h264_nvenc" if use_nv else "libx264"
     preset_args = ["-preset", "p5", "-cq", "19"] if use_nv else ["-preset", "medium", "-crf", "18"]
 
-    # Build FFmpeg selective Gaussian blur filtergraph (handles up to 24 windows cleanly)
-    vf_parts: list[str] = []
-    filter_complex = None
+    upscale = "scale=3840:2160:flags=lanczos"
     if blur_regions:
-        chains: list[str] = []
-        last_label = "0:v"
-        for idx, r in enumerate(blur_regions[:24]):
-            b_lbl = f"b{idx}"
-            o_lbl = f"v{idx}"
-            chains.append(
-                f"[{last_label}]split[base{idx}][tmp{idx}];"
-                f"[tmp{idx}]crop={r.w}:{r.h}:{r.x}:{r.y},boxblur=20:5[{b_lbl}];"
-                f"[base{idx}][{b_lbl}]overlay={r.x}:{r.y}:enable='between(t,{r.t_start:.2f},{r.t_end:.2f})'[{o_lbl}]"
-            )
-            last_label = o_lbl
+        graph, label = build_blur_graph(blur_regions, meta["width"], meta["height"])
         if upscale_4k:
-            chains.append(f"[{last_label}]scale=3840:2160:flags=lanczos[vout]")
-            last_label = "vout"
-        filter_complex = ";".join(chains)
-        v_map = f"[{last_label}]"
+            graph, label = f"{graph};[{label}]{upscale}[vout]", "vout"
+        video_args = ["-filter_complex", graph, "-map", f"[{label}]"]
     else:
-        if upscale_4k:
-            vf_parts.append("scale=3840:2160:flags=lanczos")
-        v_map = "0:v"
+        video_args = ["-map", "0:v", *(["-vf", upscale] if upscale_4k else [])]
 
     master_mp4 = outdir / ("master_4k.mp4" if upscale_4k else "master_hd.mp4")
-    cmd = ["ffmpeg", "-y", "-i", str(input_video), "-i", str(master_audio)]
-    if filter_complex:
-        cmd += ["-filter_complex", filter_complex, "-map", v_map, "-map", "1:a"]
-    else:
-        cmd += ["-map", v_map, "-map", "1:a"]
-        if vf_parts:
-            cmd += ["-vf", ",".join(vf_parts)]
-    cmd += ["-c:v", vcodec, *preset_args, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(master_mp4)]
-    run_cmd(cmd, quiet=True)
+    audio_input = ["-i", str(master_audio)] if master_audio else []
+    audio_args = ["-map", "1:a", "-c:a", "aac", "-b:a", "192k"] if master_audio else []
+    run_cmd(
+        ["ffmpeg", "-y", "-i", str(input_video), *audio_input, *video_args, *audio_args]
+        + ["-c:v", vcodec, *preset_args, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(master_mp4)]
+    )
 
     preview_mp4 = outdir / "preview_1080p.mp4"
     run_cmd(
@@ -529,8 +537,7 @@ def stage_render_master_and_preview(
             "-movflags",
             "+faststart",
             str(preview_mp4),
-        ],
-        quiet=True,
+        ]
     )
     dt = time.perf_counter() - t0
     cu, cents = estimate_cost(dt, gpu_tier)
@@ -596,7 +603,8 @@ def stage_vertical_shorts(
         vf = "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920:flags=lanczos"
         if ass_path and ass_path.exists():
             escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
-            vf += f",ass='{escaped}'"
+            # A cut clip starts at 0, while the captions keep the times of the whole video.
+            vf += f",setpts=PTS+{start:.2f}/TB,ass='{escaped}',setpts=PTS-{start:.2f}/TB"
         run_cmd(
             [
                 "ffmpeg",
@@ -621,8 +629,7 @@ def stage_vertical_shorts(
                 "-movflags",
                 "+faststart",
                 str(out_short),
-            ],
-            quiet=True,
+            ]
         )
         outputs.append(out_short)
     dt = time.perf_counter() - t0
@@ -689,13 +696,17 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         meta = ffprobe_metadata(input_path)
-        master_audio, m_aud = stage_audio_master(input_path, outdir, args.demucs, args.target_lufs, gpu_tier)
-        metrics.append(m_aud)
-        artifacts["masterAudio"] = str(master_audio)
+        if args.mode in ("master", "shorts"):
+            print(f"WARNING: --mode {args.mode} does not look for secrets. Use --mode all or blur to hide them.", file=sys.stderr)
+        master_audio: Path | None = None
+        if meta["hasAudio"]:
+            master_audio, m_aud = stage_audio_master(input_path, outdir, args.demucs, args.target_lufs, gpu_tier)
+            metrics.append(m_aud)
+            artifacts["masterAudio"] = str(master_audio)
 
         segments: list[dict[str, Any]] = []
         ass_path: Path | None = None
-        if args.mode in ("all", "audit", "shorts"):
+        if master_audio and args.mode in ("all", "audit", "shorts"):
             segments, ass_path, m_wh = stage_transcribe(master_audio, outdir, args.whisper_model, gpu_tier)
             metrics.append(m_wh)
             artifacts["transcript"] = str(outdir / "transcript.json")
@@ -712,7 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         master_mp4 = input_path
         if args.mode in ("all", "blur", "master"):
             master_mp4, preview_mp4, m_ren = stage_render_master_and_preview(
-                input_path, master_audio, blur_regions, outdir, gpu_tier, args.upscale_4k
+                input_path, master_audio, blur_regions, outdir, gpu_tier, args.upscale_4k, meta
             )
             metrics.append(m_ren)
             artifacts["masterVideo"] = str(master_mp4)

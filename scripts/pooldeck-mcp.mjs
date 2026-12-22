@@ -5,8 +5,8 @@
  * Next Moves, outcome recording, Meta Coach, and High-Effort Council brief/save tools.
  */
 import readline from 'node:readline';
-import { getTelemetryStatePath, mergeTelemetryPatch, readTelemetryState } from './lib/telemetryStore.mjs';
-import { computeClaimRemindersForMcp, getMergedPool, listRecipesMeta, resolveRecipeForMcp, routeTaskForMcp } from './lib/mcpRouter.mjs';
+import { getTelemetryStatePath, isValidPoolId, mergeTelemetryPatch, readTelemetryState } from './lib/telemetryStore.mjs';
+import { computeClaimRemindersForMcp, getMergedPool, listRecipesMeta, resolveRecipeForMcp, routeTaskForMcp, scorePoolForMcp } from './lib/mcpRouter.mjs';
 import { collectMultiProviderTelemetry } from './providers/normalize.mjs';
 import { scanAllowlistedLocalProjects } from './lib/projectScanner.mjs';
 import { appendOutcomeEvent, readOutcomeEvents, readPlaybookPolicy, runMetaCoachAnalysis } from './lib/metaCoachCore.mjs';
@@ -80,6 +80,34 @@ function buildStatusSummary(state, agyStatus) {
   return { selectedTier: state.selectedTier, tierConfigured: brief.tierConfigured, billingDayOfMonth: state.billingDayOfMonth, agyTelemetrySource: agyStatus, stateFile: getTelemetryStatePath(), stateUpdatedAt: state.updatedAt, sessionBrief: brief.text, pools, reminders: computeClaimRemindersForMcp(state) };
 }
 
+/** The quota values one log call changes, given the pool as it is stored right now. The store clamps and rounds them. */
+function buildUsagePatch(pool, { remainingPct, delta, used }) {
+  const isPercentPool = pool.metering === 'dual_percent';
+  const patch = {};
+  if (typeof remainingPct === 'number') patch.primaryRemainingPct = remainingPct;
+  else if (typeof delta === 'number' && isPercentPool) patch.primaryRemainingPct = (pool.primaryRemainingPct ?? 100) - delta;
+  if (typeof used === 'number') patch.used = used;
+  else if (typeof delta === 'number' && !isPercentPool) patch.used = Number(pool.used || 0) + delta;
+  return patch;
+}
+
+function getLogWarning(poolId, label, delta) {
+  if (!TRACKED_IDS.includes(poolId)) {
+    return `Warning: \`${poolId}\` is not a PoolDeck pool, so no routing or balance uses this log. Known pools: ${TRACKED_IDS.join(', ')}.`;
+  }
+  const looksLikeAssetCount =
+    poolId === 'cloud-credits' && Number.isInteger(delta) && delta >= 2 && /\b(plates?|images?|clips?|frames?|sprites?)\b/i.test(label) && !/(\$|usd\b)/i.test(label);
+  return looksLikeAssetCount
+    ? 'Warning: `cloud-credits` tracks USD spend, not asset counts. Double-check `delta` reflects estimated USD rather than number of images/plates.'
+    : undefined;
+}
+
+/** Whether work may be routed to a pool: the user has it, it is not flagged, and enough weekly quota is left. */
+function isPoolOpen(state, poolId, minWeeklyPct = 0) {
+  const pool = getMergedPool(state, poolId);
+  return pool.visible !== false && scorePoolForMcp(pool, state).usable && (pool.weeklyRemainingPct ?? 100) >= minWeeklyPct;
+}
+
 const HANDLERS = {
   async pooldeck_status(args) {
     const { state, agyStatus } = await loadState(args.refreshAgy !== false);
@@ -96,30 +124,16 @@ const HANDLERS = {
     const poolId = typeof args.poolId === 'string' ? args.poolId.trim() : '';
     const label = typeof args.label === 'string' ? args.label.trim() : '';
     if (!poolId || !label) return errText('Both `poolId` and `label` are required.');
-    const cur = await readTelemetryState();
-    const ex = getMergedPool(cur, poolId) || { id: poolId, metering: 'numeric_credits', used: 0, limit: 100 };
-    const nowIso = new Date().toISOString();
-    const poolPatch = { lastUpdatedAt: nowIso };
-    if (typeof args.remainingPct === 'number') poolPatch.primaryRemainingPct = Math.min(100, Math.max(0, Math.round(args.remainingPct)));
-    else if (typeof args.delta === 'number' && ex.metering === 'dual_percent') poolPatch.primaryRemainingPct = Math.min(100, Math.max(0, Math.round((ex.primaryRemainingPct ?? 100) - args.delta)));
-    if (typeof args.used === 'number') poolPatch.used = Math.max(0, args.used);
-    else if (typeof args.delta === 'number' && ex.metering !== 'dual_percent') poolPatch.used = Math.max(0, Number(ex.used || 0) + args.delta);
-    const poolFlags = typeof args.flagDepleted === 'boolean' ? { [poolId]: args.flagDepleted ? { depleted: true, note: label, flaggedAt: nowIso, source: 'mcp_agent' } : null } : {};
-    const next = await mergeTelemetryPatch({
-      pools: { [poolId]: poolPatch },
-      poolFlags,
-      agentLogs: [{ id: `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, timestamp: nowIso, poolId, label, delta: typeof args.delta === 'number' ? args.delta : 0, source: 'mcp_agent' }],
-    });
-    const unitWarning =
-      poolId === 'cloud-credits' &&
-      typeof args.delta === 'number' &&
-      Number.isInteger(args.delta) &&
-      args.delta >= 2 &&
-      /\b(plates?|images?|clips?|frames?|sprites?)\b/i.test(label) &&
-      !/(\$|usd\b)/i.test(label)
-        ? 'Warning: `cloud-credits` tracks USD spend, not asset counts. Double-check `delta` reflects estimated USD rather than number of images/plates.'
-        : undefined;
-    return okText({ ok: true, poolId, updatedPool: next.pools[poolId], activeFlag: next.poolFlags[poolId] || null, ...(unitWarning ? { warning: unitWarning } : {}), stateFile: getTelemetryStatePath() });
+    if (!isValidPoolId(poolId)) return errText(`Invalid \`poolId\`. Known pools: ${TRACKED_IDS.join(', ')}.`);
+    const timestamp = new Date().toISOString();
+    const flag = args.flagDepleted ? { depleted: true, note: label, flaggedAt: timestamp, source: 'mcp_agent' } : null;
+    const next = await mergeTelemetryPatch((current) => ({
+      pools: { [poolId]: buildUsagePatch(getMergedPool(current, poolId) ?? {}, args) },
+      poolFlags: typeof args.flagDepleted === 'boolean' ? { [poolId]: flag } : {},
+      agentLogs: [{ id: `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, timestamp, poolId, label, delta: args.delta, source: 'mcp_agent' }],
+    }));
+    const warning = getLogWarning(poolId, label, args.delta);
+    return okText({ ok: true, poolId, updatedPool: next.pools[poolId], activeFlag: next.poolFlags[poolId] || null, ...(warning ? { warning } : {}), stateFile: getTelemetryStatePath() });
   },
   async pooldeck_workflow_recipe(args) {
     const { state } = await loadState(true);
@@ -136,12 +150,16 @@ const HANDLERS = {
   },
   async pooldeck_next_moves(args) {
     const limit = Math.max(1, Math.min(8, Number(args.limit) || 3));
-    const [{ state, codex, claude }, scanned, policy] = await Promise.all([loadState(Boolean(args.refreshAgy)), scanAllowlistedLocalProjects(), readPlaybookPolicy()]);
-    const flowRem = Math.max(0, (state.pools['google-flow']?.limit ?? 25000) - (state.pools['google-flow']?.used ?? 0));
-    const codexWk = codex?.available ? codex.weeklyRemainingPct : state.pools['openai-codex']?.weeklyRemainingPct ?? null;
-    const agyPartnerWk = state.pools['antigravity-partner']?.weeklyRemainingPct ?? 100;
-    const agyGeminiWk = state.pools['antigravity']?.weeklyRemainingPct ?? 100;
-    const pickCodexOrAgy = (min3p) => (codexWk !== null && codexWk >= 25 ? ['codex_astra', 'openai-codex'] : agyPartnerWk >= min3p ? ['antigravity_claude', 'antigravity-partner'] : ['antigravity_gemini', 'antigravity']);
+    const [{ state, claude }, scanned, policy] = await Promise.all([loadState(Boolean(args.refreshAgy)), scanAllowlistedLocalProjects(), readPlaybookPolicy()]);
+    const flow = getMergedPool(state, 'google-flow');
+    const flowRem = Math.max(0, (flow.limit ?? 0) - (flow.used ?? 0));
+    const codex = getMergedPool(state, 'openai-codex');
+    const codexWk = codex.visible ? codex.weeklyRemainingPct : null;
+    const agyPartnerWk = getMergedPool(state, 'antigravity-partner').weeklyRemainingPct ?? 100;
+    const agyGeminiWk = getMergedPool(state, 'antigravity').weeklyRemainingPct ?? 100;
+    const pickPartnerOrGemini = (minPartnerPct) =>
+      isPoolOpen(state, 'antigravity-partner', minPartnerPct) ? ['antigravity_claude', 'antigravity-partner'] : ['antigravity_gemini', 'antigravity'];
+    const pickReviewer = (minPartnerPct) => (isPoolOpen(state, 'openai-codex', 25) ? ['codex_astra', 'openai-codex'] : pickPartnerOrGemini(minPartnerPct));
 
     const moves = [];
     for (const proj of scanned.projects) {
@@ -150,20 +168,20 @@ const HANDLERS = {
         let archetype = 'scoped_cleanup', targetAgent = 'antigravity_gemini', targetPoolId = 'antigravity';
         let title = `Clean up recent work in ${proj.name}`;
         let prompt = `Inspect ${filesStr} and complete scoped cleanup with verification tests.`;
-        if (sig.kind === 'visual_flow_opportunity' && flowRem >= 1000) {
+        if (sig.kind === 'visual_flow_opportunity' && flowRem >= 1000 && isPoolOpen(state, 'google-flow')) {
           archetype = 'flow_video_visuals'; targetAgent = 'google_flow'; targetPoolId = 'google-flow';
           title = `Create Flow showcase clips for ${proj.name}`;
           prompt = `Using Google Flow (${flowRem.toLocaleString()} credits left), create 2-3 Veo 3.1 clips and Nano Banana 3 hero frames highlighting recent UI updates in ${proj.name} (${(sig.files || []).slice(0, 3).join(', ')}).`;
         } else if (sig.kind === 'subsystem_concentration') {
-          archetype = 'fresh_perspective_review'; [targetAgent, targetPoolId] = pickCodexOrAgy(25);
+          archetype = 'fresh_perspective_review'; [targetAgent, targetPoolId] = pickReviewer(25);
           title = `Fresh-perspective audit of ${proj.name}`;
           prompt = `Review concentrated changes in ${proj.name} (${filesStr}) for edge cases, coupling, and missing invariants; verify with tests.`;
         } else if (sig.kind === 'code_without_tests') {
-          archetype = 'regression_tests'; [targetAgent, targetPoolId] = pickCodexOrAgy(35);
+          archetype = 'regression_tests'; [targetAgent, targetPoolId] = pickReviewer(35);
           title = `Add regression tests for ${proj.name}`;
           prompt = `Add targeted unit/integration tests covering recently modified files in ${proj.name}: ${filesStr}. Run tests and verify green.`;
         } else if (sig.kind === 'stale_wip_branch') {
-          archetype = 'wip_branch_rescue'; [targetAgent, targetPoolId] = agyPartnerWk >= 30 ? ['antigravity_claude', 'antigravity-partner'] : ['antigravity_gemini', 'antigravity'];
+          archetype = 'wip_branch_rescue'; [targetAgent, targetPoolId] = pickPartnerOrGemini(30);
           title = `Triage idle branch "${sig.branch}" in ${proj.name}`;
           prompt = `Inspect git diff between main and "${sig.branch}" (idle ${sig.daysSinceChange}d) in ${proj.name}; recommend merge, cherry-pick, or delete.`;
         } else if (sig.kind === 'interface_docs_drift') {
@@ -210,7 +228,7 @@ async function handleRequest({ id, method, params }) {
     if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} });
     if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
     if (method === 'tools/call') {
-      const fn = HANDLERS[params?.name];
+      const fn = Object.hasOwn(HANDLERS, params?.name ?? '') ? HANDLERS[params.name] : null;
       return send({ jsonrpc: '2.0', id, result: fn ? await fn(params?.arguments || {}) : errText(`Unknown tool: ${params?.name}`) });
     }
     if (method === 'resources/list') return send({ jsonrpc: '2.0', id, result: { resources: RESOURCES } });
@@ -235,7 +253,14 @@ async function handleRequest({ id, method, params }) {
   }
 }
 
+process.stdout.on('error', () => {}); // the client hung up; stdin closing ends this process once pending writes finish
+
 readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line) => {
-  if (!line.trim()) return;
-  try { void handleRequest(JSON.parse(line)); } catch { /* ignore malformed line */ }
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return; // not a JSON-RPC message
+  }
+  if (message && typeof message === 'object') void handleRequest(message);
 });

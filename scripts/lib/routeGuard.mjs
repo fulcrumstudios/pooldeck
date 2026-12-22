@@ -1,302 +1,269 @@
-import { getTierCapabilitySpec } from './sessionBrief.mjs';
-
-const DAY_MS = 24 * 3600 * 1000;
+/**
+ * PreToolUse rules for AI sessions: never generate media with an outdated model, and use open (expiring) Google Flow
+ * credits before paid API billing.
+ *
+ * The guard only sees command text, so it must recognize a call however a shell wraps it (loops, subshells, `bash -c`,
+ * background jobs) without tripping over text that merely mentions one (commit messages, prompts, search patterns).
+ */
+import { daysUntilBillingDay, getFlowCredits, getTierCapabilitySpec, isStateTierConfigured } from './planState.mjs';
 
 const ALLOW_PAID_ENV_RE = /(?:\$env:)?POOLDECK_ALLOW_PAID_MEDIA\s*=\s*['"]?1['"]?/i;
 const ALLOW_LEGACY_ENV_RE = /(?:\$env:)?POOLDECK_ALLOW_LEGACY_IMAGE_MODEL\s*=\s*['"]?1['"]?/i;
-const READ_ONLY_MEDIA_FLAGS_RE = /(?:^|\s)(--dry-run|--help|-h|--schema|--usage)(?=\s|$)/i;
 
-// Leading wrappers that still execute the following command (env assignments, PowerShell/Bash subshells, call operator, DPAPI secret runner).
-const LEADING_WRAPPER_RE =
-  /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\$\(\s*)|(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)|(?:env\s+(?:-u\s+\S+\s+)*)|(?:with-agent-env(?:\.ps1)?\s+)|(?:&\s+)|(?:\$\w+\s*=\s*\$\(\s*)|(?:\$\w+\s*=\s*\(\s*)|(?:\$\w+\s*=\s*))+/i;
+const SHELL_TOOLS = new Set(['run_command', 'bash', 'powershell']);
+const POWERSHELL_SYNTAX_RE = /(?:^|[\s;({|])\$(?:env:)?\w+\s*=|\b[A-Z][a-z]+-[A-Z]\w+/;
+const NESTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell', 'cmd', 'eval', 'iex', 'invoke-expression']);
+const API_RUNNER_RE = /^(?:curl|wget|invoke-restmethod|irm|invoke-webrequest|iwr|python[\d.]*|py|node|bun|deno|uvx?|npx|tsx)$/;
+/** Programs that only print, search, or store their arguments. */
+const MENTION_PROGRAMS = new Set(
+  'echo printf write-host write-output grep egrep rg findstr select-string sls git gh cat type get-content sed awk'.split(' ')
+);
+const MEDIA_SUBCOMMANDS = new Set(['image', 'video', 'music']);
+const READ_ONLY_FLAGS = new Set(['--dry-run', '--help', '-h', '--schema', '--usage']);
 
-const GEMINI_API_MEDIA_STMT_RE =
-  /^['"]?(?:[\w:\\/.-]*[/\\])?gemini-api(?:\.exe)?['"]?\s+(image|video|music)\b/i;
-
-const DIRECT_API_RUNNER_STMT_RE =
-  /^['"]?(?:[\w:\\/.-]*[/\\])?(?:curl(?:\.exe)?|Invoke-RestMethod|irm|python3?(?:\.exe)?|py(?:\.exe)?|node(?:\.exe)?)['"]?\b/i;
-
-// Legacy / inferior image models that must NEVER be defaulted to now that Nano Banana 3 is out.
+// Outdated models that must NEVER be a default now that Nano Banana 3 and Lyria 4 are out.
 const LEGACY_IMAGE_MODEL_RE =
   /\b(gemini-nano-banana-2(?:\.\d+)?|nano-banana-2(?:\.\d+)?|nano-banana-pro(?:-preview)?|gemini-3\.1-flash(?:-lite)?-image|gemini-3-pro-image|gemini-2\.5-flash-image|imagen-[\w.-]+)\b/i;
-
 const LEGACY_MUSIC_MODEL_RE = /\b(lyria-3(?:\.\d+|-[\w.-]+)?)\b/i;
+/** What `gemini-api music` runs when no `-m` is given. */
+const CLI_DEFAULT_MUSIC_MODEL = 'lyria-3.5';
 
-const DIRECT_MEDIA_MODEL_RE =
-  /\b(gemini-nano-banana(?:-[\w.]+)?|gemini-3\.1-flash(?:-lite)?-image|gemini-3-pro-image|gemini-2\.5-flash-image|nano-banana-pro(?:-preview)?|imagen-[\w.-]+|veo-[\w.-]+|gemini-omni-[\w.-]+)\b/i;
-const DIRECT_API_CALL_RE =
-  /(generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|interactions\.create|generate_images|generateImages|generateContent)/i;
+const MEDIA_MODEL_RE = /\b(gemini-nano-banana(?:-[\w.]+)?|veo-[\w.-]+|gemini-omni-[\w.-]+)\b/i;
+const ANY_MODEL_RE = /\b(?:gemini-(?:\d|nano|omni)|nano-banana|imagen-|veo-|lyria-)/i;
+const GENERATIVE_API_RE =
+  /(?:generativelanguage|aiplatform)\.googleapis\.com|interactions\.create|generate_?(?:images|videos|content)/i;
 
-const EXPLICIT_FLOW_BYPASS_RE =
-  /\b(?:skip|bypass|don'?t\s+use|do\s+not\s+use|without|instead\s+of|ignore)\s+(?:google\s+)?flow\b/i;
-const EXPLICIT_API_APPROVAL_RE =
-  /\b(?:use|run|via|with|allow|approve|go\s+ahead\s+with|stick\s+with|keep\s+using|prefer|force)\s+(?:the\s+)?(?:gemini[- ]api|paid\s+api|api\s+credits?|cloud\s+credits?|ai\s+studio\s+api|vertex\s+api|cli\s+for\s+(?:images?|video))\b/i;
-const EXPLICIT_LEGACY_IMAGE_APPROVAL_RE =
-  /\b(?:use|run|via|with|allow|approve|force|stick\s+with)\s+(?:the\s+)?(?:built[- ]?in\s+image(?:-generator)?|image[- ]generator(?:\s+subagent)?|nano[- ]banana[- ]?2(?:\.\d+)?|older\s+nano\s+banana|legacy\s+image\s+model|gemini-3\.1-flash(?:-lite)?-image|gemini-3-pro-image|gemini-2\.5-flash-image)\b/i;
-const EXPLICIT_LEGACY_MUSIC_APPROVAL_RE =
-  /\b(?:use|run|via|with|allow|approve|force)\s+(?:the\s+)?lyria[- ]?3(?:\.\d+)?\b/i;
-
-function isStateTierConfigured(state) {
-  if (!state || typeof state !== 'object') return false;
-  if (state.tierConfigured === true) return true;
-  if (state.tierConfigured === false) return false;
-  const hasPools = Boolean(state.pools && Object.keys(state.pools).length > 0);
-  return Boolean((state.updatedAt || hasPools) && getTierCapabilitySpec(state.selectedTier));
-}
-
-function daysUntilBillingDay(billingDay, now = new Date()) {
-  const candidate = new Date(now.getFullYear(), now.getMonth(), Math.min(28, Math.max(1, billingDay || 15)));
-  if (candidate.getTime() <= now.getTime()) candidate.setMonth(candidate.getMonth() + 1);
-  return Math.max(0, Math.ceil((candidate.getTime() - now.getTime()) / DAY_MS));
-}
+const FLOW_BYPASS_RE = /\b(?:skip|bypass|don['’]?t\s+use|do\s+not\s+use|without|instead\s+of|ignore)\s+(?:google\s+)?flow\b/gi;
+const PAID_API_APPROVAL_RE =
+  /\b(?:use|run|via|with|allow|approve|go\s+ahead\s+with|stick\s+with|keep\s+using|prefer|force)\s+(?:the\s+)?(?:gemini[- ]api|paid\s+api|api\s+credits?|cloud\s+credits?|ai\s+studio\s+api|vertex\s+api|cli\s+for\s+(?:images?|video))\b/gi;
+const LEGACY_IMAGE_APPROVAL_RE =
+  /\b(?:use|run|via|with|allow|approve|force|stick\s+with)\s+(?:the\s+)?(?:built[- ]?in\s+image(?:-generator)?|image[- ]generator(?:\s+subagent)?|nano[- ]banana[- ]?2(?:\.\d+)?|older\s+nano\s+banana|legacy\s+image\s+model|gemini-3\.1-flash(?:-lite)?-image|gemini-3-pro-image|gemini-2\.5-flash-image)\b/gi;
+const LEGACY_MUSIC_APPROVAL_RE = /\b(?:use|run|via|with|allow|approve|force)\s+(?:the\s+)?lyria[- ]?3(?:\.\d+)?\b/gi;
+/** A negation earlier in the same clause: "never use nano banana 2" is the opposite of an approval. */
+const NEGATED_CLAUSE_RE =
+  /\b(?:not|never|no\s+longer|avoid|stop|(?:do|does|did|should|must|ca|wo|could|would)n['’]?t)\b[^.!?;:,\n—–]*$/i;
 
 /**
- * Splits a shell / PowerShell command line into top-level executable statements,
- * respecting single/double quotes and PowerShell here-strings (@"..."@ / @'...'@)
- * so quoted mentions inside commit messages, prompts, or grep patterns never split.
+ * Splits a Bash or PowerShell command line into top-level statements, each a list of commands (every pipeline stage,
+ * subshell, and block), each a list of words. Quoted strings, here-strings, and heredoc bodies stay single words.
  */
-export function splitShellStatements(cmd) {
-  const text = String(cmd || '');
+function parseShell(source, isPowerShell) {
   const statements = [];
-  let buf = '';
-  let inSingle = false;
-  let inDouble = false;
-  let hereQuote = null; // '"' or "'"
+  let rest = source;
+  let commands = [];
+  let words = [];
+  let word = null; // null between words
+  let depth = 0;
 
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    const next = text[i + 1] || '';
+  const append = (text) => {
+    word = (word ?? '') + text;
+  };
+  const endWord = () => {
+    if (word !== null) words.push(word);
+    word = null;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length > 0) commands.push(words);
+    words = [];
+  };
+  const nest = (step) => {
+    endCommand();
+    depth = Math.max(0, depth + step);
+  };
+  const endStatement = () => {
+    endCommand();
+    if (depth > 0) return; // still inside a subshell or block
+    if (commands.length > 0) statements.push(commands);
+    commands = [];
+  };
+  const addHeredoc = ([, , delimiter]) => {
+    endWord();
+    const bodyStart = rest.indexOf('\n') + 1;
+    if (bodyStart === 0) return;
+    const closing = new RegExp(String.raw`^[ \t]*${delimiter}[ \t]*\r?$`, 'm').exec(rest.slice(bodyStart));
+    const bodyEnd = closing ? bodyStart + closing.index : rest.length;
+    words.push(rest.slice(bodyStart, bodyEnd));
+    rest = rest.slice(0, bodyStart) + rest.slice(bodyEnd + (closing?.[0].length ?? 0));
+  };
 
-    if (hereQuote) {
-      buf += ch;
-      if (ch === hereQuote && next === '@' && (i === 0 || text[i - 1] === '\n' || text[i - 1] === '\r')) {
-        buf += '@';
-        i += 1;
-        hereQuote = null;
-      }
+  const doubleQuoted = isPowerShell ? /^"((?:[^"`]+|`[\s\S]?)*)"?/ : /^"((?:[^"\\`]+|[\\`][\s\S]?)*)"?/;
+  const rules = [
+    [/^@(['"])\r?\n([\s\S]*?\n)?\1@/, (m) => append(m[2] ?? '')], // PowerShell here-string
+    [/^'((?:[^']+|'')*)'?/, (m) => append(m[1])],
+    [doubleQuoted, (m) => append(m[1].replace(/[\\`](["$`\\])/g, '$1'))],
+    [/^\$\{[^}\n]*\}/, (m) => append(m[0])],
+    [/^<<</, endWord],
+    [/^<<[-~]?[ \t]*(['"]?)([A-Za-z_]\w*)\1/, addHeredoc],
+    [/^(?:&>>?|[<>]+&?)/, endWord], // redirects, so the `&` in `2>&1` never separates commands
+    [/^[\\`^]\r?\n/, endWord], // line continuation
+    [isPowerShell ? /^`[\s\S]/ : /^\\[\s\S]/, (m) => append(m[0])],
+    [/^(?:&&|\|\||[;&\n])/, endStatement],
+    [/^[({]/, () => nest(1)],
+    [/^[)}]/, () => nest(-1)],
+    [/^[|`]/, endCommand],
+    [/^[,\s]/, endWord],
+    [/^(?:[^\s'"`\\;|&(){}<>,$@^]+|[\s\S])/, (m) => append(m[0])],
+  ];
+
+  while (rest) {
+    if (word === null && rest.startsWith('#')) {
+      rest = rest.slice(rest.search(/\n|$/)); // comment
       continue;
     }
-
-    if (!inSingle && !inDouble && ch === '@' && (next === '"' || next === "'")) {
-      const after = text[i + 2] || '';
-      if (after === '\n' || after === '\r') {
-        hereQuote = next;
-        buf += ch + next;
-        i += 1;
-        continue;
-      }
+    for (const [pattern, handle] of rules) {
+      const match = pattern.exec(rest);
+      if (!match) continue;
+      rest = rest.slice(match[0].length);
+      handle(match);
+      break;
     }
-
-    if (inDouble) {
-      buf += ch;
-      if ((ch === '\\' || ch === '`') && next) {
-        buf += next;
-        i += 1;
-        continue;
-      }
-      if (ch === '"') inDouble = false;
-      continue;
-    }
-
-    if (inSingle) {
-      buf += ch;
-      if (ch === "'" && next === "'") {
-        buf += next;
-        i += 1;
-        continue;
-      }
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-
-    if (ch === '"') {
-      inDouble = true;
-      buf += ch;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      buf += ch;
-      continue;
-    }
-
-    // Statement separators outside quotes: ;, \n, \r, &&, ||, |
-    if (ch === ';' || ch === '\n' || ch === '\r') {
-      if (buf.trim()) statements.push(buf.trim());
-      buf = '';
-      continue;
-    }
-    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-      if (buf.trim()) statements.push(buf.trim());
-      buf = '';
-      i += 1;
-      continue;
-    }
-    if (ch === '|') {
-      if (buf.trim()) statements.push(buf.trim());
-      buf = '';
-      continue;
-    }
-
-    buf += ch;
   }
-
-  if (buf.trim()) statements.push(buf.trim());
+  depth = 0;
+  endStatement();
   return statements;
 }
 
+/** The top-level statements of a command line as plain text without quotes. */
+export const splitShellStatements = (cmd) =>
+  parseShell(String(cmd || ''), POWERSHELL_SYNTAX_RE.test(cmd)).map((commands) => commands.flat().join(' '));
+
+/** `& "C:\tools\Gemini-API.cmd"` and `$hero=gemini-api` both run `gemini-api`. */
+const programName = (word) =>
+  word
+    .replace(/^\$[\w:]+=/, '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
+    .toLowerCase();
+
+const onlyMentions = (words) => MENTION_PROGRAMS.has(programName(words.find((word) => !/^\w+=/.test(word)) ?? ''));
+const isReadOnly = (words) => words.some((word) => READ_ONLY_FLAGS.has(word));
+
+function readCliCall(args, allWords) {
+  if (isReadOnly(args)) return null;
+  // Global flags may come first: `gemini-api -o json image "hero"`
+  const subcommand = args
+    .find((arg, i) => MEDIA_SUBCOMMANDS.has(arg.toLowerCase()) || !(arg.startsWith('-') || args[i - 1]?.startsWith('-')))
+    ?.toLowerCase();
+  if (!MEDIA_SUBCOMMANDS.has(subcommand)) return null;
+  const call = { via: 'cli', mediaType: subcommand };
+  if (subcommand === 'video') return call;
+
+  const modelFlagAt = args.findIndex((arg) => /^(?:-m|--model)(?:=|$)/.test(arg));
+  const model = modelFlagAt < 0 ? '' : (args[modelFlagAt].split('=')[1] ?? args[modelFlagAt + 1] ?? '');
+  // A variable can hold any model named elsewhere in the command. Prompts may name a model without using it.
+  const named = (/[$%]/.test(model) ? allWords : args).filter((word) => !/\s/.test(word) || /^\s*[[{]/.test(word)).join(' ');
+  const legacyModel = (subcommand === 'music' ? LEGACY_MUSIC_MODEL_RE : LEGACY_IMAGE_MODEL_RE).exec(named)?.[1];
+  if (legacyModel) return { ...call, legacyModel };
+
+  const usesDefault = modelFlagAt < 0 && !ANY_MODEL_RE.test(named) && !args.some((arg) => arg.startsWith('@'));
+  return subcommand === 'music' && usesDefault ? { ...call, legacyModel: CLI_DEFAULT_MUSIC_MODEL, isCliDefault: true } : call;
+}
+
+function readDirectApiCall(statementText, commandText) {
+  if (!GENERATIVE_API_RE.test(statementText)) return null;
+  // A call that names no model takes it from a variable set elsewhere in the command.
+  const scope = ANY_MODEL_RE.test(statementText) ? statementText : commandText;
+  const legacyMusic = LEGACY_MUSIC_MODEL_RE.exec(scope)?.[1];
+  if (legacyMusic) return { via: 'direct', mediaType: 'music', legacyModel: legacyMusic };
+  const legacyModel = LEGACY_IMAGE_MODEL_RE.exec(scope)?.[1];
+  const model = legacyModel ?? MEDIA_MODEL_RE.exec(scope)?.[1];
+  if (!model) return null;
+  return { via: 'direct', mediaType: /^(?:veo|gemini-omni)-/i.test(model) ? 'video' : 'image', model, legacyModel };
+}
+
+/** Every media generation call that running `source` would make. */
+function findMediaCalls(source, isPowerShell) {
+  const statements = parseShell(source, isPowerShell);
+  const allWords = statements.flat(2);
+  const calls = [];
+  for (const commands of statements) {
+    const running = commands.filter((words) => !onlyMentions(words)).map((words) => ({ words, programs: words.map(programName) }));
+    for (const { words, programs } of running) {
+      const cliAt = programs.indexOf('gemini-api');
+      if (cliAt >= 0) calls.push(readCliCall(words.slice(cliAt + 1), allWords));
+      const shellAt = programs.findIndex((program) => NESTED_SHELLS.has(program));
+      if (shellAt < 0) continue;
+      const nestedPowerShell = /^(?:pwsh|powershell|iex|invoke-expression)$/.test(programs[shellAt]);
+      for (const script of words.slice(shellAt + 1).filter((word) => /\s/.test(word))) {
+        calls.push(...findMediaCalls(script, nestedPowerShell));
+      }
+    }
+    if (running.some(({ words, programs }) => programs.some((program) => API_RUNNER_RE.test(program)) && !isReadOnly(words))) {
+      calls.push(readDirectApiCall(commands.flat().join(' '), allWords.join(' ')));
+    }
+  }
+  return calls.filter(Boolean);
+}
+
 /**
- * Classifies a PreToolUse tool invocation to determine whether it:
- *  1) uses an outdated/inferior model (built-in Nano Banana 2 `image-generator`,
- *     `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `lyria-3*`, etc.), OR
- *  2) attempts paid-API image/video generation when Google Flow credits are open.
+ * Classifies a PreToolUse tool invocation: `null` when it generates no media, `{ bypass: true }` when paid media was
+ * approved inline, otherwise a detection of either an outdated model or a billed image/video call.
  */
 export function classifyMediaToolCall(toolName, toolArgs) {
-  const lowerTool = String(toolName || '').trim().toLowerCase();
+  const tool = String(toolName || '').trim().toLowerCase();
   const args = toolArgs && typeof toolArgs === 'object' ? toolArgs : {};
 
-  // 1. Antigravity built-in image-generator subagent (hardcoded to older Nano Banana 2 + burns AGY Gemini quota)
-  if (lowerTool === 'invoke_subagent') {
-    const typeName = String(args.TypeName ?? args.typeName ?? '').trim().toLowerCase();
-    if (typeName === 'image-generator') {
-      return {
-        kind: 'subagent_image_generator',
-        mediaType: 'image',
-        isLegacyModel: true,
-        legacyModelName: 'Nano Banana 2 (built-in image-generator subagent)',
-        surfaceLabel: 'built-in `image-generator` subagent (hardcoded to older Nano Banana 2 on Antigravity quota)',
-        targetPoolId: 'antigravity',
-      };
-    }
-    return null;
+  // Antigravity's built-in image-generator is hardcoded to Nano Banana 2 and burns Antigravity Gemini quota.
+  if (tool === 'invoke_subagent') {
+    if (String(args.TypeName ?? args.typeName ?? '').trim().toLowerCase() !== 'image-generator') return null;
+    return {
+      kind: 'subagent_image_generator',
+      mediaType: 'image',
+      isLegacyModel: true,
+      legacyModelName: 'Nano Banana 2 (built-in image-generator subagent)',
+      surfaceLabel: 'built-in `image-generator` subagent (hardcoded to older Nano Banana 2 on Antigravity quota)',
+      targetPoolId: 'antigravity',
+    };
+  }
+  if (!SHELL_TOOLS.has(tool)) return null;
+
+  const cmd = String(args.CommandLine ?? args.command ?? '');
+  const calls = findMediaCalls(cmd, tool === 'powershell' || (tool === 'run_command' && POWERSHELL_SYNTAX_RE.test(cmd)));
+
+  // An outdated model anywhere in the command wins, so an approved first call never hides it.
+  const legacy = ALLOW_LEGACY_ENV_RE.test(cmd) ? undefined : calls.find((call) => call.legacyModel);
+  if (legacy) {
+    const { via, mediaType, legacyModel, isCliDefault } = legacy;
+    return {
+      kind: `legacy_${mediaType}_model`,
+      mediaType,
+      isLegacyModel: true,
+      legacyModelName: legacyModel,
+      surfaceLabel:
+        via === 'cli'
+          ? `\`gemini-api ${mediaType}\` with outdated model \`${legacyModel}\`${isCliDefault ? ' (the CLI default without `-m`)' : ''}`
+          : `direct API call with outdated ${mediaType} model \`${legacyModel}\``,
+      targetPoolId: 'cloud-credits',
+    };
   }
 
-  // 2. Shell command invocations (Antigravity `run_command` or Claude Code `Bash`)
-  if (lowerTool === 'run_command' || lowerTool === 'bash') {
-    const cmd = String(args.CommandLine ?? args.command ?? '').trim();
-    if (!cmd) return null;
-
-    const allowPaidMedia = ALLOW_PAID_ENV_RE.test(cmd);
-    const allowLegacyModel = ALLOW_LEGACY_ENV_RE.test(cmd);
-
-    const statements = splitShellStatements(cmd);
-    for (const rawStmt of statements) {
-      const stmt = rawStmt.replace(LEADING_WRAPPER_RE, '').trim();
-      if (!stmt) continue;
-      if (READ_ONLY_MEDIA_FLAGS_RE.test(stmt)) continue;
-
-      const cliMatch = GEMINI_API_MEDIA_STMT_RE.exec(stmt);
-      if (cliMatch) {
-        const subcmd = cliMatch[1].toLowerCase();
-
-        // Check legacy music model (lyria-3 / lyria-3.5) explicitly passed
-        if (subcmd === 'music') {
-          const legacyMusic = LEGACY_MUSIC_MODEL_RE.exec(stmt);
-          if (legacyMusic && !allowLegacyModel) {
-            return {
-              kind: 'legacy_music_model',
-              mediaType: 'music',
-              isLegacyModel: true,
-              legacyModelName: legacyMusic[1],
-              surfaceLabel: `\`gemini-api music\` with outdated model \`${legacyMusic[1]}\``,
-              targetPoolId: 'cloud-credits',
-              allowPaidMedia,
-            };
-          }
-          continue;
-        }
-
-        // Check legacy image model (Nano Banana 1/2/2.1/Pro / Imagen) even if paid API was approved!
-        const legacyImg = subcmd === 'image' ? LEGACY_IMAGE_MODEL_RE.exec(stmt) : null;
-        if (legacyImg && !allowLegacyModel) {
-          return {
-            kind: 'legacy_image_model',
-            mediaType: 'image',
-            isLegacyModel: true,
-            legacyModelName: legacyImg[1],
-            surfaceLabel: `\`gemini-api image\` with outdated model \`${legacyImg[1]}\``,
-            targetPoolId: 'cloud-credits',
-            allowPaidMedia,
-          };
-        }
-
-        if (allowPaidMedia) {
-          return { bypass: true, reason: 'explicit_env_override' };
-        }
-
-        return {
-          kind: subcmd === 'video' ? 'cli_gemini_api_video' : 'cli_gemini_api_image',
-          mediaType: subcmd,
-          isLegacyModel: false,
-          surfaceLabel: `\`gemini-api ${subcmd}\` (bills GEMINI_API_KEY / Cloud API credits, NOT Google Flow)`,
-          targetPoolId: 'cloud-credits',
-        };
-      }
-
-      if (DIRECT_API_RUNNER_STMT_RE.test(stmt) && DIRECT_API_CALL_RE.test(stmt)) {
-        const legacyMusic = LEGACY_MUSIC_MODEL_RE.exec(stmt);
-        if (legacyMusic && !allowLegacyModel) {
-          return {
-            kind: 'legacy_music_model',
-            mediaType: 'music',
-            isLegacyModel: true,
-            legacyModelName: legacyMusic[1],
-            surfaceLabel: `direct API call with outdated music model \`${legacyMusic[1]}\``,
-            targetPoolId: 'cloud-credits',
-            allowPaidMedia,
-          };
-        }
-
-        const legacyImg = LEGACY_IMAGE_MODEL_RE.exec(stmt);
-        if (legacyImg && !allowLegacyModel) {
-          return {
-            kind: 'legacy_image_model',
-            mediaType: 'image',
-            isLegacyModel: true,
-            legacyModelName: legacyImg[1],
-            surfaceLabel: `direct API call with outdated image model \`${legacyImg[1]}\``,
-            targetPoolId: 'cloud-credits',
-            allowPaidMedia,
-          };
-        }
-
-        if (DIRECT_MEDIA_MODEL_RE.test(stmt)) {
-          if (allowPaidMedia) {
-            return { bypass: true, reason: 'explicit_env_override' };
-          }
-          const modelMatch = DIRECT_MEDIA_MODEL_RE.exec(stmt);
-          const modelName = modelMatch ? modelMatch[1] : 'media model';
-          const isVideo = /^(veo-|gemini-omni-)/i.test(modelName);
-          return {
-            kind: isVideo ? 'direct_api_video' : 'direct_api_image',
-            mediaType: isVideo ? 'video' : 'image',
-            isLegacyModel: false,
-            surfaceLabel: `direct API call to \`${modelName}\` (bills Cloud/AI Studio API, NOT Google Flow)`,
-            targetPoolId: 'cloud-credits',
-          };
-        }
-      }
-    }
-  }
-
-  return null;
+  const billed = calls.find((call) => call.mediaType !== 'music');
+  if (!billed) return null;
+  if (ALLOW_PAID_ENV_RE.test(cmd)) return { bypass: true, reason: 'explicit_env_override' };
+  return {
+    kind: `${billed.via === 'cli' ? 'cli_gemini_api' : 'direct_api'}_${billed.mediaType}`,
+    mediaType: billed.mediaType,
+    isLegacyModel: false,
+    surfaceLabel:
+      billed.via === 'cli'
+        ? `\`gemini-api ${billed.mediaType}\` (bills GEMINI_API_KEY / Cloud API credits, NOT Google Flow)`
+        : `direct API call to \`${billed.model}\` (bills Cloud/AI Studio API, NOT Google Flow)`,
+    targetPoolId: 'cloud-credits',
+  };
 }
 
-export function hasExplicitUserOverride(lastUserInput, detection) {
-  const text = String(lastUserInput || '').trim();
-  if (!text) return false;
-  if (detection?.kind === 'legacy_music_model') {
-    return EXPLICIT_LEGACY_MUSIC_APPROVAL_RE.test(text);
-  }
-  if (detection?.isLegacyModel) {
-    return EXPLICIT_LEGACY_IMAGE_APPROVAL_RE.test(text);
-  }
-  if (EXPLICIT_FLOW_BYPASS_RE.test(text)) return true;
-  return EXPLICIT_API_APPROVAL_RE.test(text);
+const approves = (text, phrase) => [...text.matchAll(phrase)].some((match) => !NEGATED_CLAUSE_RE.test(text.slice(0, match.index)));
+
+function hasExplicitUserOverride(lastUserInput, detection) {
+  const text = String(lastUserInput || '');
+  if (detection.kind === 'legacy_music_model') return approves(text, LEGACY_MUSIC_APPROVAL_RE);
+  if (detection.isLegacyModel) return approves(text, LEGACY_IMAGE_APPROVAL_RE);
+  return approves(text, FLOW_BYPASS_RE) || approves(text, PAID_API_APPROVAL_RE);
 }
 
 /**
- * Evaluates a PreToolUse hook payload against PoolDeck local telemetry & model-quality invariants.
+ * Evaluates a PreToolUse hook payload against PoolDeck's local telemetry and model-quality rules.
  * Returns `{ decision: 'allow' }` or `{ decision: 'deny', reason: '...' }`.
  */
 export function evaluateRouteGuard(payload, state, options = {}) {
@@ -306,12 +273,16 @@ export function evaluateRouteGuard(payload, state, options = {}) {
 
   const toolName = client === 'claude' ? payload?.tool_name : payload?.toolCall?.name;
   const toolArgs = client === 'claude' ? payload?.tool_input : payload?.toolCall?.args;
-  const lastUserInput = client === 'claude' ? '' : payload?.lastUserInput || '';
+  const lastUserInput = client === 'claude' ? '' : payload?.lastUserInput;
 
   const detection = classifyMediaToolCall(toolName, toolArgs);
   if (!detection || detection.bypass) {
     return { decision: 'allow', skippedReason: detection?.reason || 'not_guarded_media_call' };
   }
+
+  const flow = getFlowCredits(state);
+  const flowRemaining = flow.flagged ? 0 : flow.remaining;
+  const flowBalance = `${flowRemaining.toLocaleString()}/${flow.limit.toLocaleString()} monthly Google Flow credits open`;
 
   // 1. UNCONDITIONAL LEGACY MODEL BAN (Nano Banana 1/2/2.1/Pro, image-generator Nano Banana 2, Lyria 3*)
   // Never silently downgrade to older models even if Flow is empty or paid API is approved.
@@ -331,19 +302,9 @@ export function evaluateRouteGuard(payload, state, options = {}) {
       };
     }
 
-    const tier = isStateTierConfigured(state) ? getTierCapabilitySpec(state?.selectedTier) : null;
-    const flowPool = state?.pools?.['google-flow'] || {};
-    const flowLimit =
-      typeof flowPool.limit === 'number' && flowPool.limit > 0
-        ? flowPool.limit
-        : tier?.flowMonthlyCredits || 0;
-    const flowRem =
-      flowLimit > 0 && !state?.poolFlags?.['google-flow']?.depleted
-        ? Math.max(0, Math.round(flowLimit - Number(flowPool.used || 0)))
-        : 0;
     const flowHint =
-      flowRem > 0
-        ? `You have ${flowRem.toLocaleString()}/${flowLimit.toLocaleString()} monthly Google Flow credits open — route to Google Flow (https://flow.google.com/ via already-signed-in personal Chrome \`browser\` subagent or a ready-to-paste Flow prompt pack) for **Nano Banana 3 Studio** (14 refs, alpha PNG, SVG layers, up to 8K upscale at $0 API/AGY burn).`
+      flowRemaining > 0
+        ? `You have ${flowBalance} — route to Google Flow (https://flow.google.com/ via already-signed-in personal Chrome \`browser\` subagent or a ready-to-paste Flow prompt pack) for **Nano Banana 3 Studio** (14 refs, alpha PNG, SVG layers, up to 8K upscale at $0 API/AGY burn).`
         : 'Use **Google Flow** (https://flow.google.com/) or **`gemini-nano-banana-3`** (`gemini-api image -m gemini-nano-banana-3`) instead.';
 
     return {
@@ -354,8 +315,8 @@ export function evaluateRouteGuard(payload, state, options = {}) {
         'If the user explicitly approves API fallback, use `-m gemini-nano-banana-3` (with `POOLDECK_ALLOW_PAID_MEDIA=1`). Never fall back to `image-generator` (Nano Banana 2) or `gemini-nano-banana-2.1` / `gemini-3.1-flash-image` unless the user explicitly asks for the older model by name.',
       ].join('\n'),
       detection,
-      flowRemaining: flowRem,
-      flowLimit,
+      flowRemaining,
+      flowLimit: flow.limit,
     };
   }
 
@@ -363,60 +324,44 @@ export function evaluateRouteGuard(payload, state, options = {}) {
   if (String(env?.POOLDECK_ALLOW_PAID_MEDIA || '').trim() === '1') {
     return { decision: 'allow', skippedReason: 'process_env_override' };
   }
-
   if (hasExplicitUserOverride(lastUserInput, detection)) {
     return { decision: 'allow', skippedReason: 'explicit_user_override' };
   }
-
   if (!isStateTierConfigured(state)) {
     return { decision: 'allow', skippedReason: 'tier_not_configured' };
   }
-
-  const tier = getTierCapabilitySpec(state?.selectedTier);
-  if (!tier || tier.flowMonthlyCredits <= 0) {
+  if (!(getTierCapabilitySpec(state.selectedTier)?.flowMonthlyCredits > 0)) {
     return { decision: 'allow', skippedReason: 'tier_has_no_flow_credits' };
   }
-
-  if (state?.poolFlags?.['google-flow']?.depleted) {
+  if (flow.flagged) {
     return { decision: 'allow', skippedReason: 'flow_flagged_depleted' };
   }
-
-  const flowPool = state?.pools?.['google-flow'] || {};
-  const limit = typeof flowPool.limit === 'number' && flowPool.limit > 0 ? flowPool.limit : tier.flowMonthlyCredits;
-  const used = typeof flowPool.used === 'number' && flowPool.used >= 0 ? flowPool.used : 0;
-  const remaining = Math.max(0, Math.round(limit - used));
-
-  if (remaining <= 0) {
+  if (flowRemaining <= 0) {
     return { decision: 'allow', skippedReason: 'flow_exhausted' };
   }
 
-  const daysLeft = daysUntilBillingDay(state?.billingDayOfMonth, now);
-  const flowHeadline = `${remaining.toLocaleString()}/${limit.toLocaleString()} monthly Google Flow credits open (resets in ${daysLeft}d, no rollover)`;
-
-  const activeUsd = Number(state?.creditVault?.activeBalanceUsd || 0);
+  const daysLeft = daysUntilBillingDay(state.billingDayOfMonth, now);
+  const activeUsd = Number(state.creditVault?.activeBalanceUsd || 0);
   const burnContext =
     activeUsd <= 0
       ? ' PoolDeck shows $0 stacked Cloud/AI Studio credits confirmed (likely burning paid billing).'
       : ` Cloud/AI Studio stacked credits ($${activeUsd.toFixed(0)}) roll over 12 months, whereas Flow credits expire monthly.`;
-
   const mediaFeature =
     detection.mediaType === 'video'
       ? 'Veo 3.1 cinema & 4K upscale'
       : 'Nano Banana 3 Studio (same model + 14 refs, alpha PNG, SVG layers & up to 8K upscale)';
 
-  const reason = [
-    `PoolDeck Smart Route Guard blocked ${detection.surfaceLabel} because you have ${flowHeadline} with ${mediaFeature} at $0 API/Antigravity burn.${burnContext}`,
-    'Route via Google Flow FIRST (https://flow.google.com/):',
-    '1) Personal Chrome is already signed into the user\'s Google AI Ultra account for Flow — delegate to the built-in `browser` subagent to generate directly in https://flow.google.com/ (or use Studio Chrome :9333 if signed in), download outputs locally, and log usage via `pooldeck_log_usage({ poolId: "google-flow", delta, label })`.',
-    '2) If headless/browser automation is not suitable, DO NOT silently fall back to paid `gemini-api` or built-in `image-generator` (Nano Banana 2). Deliver a copy-paste Flow prompt pack for https://flow.google.com/ or ask the user to explicitly approve paid API (`POOLDECK_ALLOW_PAID_MEDIA=1` with `-m gemini-nano-banana-3` only).',
-  ].join('\n');
-
   return {
     decision: 'deny',
-    reason,
+    reason: [
+      `PoolDeck Smart Route Guard blocked ${detection.surfaceLabel} because you have ${flowBalance} (resets in ${daysLeft}d, no rollover) with ${mediaFeature} at $0 API/Antigravity burn.${burnContext}`,
+      'Route via Google Flow FIRST (https://flow.google.com/):',
+      '1) Personal Chrome is already signed into the user\'s Google AI Ultra account for Flow — delegate to the built-in `browser` subagent to generate directly in https://flow.google.com/ (or use Studio Chrome :9333 if signed in), download outputs locally, and log usage via `pooldeck_log_usage({ poolId: "google-flow", delta, label })`.',
+      '2) If headless/browser automation is not suitable, DO NOT silently fall back to paid `gemini-api` or built-in `image-generator` (Nano Banana 2). Deliver a copy-paste Flow prompt pack for https://flow.google.com/ or ask the user to explicitly approve paid API (`POOLDECK_ALLOW_PAID_MEDIA=1` with `-m gemini-nano-banana-3` only).',
+    ].join('\n'),
     detection,
-    flowRemaining: remaining,
-    flowLimit: limit,
+    flowRemaining,
+    flowLimit: flow.limit,
     daysUntilReset: daysLeft,
   };
 }

@@ -1,10 +1,10 @@
 /**
- * Shared read-only helpers for the Codex / Claude local session adapters:
- * bounded tail reads plus an mtime+size keyed parse cache so repeated bridge/MCP polls
- * skip re-reading and re-parsing session logs that have not changed.
+ * Shared read-only helpers for append-only JSONL logs: bounded tail reads plus an mtime+size keyed parse cache, so
+ * repeated bridge/MCP polls skip re-reading and re-parsing session logs that have not changed.
  */
 import fs from 'node:fs/promises';
 
+/** The last `maxBytes` of a file as text, or `null` when it cannot be read. The first line may be cut off. */
 export async function readTailUtf8(filePath, fileSize, maxBytes) {
   let fh;
   try {
@@ -15,16 +15,13 @@ export async function readTailUtf8(filePath, fileSize, maxBytes) {
     const { bytesRead } = await fh.read(buf, 0, length, start);
     return buf.subarray(0, bytesRead).toString('utf8');
   } catch {
-    return '';
+    return null;
   } finally {
     if (fh) await fh.close().catch(() => {});
   }
 }
 
-/**
- * Creates a bounded cache of `parse(tailText)` results keyed by file path and invalidated
- * whenever the file's mtime or size changes.
- */
+/** Bounded cache of `parse(tailText)` results per file. A changed mtime or size, or a failed read, is never served from it. */
 export function createTailParseCache({ maxEntries = 256, tailBytes }) {
   const entries = new Map();
 
@@ -32,16 +29,13 @@ export function createTailParseCache({ maxEntries = 256, tailBytes }) {
     async parse(file, parseFn) {
       const hit = entries.get(file.full);
       if (hit && hit.mtimeMs === file.mtimeMs && hit.size === file.size) return hit.value;
-      const value = parseFn(await readTailUtf8(file.full, file.size, tailBytes));
-      if (entries.size >= maxEntries) entries.delete(entries.keys().next().value);
+      const text = await readTailUtf8(file.full, file.size, tailBytes);
+      if (text === null) return parseFn('');
+      const value = parseFn(text);
+      entries.delete(file.full); // re-inserting keeps the oldest parse first in line for eviction
       entries.set(file.full, { mtimeMs: file.mtimeMs, size: file.size, value });
+      if (entries.size > maxEntries) entries.delete(entries.keys().next().value);
       return value;
-    },
-    clear() {
-      entries.clear();
-    },
-    get size() {
-      return entries.size;
     },
   };
 }
