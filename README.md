@@ -25,11 +25,6 @@ Anchored to SemiAnalysis's 2026 API-list-price benchmark (**`$10,436/mo` / `52.2
 
 ![PoolDeck API List-Price Value Breakdown](docs/screenshots/02-api-value-showcase.png)
 
-| "Before You Run" Workload Cost Simulator | 30-Day Multi-Pool History & Markdown Digest |
-| :---: | :---: |
-| ![Before You Run Workload Cost Simulator](docs/screenshots/03-workload-simulator.png) | ![Multi-Pool Burn and Credit History Chart](docs/screenshots/04-history-chart-claimed.png) |
-| *Compare Flow credits, your 12-month Cloud promo stack (Prepay `402`-aware), and 5h/daily pools before running Veo, Nano Banana 3, Batch API, TTS/Lyria, or coding sprints.* | *Zero-dependency responsive SVG chart (`7D` / `30D` / `All`) with hover inspection and 1-click Markdown digest copy/download.* |
-
 ---
 
 ## All 11 Google AI Pools Tracked in One Place
@@ -44,21 +39,19 @@ Anchored to SemiAnalysis's 2026 API-list-price benchmark (**`$10,436/mo` / `52.2
 - **Jules Coding Agent** — Rolling 24h task quota + concurrent slots *(with built-in Plan Sunset Radar flagging the Dec 31, 2026 wind-down)*
 - **NotebookLM** — Separate compute & Audio Overview / Cinematic Video quota
 - **Google One Cloud Storage** — `15 GB` to `30 TB` across Drive, Gmail & Photos
-- **Bundled Perks & Family Seats** — YouTube Premium Lite/Family, Google Home Premium, Health Premium, Workspace AI, Project Mariner & Genie 4, plus an interactive 6-seat Family Value Tracker
+- **Bundled Perks** — YouTube Premium Lite/Family, Google Home Premium, Health Premium, Workspace AI, Project Mariner & Genie 4
 
 ---
 
 ## Key Features
 
-### 1. API List-Price Value Mode & 30-Day Subscription Verdict
-- **One-Click Header Toggle (`API $ Value`):** Flip between clean `% / credits` mode and live **API-equivalent dollar value** across every PoolCard, the sidebar summary, and **Credits & ROI**.
+### 1. API List-Price Value Mode & Credit Vault
+- **One-Click Header Toggle (`API $ Value`):** Flip between clean `% / credits` mode and live **API-equivalent dollar value** across every PoolCard and **Credits & ROI**.
 - **"What Your Plan Buys" Interactive Breakdown:** Visualize both your **total included monthly ceiling** (e.g., `$15,579/mo · 77.9x` on Ultra 20x) and your **live realized API burn pace** vs. untapped headroom.
-- **"Am I Overpaying?" Verdict + `1200×630` PNG Share Card:** Client-side HTML5 `<canvas>` social card (zero PII, zero API keys) highlighting your tier fit, coverage, and API value ceiling.
 
-### 2. "Before You Run" Workload Cost Simulator & Instant Task Router
-- **Cost & Pool Simulator (AI Optimizer):** Pick from 6 workload presets (*Veo 3.1 Clips*, *Nano Banana 3 Images*, *Batch Gemini 4 API*, *TTS + Lyria Music*, *Multi-File Coding Sprint*, *Deep Research*), adjust batch size & Standard/HQ quality, and see live **Before → After** balances across your actual pools — including automatic warnings if AI Studio Prepay `<= $0` would trigger HTTP `402`.
+### 2. Instant Task Router & Multi-Pool Optimization
 - **Natural-Language Task Router:** Type any task right into the Pool Deck search bar (*"generate game icons"*, *"write unit tests"*, *"make a trailer"*) to get an instant `#1` pool recommendation ranked by live headroom & reset urgency.
-- **Live Multi-Pool Workflow Launchers ("Recipe Mode"):** 5 interactive pipelines that auto-reroute around hot or depleted pools with repo-aware copy-ready prompts.
+- **Load-Balance Alerts & Prepay `402` Diagnostics:** Automatically surfaces cold/expiring pools (like unused monthly Google Flow credits) and warns if AI Studio Prepay `<= $0` would trigger HTTP `402`.
 
 ### 3. Live Sync Across Desktop, Browser, Coding Agents & Phone
 - **Live Antigravity CLI Sync (`npm run agy-bridge` or Zero-Clone One-Liner):** Pulls exact 5h/weekly fractions & ISO reset times from the official `agy usage --json` CLI — plus zero-daemon paste and phone screenshot OCR sync.
@@ -69,7 +62,7 @@ Anchored to SemiAnalysis's 2026 API-list-price benchmark (**`$10,436/mo` / `52.2
 
 ### 4. Dual-Engine AI Optimizer & Smart Credit Claim UX
 - **Run on Gemini API *or* Your Antigravity Subscription:** Toggle between the Gemini API (AI Studio credits) or local sandboxed **`agy CLI`** (zero API key, zero AI Studio spend), with GitHub repo sync and project URL analysis.
-- **Deterministic Claim Checkmarks & `.ics` Calendar Reminders:** Unclaimed monthly grants show a 1-click **Claim Credits on Google** link; once claimed, Pool Deck, Credits & ROI, and Perks & Family switch cleanly to **`✓ Claimed`** badges. Export recurring RFC 5545 `.ics` alerts for credit claims, pre-reset Flow sweeps, and 12-month tranche expiries.
+- **Deterministic Claim Checkmarks & `.ics` Calendar Reminders:** Unclaimed monthly grants show a 1-click **Claim Credits on Google** link; once claimed, Pool Deck and Credits & ROI switch cleanly to **`✓ Claimed`** badges. Export recurring RFC 5545 `.ics` alerts for credit claims, pre-reset Flow sweeps, and 12-month tranche expiries.
 
 ### 5. Predictive Next Moves (with Expandable Project Briefs), Living Workflows & High-Effort Multi-Lab Council
 - **Expandable Project Briefs & Open Decisions:** Every **Next Moves** card expands in one click to show **Where It Left Off** (active branch, recent commits, uncommitted WIP files), **Key Points**, and interactive **Decisions to Make** you can check off, annotate, and inject straight into the ready-to-run prompt.

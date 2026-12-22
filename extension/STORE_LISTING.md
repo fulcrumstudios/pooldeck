@@ -44,8 +44,6 @@ Strict Privacy Guarantee:
 Upload these ready-made zero-PII screenshots from the repo (`docs/screenshots/`):
 1. `docs/screenshots/01-pool-deck-api-value.png` — Pool Deck overview with live gauges & API list-price value badges
 2. `docs/screenshots/02-api-value-showcase.png` — "What Your Subscription Buys at API List Prices" (up to $15,579/mo · 78x)
-3. `docs/screenshots/03-workload-simulator.png` — "Before You Run" Workload Cost Simulator across Flow, Cloud Promo $, and 5h pools
-4. `docs/screenshots/04-history-chart-claimed.png` — Multi-Pool 30-Day History Chart & Verified Claimed Credit Vault
 - **Store Icon (`128×128`):** `extension/dist/icons/icon-128.png` (made by `npm run build:extension`)
 
 ## 4. Single Purpose & Permission Justifications (Privacy Tab)
