@@ -18,26 +18,10 @@
  *   node session-brief-hook.mjs --client claude    # Claude Code SessionStart hook (plain text)
  *   node session-brief-hook.mjs --preview          # Print the live brief to stdout
  */
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readStdinJsonSync, readTelemetryStateSync } from './lib/localState.mjs';
 import { buildSessionBrief } from './lib/sessionBrief.mjs';
-
-function resolveStateFilePath() {
-  const custom = process.env.POOLDECK_STATE_FILE?.trim();
-  if (custom) return path.resolve(custom);
-  return path.join(os.homedir(), '.pooldeck', 'live-state.json');
-}
-
-function readLocalStateSync(filePath) {
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 function parseCliArgs(argv) {
   let client = 'antigravity';
@@ -72,58 +56,26 @@ function main() {
   const { client, preview, asJson, homeDir } = parseCliArgs(process.argv.slice(2));
 
   try {
-    const state = readLocalStateSync(resolveStateFilePath());
-    const brief = buildSessionBrief(state, { homeDir });
-
     if (preview || client === 'text') {
-      if (asJson) {
-        process.stdout.write(`${JSON.stringify(brief, null, 2)}\n`);
-      } else {
-        process.stdout.write(`${brief.text}\n`);
-      }
+      const brief = buildSessionBrief(readTelemetryStateSync(), { homeDir });
+      process.stdout.write(asJson ? `${JSON.stringify(brief, null, 2)}\n` : `${brief.text}\n`);
       return;
     }
 
-    // Read stdin payload when invoked as a lifecycle hook
-    let payload = null;
-    if (!process.stdin.isTTY) {
-      try {
-        const raw = fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '');
-        if (raw.trim()) {
-          payload = JSON.parse(raw);
-        }
-      } catch {
-        // Malformed stdin — fail open quietly
-        emitEmpty(client);
-        return;
-      }
+    const payload = readStdinJsonSync();
+    const eventName = client === 'claude' ? payload?.hook_event_name : payload?.hookEventName;
+    if (eventName && eventName !== 'SessionStart') {
+      emitEmpty(client);
+      return;
     }
 
+    const { text } = buildSessionBrief(readTelemetryStateSync(), { homeDir });
     if (client === 'claude') {
-      const eventName = payload?.hook_event_name || 'SessionStart';
-      if (eventName !== 'SessionStart') return;
-      process.stdout.write(`${brief.text}\n`);
-      return;
+      process.stdout.write(`${text}\n`);
+    } else {
+      // Antigravity SessionStart JSON contract (strict camelCase protojson)
+      process.stdout.write(`${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })}\n`);
     }
-
-    // Antigravity SessionStart JSON contract (strict camelCase protojson)
-    const eventName = payload?.hookEventName || 'SessionStart';
-    if (eventName !== 'SessionStart') {
-      process.stdout.write('{}\n');
-      return;
-    }
-
-    process.stdout.write(
-      `${JSON.stringify({
-        injectSteps: [
-          {
-            systemMessage: {
-              systemMessage: brief.text,
-            },
-          },
-        ],
-      })}\n`
-    );
   } catch {
     emitEmpty(client);
   }

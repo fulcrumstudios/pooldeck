@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDashboardStore } from './useDashboardStore';
 
 describe('useDashboardStore', () => {
   beforeEach(() => {
     useDashboardStore.getState().resetAllData();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('switches tiers while updating pool caps and preserving storage when requested', () => {
@@ -96,6 +99,7 @@ describe('useDashboardStore', () => {
   });
 
   it('resets recurring monthly perks and creates new month unclaimed tranche on calendar rollover', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-01-05T12:00:00Z') });
     const store = useDashboardStore.getState();
     store.selectTier('ai_pro', { preserveUsage: false, completeOnboarding: true });
     store.claimMonthlyCloudCredit();

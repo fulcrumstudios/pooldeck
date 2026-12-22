@@ -1,13 +1,13 @@
-const OBS_KEY = 'pooldeck_ext_observations';
-const SUM_KEY = 'pooldeck_web_summary';
+import { OBS_KEY, SUM_KEY, currentNumbers, readSaved } from './saved';
+
 const ALARM = 'pooldeck-badge-refresh';
 const OPTIONAL = [
   { id: 'pooldeck-claude-observer', origin: 'https://claude.ai/*' },
   { id: 'pooldeck-chatgpt-observer', origin: 'https://chatgpt.com/*' },
 ];
 
+/** Runs the page observer on the optional sites the user has allowed, and only on those. */
 async function syncOptionalScripts() {
-  if (!chrome.permissions?.contains || !chrome.scripting?.registerContentScripts) return;
   try {
     const ids = new Set((await chrome.scripting.getRegisteredContentScripts()).map((s) => s.id));
     for (const item of OPTIONAL) {
@@ -21,34 +21,39 @@ async function syncOptionalScripts() {
   } catch { /* ignore race */ }
 }
 
+function showBadge(text: string, color: string, title: string) {
+  chrome.action.setBadgeText({ text });
+  chrome.action.setBadgeBackgroundColor({ color });
+  chrome.action.setTitle({ title });
+}
+
 function updateBadge() {
-  chrome.storage.local.get([SUM_KEY, OBS_KEY], (res) => {
-    const s = (res?.[SUM_KEY] || {}) as { agyGemini5h?: number; flowRemaining?: number };
-    const o = (res?.[OBS_KEY] || {}) as Record<string, { primaryRemainingPct?: number; remaining?: number }>;
-    const pcts = [s.agyGemini5h, o['gemini-app']?.primaryRemainingPct].filter((n): n is number => typeof n === 'number');
-    if (pcts.length) {
-      const low = Math.min(...pcts);
-      chrome.action.setBadgeText({ text: low >= 100 ? '100' : `${low}%` });
-      chrome.action.setBadgeBackgroundColor({ color: low <= 20 ? '#e11d48' : low <= 50 ? '#d97706' : '#059669' });
-      chrome.action.setTitle({ title: `PoolDeck · Lowest 5h pool: ${low}%` });
-      return;
+  readSaved((observations, summary) => {
+    const { agyPct, geminiAppPct, flowCredits } = currentNumbers(observations, summary);
+    const percentages = [agyPct, geminiAppPct].filter((n) => n !== null);
+    if (percentages.length > 0) {
+      const low = Math.min(...percentages);
+      showBadge(low >= 100 ? '100' : `${low}%`, low <= 20 ? '#e11d48' : low <= 50 ? '#d97706' : '#059669', `PoolDeck · Lowest 5h pool: ${low}%`);
+    } else if (flowCredits !== null) {
+      showBadge(flowCredits >= 1000 ? `${Math.round(flowCredits / 1000)}k` : String(flowCredits), '#2563eb', `PoolDeck · Flow: ${flowCredits.toLocaleString()} credits`);
+    } else {
+      chrome.action.setBadgeText({ text: '' });
     }
-    const flow = o['google-flow']?.remaining ?? s.flowRemaining;
-    if (typeof flow === 'number') {
-      chrome.action.setBadgeText({ text: flow >= 1000 ? `${Math.round(flow / 1000)}k` : String(flow) });
-      chrome.action.setBadgeBackgroundColor({ color: '#2563eb' });
-      chrome.action.setTitle({ title: `PoolDeck · Flow: ${flow.toLocaleString()} credits` });
-      return;
-    }
-    chrome.action.setBadgeText({ text: '' });
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => { chrome.alarms.create(ALARM, { periodInMinutes: 1 }); void syncOptionalScripts(); updateBadge(); });
-chrome.runtime.onStartup?.addListener(() => { void syncOptionalScripts(); updateBadge(); });
-chrome.permissions?.onAdded?.addListener(() => void syncOptionalScripts());
-chrome.permissions?.onRemoved?.addListener(() => void syncOptionalScripts());
+function refresh() {
+  void syncOptionalScripts();
+  updateBadge();
+}
+
+chrome.runtime.onInstalled.addListener(refresh);
+chrome.runtime.onStartup.addListener(refresh);
+chrome.permissions.onAdded.addListener(() => void syncOptionalScripts());
+chrome.permissions.onRemoved.addListener(() => void syncOptionalScripts());
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === ALARM) updateBadge(); });
 chrome.storage.onChanged.addListener((c, area) => { if (area === 'local' && (c[OBS_KEY] || c[SUM_KEY])) updateBadge(); });
-void syncOptionalScripts();
-updateBadge();
+
+// Quotas come back with time alone, so the badge needs a clock. Chrome can lose alarms when it restarts.
+chrome.alarms.get(ALARM, (alarm) => { if (!alarm) chrome.alarms.create(ALARM, { periodInMinutes: 1 }); });
+refresh();

@@ -10,17 +10,20 @@ import { withFileLock } from '../../scripts/lib/atomicJson.mjs';
 let tmpDir: string;
 let stateFile: string;
 
+const CLI_AT = '2026-12-11T12:00:00.000Z';
+
 beforeEach(async () => {
+  // Stored readings age with the clock, so pin it to the moment these scenarios describe.
+  vi.setSystemTime('2026-12-11T14:00:00.000Z');
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-telemetry-'));
   stateFile = path.join(tmpDir, 'live-state.json');
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
-
-const CLI_AT = '2026-12-11T12:00:00.000Z';
 
 async function seedLiveCliPool() {
   await mergeTelemetryPatch(
@@ -204,5 +207,25 @@ describe('telemetryStore atomic writes', () => {
       }),
     ]);
     expect(order).toEqual([1, 2]);
+  });
+});
+
+describe('telemetryStore measurement times', () => {
+  const minutes = (n: number) => new Date(Date.parse(CLI_AT) + n * 60_000).toISOString();
+
+  it('goes by when stored numbers were measured, not by when something else about the pool changed', async () => {
+    const reading = (at: string, pct: number) => ({ pools: { 'openai-codex': { primaryRemainingPct: pct, lastUpdatedAt: at } } });
+    await mergeTelemetryPatch(reading(CLI_AT, 80), stateFile);
+    // The web app describes the pool an hour later without having measured it.
+    await mergeTelemetryPatch({ pools: { 'openai-codex': { name: 'Codex', limit: 100, lastUpdatedAt: minutes(60) } } }, stateFile);
+
+    const state = await mergeTelemetryPatch(reading(minutes(30), 55), stateFile);
+    expect(state.pools['openai-codex']).toMatchObject({ name: 'Codex', primaryRemainingPct: 55, quotaObservedAt: minutes(30) });
+  });
+
+  it('takes the limit of a new plan even when its own numbers are older', async () => {
+    await mergeTelemetryPatch({ pools: { 'google-flow': { used: 528, limit: 1000, lastUpdatedAt: minutes(10) } } }, stateFile);
+    const state = await mergeTelemetryPatch({ pools: { 'google-flow': { used: 0, limit: 25_000, lastUpdatedAt: CLI_AT } } }, stateFile);
+    expect(state.pools['google-flow']).toMatchObject({ used: 528, limit: 25_000, quotaObservedAt: minutes(10) });
   });
 });

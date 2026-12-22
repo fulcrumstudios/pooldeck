@@ -68,6 +68,8 @@ export interface PoolState {
   exactWeeklyResetAt?: string | null;
   lastResetAt: string;
   lastUpdatedAt: string;
+  /** When the quota numbers were measured or entered. Missing while a pool still shows plan defaults or demo numbers. */
+  quotaObservedAt?: string;
   verifiedSource?: PoolVerifiedSource | null;
   lastVerifiedAt?: string | null;
   freshnessState?: 'live' | 'stale' | 'reset_expected' | 'activity_only';
@@ -438,6 +440,7 @@ export type ApiBillingMode = 'unknown' | 'prepay' | 'postpay' | 'vertex';
 
 export interface DashboardState {
   schemaVersion: number;
+  /** When the user last changed something. Synced numbers do not count: each pool knows when it was measured. */
   stateUpdatedAt: string;
   onboarded: boolean;
   isDemoData: boolean;

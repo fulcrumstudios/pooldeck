@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { buildDemoUltraState } from '../data/plans';
+import { createDefaultLivingWorkflowsShared as createDefaultLivingWorkflows, createDefaultToolRadarShared as createDefaultToolRadar } from '../shared/pooldeckDefaults.mjs';
+import { applyCouncilProposalToState } from '../store/councilProposals';
 import {
-  applyCouncilProposalToState,
   buildCouncilQuotaPreview,
   buildLocalSynthesisCouncilSession,
-  createDefaultLivingWorkflows,
-  createDefaultToolRadar,
   resolveLivingWorkflowForSubscriptions,
   shouldNudgeCouncil,
 } from './adaptiveWorkflows';
@@ -89,6 +88,16 @@ describe('adaptiveWorkflows & High-Effort Multi-Lab Council (PoolDeck v4.0)', ()
       expect(target.version).toBe(before.version + 1);
       expect(target.changelog.length).toBe(before.changelog.length + 1);
     }
+  });
+
+  it('changes nothing for a proposal about a workflow that does not exist, and says so', () => {
+    const workflows = createDefaultLivingWorkflows(now.toISOString());
+    const radar = createDefaultToolRadar(now.toISOString());
+    const proposal = { id: 'p1', kind: 'update_workflow' as const, targetWorkflowId: 'wf-gone', title: 'Tighten it', rationale: 'r', proposedBy: [] };
+    const { nextWorkflows, nextRadar, summary } = applyCouncilProposalToState(workflows, radar, proposal, now);
+    expect(nextWorkflows).toBe(workflows);
+    expect(nextRadar).toBe(radar);
+    expect(summary).toContain("a workflow you don't have");
   });
 
   it('triggers adaptive council nudge when >=5 new card outcomes accumulate', () => {

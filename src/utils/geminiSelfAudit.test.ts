@@ -94,3 +94,29 @@ Hope that helps!`;
     ).toBe(true);
   });
 });
+
+describe('the question Gemini is asked', () => {
+  it('names the valid plans and every open perk of the plan, so the answer can be used', () => {
+    const state = buildFreshState('ai_ultra_20x', 15, true);
+    state.perks = state.perks.map((p) => (p.id === 'perk-yt-premium' ? { ...p, completed: true } : p));
+    const prompt = buildGeminiSelfAuditPrompt(state, ['plan_billing', 'perks']);
+    for (const id of ['free', 'ai_plus', 'ai_pro', 'ai_ultra_5x', 'ai_ultra_20x']) expect(prompt).toContain(`${id} (`);
+    const schema = prompt.split('```json')[1];
+    expect(schema).toContain('"perk-workspace-ai"');
+    expect(schema).toContain('"perk-dev-program"');
+    expect(schema).not.toContain('"perk-yt-premium"');
+    expect(schema).not.toContain('"perk-claim-cloud"');
+    expect(() => JSON.parse(schema.split('```')[0])).not.toThrow();
+  });
+
+  it('ignores plans, months and pools that do not exist', () => {
+    const reply = JSON.stringify({
+      plan: { tierId: 'constructor', billingDayOfMonth: 42 },
+      cloudCreditClaims: [null, { grantMonth: '2026-13', grantedUsd: 100, claimed: true }],
+      perks: { toString: { active: true }, 'perk-dev-program': null },
+      pools: { __proto__: { used: 1 }, constructor: { used: 1 }, 'google-flow': { remaining: 24_000, limit: 0 } },
+    });
+    const { proposals } = parseGeminiSelfAuditReply(reply, buildFreshState('ai_ultra_20x', 15, true));
+    expect(proposals.map((p) => p.patch)).toEqual([{ kind: 'pool_numeric', poolId: 'google-flow', used: 1000, limit: undefined }]);
+  });
+});

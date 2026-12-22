@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildInitialPoolsForTier } from '../data/plans';
+import type { PoolState } from '../types/dashboard';
 import {
   computeMostRecentBillingAnchor,
   computeNextBillingReset,
@@ -100,5 +101,49 @@ describe('resetTimers', () => {
     expect(formatGb(400)).toBe('400 GB');
     expect(formatGb(5120)).toBe('5.00 TB');
     expect(formatGb(30720)).toBe('30.0 TB');
+  });
+});
+
+describe('refills go by when the numbers were measured', () => {
+  const opened = new Date('2026-12-01T10:00:00Z');
+  const later = new Date('2026-12-22T15:00:00Z');
+  const soon = new Date(later.getTime() + 30_000);
+  const measuredNow = { quotaObservedAt: later.toISOString(), lastUpdatedAt: later.toISOString() };
+
+  /** Pools of an app that was opened three weeks ago and used for the first time just now. */
+  const afterFirstUse = (id: string, use: Partial<PoolState>) => {
+    const pools = buildInitialPoolsForTier('ai_ultra_20x', opened);
+    pools[id] = { ...pools[id], ...measuredNow, ...use };
+    return pools;
+  };
+  const settle = (pools: Record<string, PoolState>, now: Date) => evaluatePoolAutoResets(pools, 15, now);
+
+  it('keeps the first usage after an idle day, week or month', () => {
+    for (const [id, use] of [
+      ['jules', { used: 5, windowStartedAt: later.toISOString() }],
+      ['gemini-cli', { used: 40 }],
+      ['google-flow', { used: 300 }],
+      ['antigravity', { primaryRemainingPct: 80, weeklyRemainingPct: 90, windowStartedAt: later.toISOString() }],
+    ] as const) {
+      const pools = afterFirstUse(id, use);
+      const { resetEvents, pools: next } = settle(pools, soon);
+      expect(resetEvents, id).toEqual([]);
+      expect(next[id], id).toMatchObject(use);
+    }
+  });
+
+  it('refills a pool measured at 0% once its reset time has passed', () => {
+    const resetAt = new Date(later.getTime() + 3600_000).toISOString();
+    const pools = afterFirstUse('claude-code', { primaryRemainingPct: 0, weeklyRemainingPct: 40, exactPrimaryResetAt: resetAt });
+    expect(settle(pools, soon).pools['claude-code'].primaryRemainingPct).toBe(0);
+    const { pools: next, resetEvents } = settle(pools, new Date(later.getTime() + 2 * 3600_000));
+    expect(next['claude-code']).toMatchObject({ primaryRemainingPct: 40, exactPrimaryResetAt: null });
+    expect(resetEvents).toHaveLength(1);
+  });
+
+  it('survives a pool whose saved times are damaged', () => {
+    const pools = afterFirstUse('gemini-app', { primaryRemainingPct: 50, windowStartedAt: 'not a date', weeklyAnchorAt: '', exactPrimaryResetAt: 'x' });
+    expect(() => settle(pools, soon)).not.toThrow();
+    expect(settle(pools, new Date(later.getTime() + 6 * 3600_000)).pools['gemini-app'].primaryRemainingPct).toBe(100);
   });
 });

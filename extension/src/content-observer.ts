@@ -1,14 +1,16 @@
-import { parseSurfaceText, type ExtensionPoolObservation } from './parsers';
+import { parseSurfaceText } from './parsers';
+import { OBS_KEY, readSaved } from './saved';
 
-const STORAGE_KEY = 'pooldeck_ext_observations';
 const DEBOUNCE_MS = 2500;
 const MAX_WAIT_MS = 10_000;
 const MAX_CHARS = 40_000;
+/** An unchanged number is saved again after this long, so its age says when the page was last read. */
+const RESAVE_MS = 10 * 60_000;
 const CHAT_HOSTS = ['gemini.google.com', 'claude.ai', 'chatgpt.com'];
 const USAGE_PATH_RE = /\/(settings|usage|billing|account|plans?|subscription)/i;
 const BANNER_SEL = '[role="alert"],[role="status"],[role="dialog"],[aria-live],header,form,footer';
 
-let lastSig = '', timer: number | null = null, firstAt: number | null = null;
+let savedSig = '', timer: number | undefined, firstAt: number | null = null;
 
 function extractText(): string {
   const body = document.body;
@@ -31,25 +33,36 @@ function extractText(): string {
 }
 
 function scanAndPersist() {
+  if (!chrome.runtime?.id) return stopWatching();
   if (document.hidden || !document.body) return;
   const obs = parseSurfaceText(window.location.hostname, extractText(), new Date());
   if (!obs) return;
-  const sig = JSON.stringify([obs.poolId, obs.remaining, obs.used, obs.limit, obs.primaryRemainingPct, obs.weeklyRemainingPct, obs.activePromoUsd, obs.prepayBalanceUsd, obs.resetHintText]);
-  if (sig === lastSig) return;
-  lastSig = sig;
-  chrome.storage.local.get([STORAGE_KEY], (res) => {
-    const existing = (res?.[STORAGE_KEY] && typeof res[STORAGE_KEY] === 'object' ? res[STORAGE_KEY] : {}) as Record<string, ExtensionPoolObservation>;
-    chrome.storage.local.set({ [STORAGE_KEY]: { ...existing, [obs.poolId]: obs } });
+  const sig = JSON.stringify([Math.floor(Date.now() / RESAVE_MS), obs.poolId, obs.remaining, obs.used, obs.limit, obs.primaryRemainingPct, obs.weeklyRemainingPct, obs.activePromoUsd, obs.prepayBalanceUsd, obs.resetHintText]);
+  if (sig === savedSig) return;
+  readSaved((observations) => {
+    chrome.storage.local.set({ [OBS_KEY]: { ...observations, [obs.poolId]: obs } }, () => {
+      if (!chrome.runtime.lastError) savedSig = sig;
+    });
   });
 }
 
 function scheduleScan() {
   const now = Date.now();
   if (firstAt === null) firstAt = now;
-  if (timer !== null) window.clearTimeout(timer);
-  timer = window.setTimeout(() => { timer = null; firstAt = null; scanAndPersist(); }, Math.max(0, Math.min(DEBOUNCE_MS, firstAt + MAX_WAIT_MS - now)));
+  window.clearTimeout(timer);
+  timer = window.setTimeout(() => { firstAt = null; scanAndPersist(); }, Math.max(0, Math.min(DEBOUNCE_MS, firstAt + MAX_WAIT_MS - now)));
+}
+
+const watcher = new MutationObserver(() => { if (!document.hidden) scheduleScan(); });
+const onVisible = () => { if (!document.hidden) scheduleScan(); };
+
+/** After an update or removal of the extension, this copy can save nothing any more. The next page load brings the new one. */
+function stopWatching() {
+  watcher.disconnect();
+  document.removeEventListener('visibilitychange', onVisible);
+  window.clearTimeout(timer);
 }
 
 window.setTimeout(scanAndPersist, 1800);
-if (document.body) new MutationObserver(() => { if (!document.hidden) scheduleScan(); }).observe(document.body, { childList: true, subtree: true, characterData: true });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleScan(); });
+if (document.body) watcher.observe(document.body, { childList: true, subtree: true, characterData: true });
+document.addEventListener('visibilitychange', onVisible);

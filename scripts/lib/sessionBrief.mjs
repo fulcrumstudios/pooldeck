@@ -1,120 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readJsonOrNullSync } from './localState.mjs';
+import { getTierCapabilitySpec, isStateTierConfigured } from './planState.mjs';
 
-/**
- * Tier capability specifications matching src/data/plans.ts so Node hooks and MCP
- * never over-report Ultra 20x limits for Free, AI Plus, or AI Pro users.
- */
-export const TIER_CAPABILITY_SPECS = {
-  free: {
-    id: 'free',
-    name: 'Google Account (Free)',
-    shortName: 'Free',
-    flowMonthlyCredits: 0,
-    cloudMonthlyCreditUsd: 0,
-    julesDailyTasks: 15,
-    notebookLmAudioDailyApprox: 3,
-    notebookLmMaxSources: 50,
-    notebookLmCinematicVideo: false,
-    geminiCliDailyRequests: 1000,
-    storageGb: 15,
-    colabDefaultCu: 0,
-    contextWindowLabel: '32K',
-    antigravityCadence: 'weekly_only',
-    projectMariner: false,
-    projectGenie: false,
-  },
-  ai_plus: {
-    id: 'ai_plus',
-    name: 'Google AI Plus',
-    shortName: 'AI Plus',
-    flowMonthlyCredits: 200,
-    cloudMonthlyCreditUsd: 0,
-    julesDailyTasks: 15,
-    notebookLmAudioDailyApprox: 6,
-    notebookLmMaxSources: 100,
-    notebookLmCinematicVideo: false,
-    geminiCliDailyRequests: 1000,
-    storageGb: 400,
-    colabDefaultCu: 0,
-    contextWindowLabel: '128K',
-    antigravityCadence: 'weekly_only',
-    projectMariner: false,
-    projectGenie: false,
-  },
-  ai_pro: {
-    id: 'ai_pro',
-    name: 'Google AI Pro',
-    shortName: 'AI Pro',
-    flowMonthlyCredits: 1000,
-    cloudMonthlyCreditUsd: 10,
-    julesDailyTasks: 100,
-    notebookLmAudioDailyApprox: 20,
-    notebookLmMaxSources: 300,
-    notebookLmCinematicVideo: false,
-    geminiCliDailyRequests: 1500,
-    storageGb: 5120,
-    colabDefaultCu: 100,
-    contextWindowLabel: '1M',
-    antigravityCadence: 'rolling_5h_weekly',
-    projectMariner: false,
-    projectGenie: false,
-  },
-  ai_ultra_5x: {
-    id: 'ai_ultra_5x',
-    name: 'Google AI Ultra (5x)',
-    shortName: 'Ultra 5x',
-    flowMonthlyCredits: 10000,
-    cloudMonthlyCreditUsd: 40,
-    julesDailyTasks: 300,
-    notebookLmAudioDailyApprox: 100,
-    notebookLmMaxSources: 500,
-    notebookLmCinematicVideo: true,
-    geminiCliDailyRequests: 2000,
-    storageGb: 20480,
-    colabDefaultCu: 500,
-    contextWindowLabel: '1M',
-    antigravityCadence: 'rolling_5h_weekly',
-    projectMariner: true,
-    projectGenie: true,
-  },
-  ai_ultra_20x: {
-    id: 'ai_ultra_20x',
-    name: 'Google AI Ultra (20x)',
-    shortName: 'Ultra 20x',
-    flowMonthlyCredits: 25000,
-    cloudMonthlyCreditUsd: 100,
-    julesDailyTasks: 300,
-    notebookLmAudioDailyApprox: 200,
-    notebookLmMaxSources: 600,
-    notebookLmCinematicVideo: true,
-    geminiCliDailyRequests: 2000,
-    storageGb: 30720,
-    colabDefaultCu: 2000,
-    contextWindowLabel: '1M',
-    antigravityCadence: 'rolling_5h_weekly',
-    projectMariner: true,
-    projectGenie: true,
-  },
-};
-
-export const VALID_TIER_IDS = Object.keys(TIER_CAPABILITY_SPECS);
-
-export function getTierCapabilitySpec(tierId) {
-  if (typeof tierId === 'string' && Object.prototype.hasOwnProperty.call(TIER_CAPABILITY_SPECS, tierId)) {
-    return TIER_CAPABILITY_SPECS[tierId];
-  }
-  return null;
-}
-
-function readJsonSafeSync(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
+/** Client configs that list MCP servers under `mcpServers`. */
+const MCP_CONFIG_FILES = ['.gemini/config/mcp_config.json', '.claude.json', '.cursor/mcp.json'];
+/** Agents write flag notes freely; the brief repeats them in every new session, so they stay short and on one line. */
+const MAX_NOTE_LENGTH = 90;
 
 function binaryExistsOnPathSync(binNames, envPath) {
   const rawPath = typeof envPath === 'string' ? envPath : process.env.PATH || process.env.Path || '';
@@ -145,24 +38,11 @@ function binaryExistsOnPathSync(binNames, envPath) {
 export function detectLocalCompanionTools({ homeDir = os.homedir(), envPath } = {}) {
   const mcpServerNames = new Set();
 
-  const agyMcp = readJsonSafeSync(path.join(homeDir, '.gemini', 'config', 'mcp_config.json'));
-  if (agyMcp?.mcpServers && typeof agyMcp.mcpServers === 'object') {
-    for (const [key, cfg] of Object.entries(agyMcp.mcpServers)) {
+  for (const file of MCP_CONFIG_FILES) {
+    const servers = readJsonOrNullSync(path.join(homeDir, file))?.mcpServers;
+    if (!servers || typeof servers !== 'object') continue;
+    for (const [key, cfg] of Object.entries(servers)) {
       if (cfg && cfg.disabled !== true) mcpServerNames.add(key.toLowerCase());
-    }
-  }
-
-  const claudeJson = readJsonSafeSync(path.join(homeDir, '.claude.json'));
-  if (claudeJson?.mcpServers && typeof claudeJson.mcpServers === 'object') {
-    for (const key of Object.keys(claudeJson.mcpServers)) {
-      mcpServerNames.add(key.toLowerCase());
-    }
-  }
-
-  const cursorMcp = readJsonSafeSync(path.join(homeDir, '.cursor', 'mcp.json'));
-  if (cursorMcp?.mcpServers && typeof cursorMcp.mcpServers === 'object') {
-    for (const key of Object.keys(cursorMcp.mcpServers)) {
-      mcpServerNames.add(key.toLowerCase());
     }
   }
 
@@ -193,10 +73,12 @@ export function detectLocalCompanionTools({ homeDir = os.homedir(), envPath } = 
     binaryExistsOnPathSync(['colab-mcp'], envPath);
 
   const hasGeminiApiPlugin = installedPlugins.has('gemini-api');
-  const hasAgyCli = binaryExistsOnPathSync(['agy'], envPath) || fs.existsSync(path.join(homeDir, '.gemini', 'config'));
-  const hasCodexCli = binaryExistsOnPathSync(['codex'], envPath) || fs.existsSync(path.join(homeDir, '.codex'));
-  const hasClaudeCli = binaryExistsOnPathSync(['claude'], envPath) || fs.existsSync(path.join(homeDir, '.claude'));
-  const hasGeminiCli = binaryExistsOnPathSync(['gemini'], envPath) || fs.existsSync(path.join(homeDir, '.gemini', 'settings.json'));
+  // One folder check settles the common case; scanning PATH costs hundreds of lookups.
+  const isInstalled = (configPath, bin) => fs.existsSync(path.join(homeDir, configPath)) || binaryExistsOnPathSync([bin], envPath);
+  const hasAgyCli = isInstalled('.gemini/config', 'agy');
+  const hasCodexCli = isInstalled('.codex', 'codex');
+  const hasClaudeCli = isInstalled('.claude', 'claude');
+  const hasGeminiCli = isInstalled('.gemini/settings.json', 'gemini');
 
   return {
     hasColabMcp,
@@ -209,8 +91,13 @@ export function detectLocalCompanionTools({ homeDir = os.homedir(), envPath } = 
   };
 }
 
+function shortNote(flag, fallback) {
+  const note = String(flag.note || fallback).replace(/\s+/g, ' ').trim();
+  return note.length > MAX_NOTE_LENGTH ? `${note.slice(0, MAX_NOTE_LENGTH - 1).trimEnd()}…` : note;
+}
+
 function formatPctPair(pool, flag) {
-  if (flag?.depleted) return `DEPLETED (${flag.note || 'flagged'})`;
+  if (flag?.depleted) return `DEPLETED (${shortNote(flag, 'flagged')})`;
   const p5 = typeof pool?.primaryRemainingPct === 'number' ? pool.primaryRemainingPct : null;
   const wk = typeof pool?.weeklyRemainingPct === 'number' ? pool.weeklyRemainingPct : null;
   if (p5 !== null && wk !== null) {
@@ -223,20 +110,11 @@ function formatPctPair(pool, flag) {
 }
 
 function formatNumericPool(pool, defaultLimit, unit, flag) {
-  if (flag?.depleted) return `DEPLETED (${flag.note || 'flagged'})`;
+  if (flag?.depleted) return `DEPLETED (${shortNote(flag, 'flagged')})`;
   const limit = typeof pool?.limit === 'number' && pool.limit > 0 ? pool.limit : defaultLimit;
   const used = typeof pool?.used === 'number' && pool.used >= 0 ? pool.used : 0;
   const left = Math.max(0, Math.round(limit - used));
   return `${left.toLocaleString()}/${limit.toLocaleString()} ${unit} left`;
-}
-
-function isStateTierConfigured(state) {
-  if (!state || typeof state !== 'object') return false;
-  if (state.tierConfigured === true) return true;
-  if (state.tierConfigured === false) return false;
-  // Backward compatibility: existing live-state.json written before tierConfigured existed
-  const hasPools = Boolean(state.pools && Object.keys(state.pools).length > 0);
-  return Boolean((state.updatedAt || hasPools) && getTierCapabilitySpec(state.selectedTier));
 }
 
 function resolveOptionalSubscriptionSummary(state) {
@@ -346,7 +224,7 @@ export function buildSessionBrief(state, options = {}) {
         ? `$${cloudActive.toFixed(0)} stacked`
         : `$${tier.cloudMonthlyCreditUsd}/mo stacking 12-mo credits`;
     if (cloudUnclaimed > 0) cloudStatus += `, $${cloudUnclaimed.toFixed(0)} unclaimed`;
-    if (cloudFlag?.depleted) cloudStatus = `PAUSED (${cloudFlag.note || '402 prepay gate'})`;
+    if (cloudFlag?.depleted) cloudStatus = `PAUSED (${shortNote(cloudFlag, '402 prepay gate')})`;
     lines.push(
       `- API / Batch / TTS / Music: ${apiSurface} (${cloudStatus}) + Gemini App (${tier.contextWindowLabel} ctx, Deep Research, Lyria)`
     );
@@ -372,9 +250,8 @@ export function buildSessionBrief(state, options = {}) {
   }
   if (opt.claudeActive) {
     const claudePool = pools['claude-code'];
-    const claudeDetail = flags['claude-code']?.depleted
-      ? `DEPLETED (${flags['claude-code'].note || 'flagged'})`
-      : typeof claudePool?.observedApiActivityUsd7d === 'number' && claudePool.observedApiActivityUsd7d > 0
+    const claudeDetail =
+      !flags['claude-code']?.depleted && claudePool?.observedApiActivityUsd7d > 0
         ? `$${claudePool.observedApiActivityUsd7d.toFixed(0)} 7d activity`
         : formatPctPair(claudePool, flags['claude-code']);
     codingParts.push(`${opt.claudeLabel} (${claudeDetail})`);

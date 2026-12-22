@@ -1,8 +1,7 @@
 import { createDefaultLivingWorkflowsShared, createDefaultToolRadarShared } from '../shared/pooldeckDefaults.mjs';
-import type { CreditTranche, DashboardState, PerkItem, PlanTierId, PlanTierSpec, PoolState } from '../types/dashboard';
+import type { CreditTranche, DashboardState, ExternalSubscriptionConfig, PerkItem, PlanTierId, PlanTierSpec, PoolState } from '../types/dashboard';
 import { createDefaultPlaybookPolicy } from '../utils/metaCoach';
 
-export const SPECS_LAST_VERIFIED = 'December 2026';
 export const GOOGLE_CLAIM_CREDITS_URL = 'https://aistudio.google.com/billing';
 export const GOOGLE_DEV_PROGRAM_URL = 'https://developers.google.com/program';
 export const JULES_SUNSET_ISO = '2026-12-31T23:59:59Z';
@@ -41,6 +40,13 @@ export const POOL_ORDER_DEFAULT = [
   'jules', 'notebooklm', 'gemini-cli', 'google-one-storage', 'labs-workspace',
 ];
 
+/** Pools of other providers. Each is shown only while its subscription is switched on. */
+export const PROVIDER_POOLS = { 'openai-codex': 'codexEnabled', 'claude-code': 'claudeEnabled' } as const satisfies Record<string, keyof ExternalSubscriptionConfig>;
+
+/** The switch that shows another provider's pool. Undefined for Google's own pools. */
+export const subscriptionOf = (poolId: string): 'codexEnabled' | 'claudeEnabled' | undefined =>
+  (PROVIDER_POOLS as Record<string, 'codexEnabled' | 'claudeEnabled' | undefined>)[poolId];
+
 export function getPoolSunsetNotice(poolId: string, now: Date = new Date()): { daysLeft: number; expired: boolean; text: string } | null {
   if (poolId !== 'jules') return null;
   const daysLeft = Math.ceil((Date.parse(JULES_SUNSET_ISO) - now.getTime()) / (24 * 3600 * 1000));
@@ -51,6 +57,9 @@ export function getPoolSunsetNotice(poolId: string, now: Date = new Date()): { d
     text: daysLeft <= 0 ? 'Jules wound down Dec 31, 2026 — shift to AGY Partner or Gemini CLI.' : `Jules winds down Dec 31, 2026 (${daysLeft}d left).`,
   };
 }
+
+/** True once a product has been shut down. Its card keeps the notice, but nothing recommends it any more. */
+export const isPoolRetired = (poolId: string, now: Date = new Date()): boolean => getPoolSunsetNotice(poolId, now)?.expired ?? false;
 
 export function buildInitialPoolsForTier(tierId: PlanTierId, now: Date = new Date()): Record<string, PoolState> {
   const s = PLAN_TIERS[tierId];
@@ -131,7 +140,7 @@ export function buildInitialPoolsForTier(tierId: PlanTierId, now: Date = new Dat
     }),
     base({
       id: 'jules', name: 'Jules Coding Agent', shortName: 'Jules', category: 'developer', accent: 'cyan',
-      metering: 'daily_tasks', cadence: 'daily_utc', unit: 'tasks', limit: s.julesDailyTasks, secondaryUsed: 0, secondaryLimit: s.julesConcurrentTasks,
+      metering: 'daily_tasks', cadence: 'daily_utc', unit: 'tasks', limit: s.julesDailyTasks, secondaryUsed: 0, secondaryLimit: s.julesConcurrentTasks, visible: !isPoolRetired('jules', now),
       description: 'Autonomous GitHub PR agent (separate daily UTC cap).', officialUrl: 'https://jules.google.com/',
       includedModels: ['Jules Agent'],
       quickActions: [{ id: 'j-1', label: '+1 PR task', delta: 1 }, { id: 'j-5', label: '+5 batch tasks', delta: 5 }],
@@ -201,11 +210,14 @@ export function buildInitialCreditTranches(tierId: PlanTierId, now: Date = new D
   }];
 }
 
+/** `stateUpdatedAt` of a dashboard the user has not changed yet. In a Drive sync, any real copy wins over it. */
+export const NEVER_EDITED = new Date(0).toISOString();
+
 export function buildFreshState(tierId: PlanTierId = 'ai_pro', billingDay = 15, onboarded = false, now: Date = new Date()): DashboardState {
   const nowIso = now.toISOString();
   return {
     schemaVersion: 9,
-    stateUpdatedAt: nowIso,
+    stateUpdatedAt: NEVER_EDITED,
     onboarded,
     isDemoData: false,
     theme: 'dark',
@@ -269,6 +281,6 @@ export function buildDemoUltraState(now: Date = new Date()): DashboardState {
     { id: `tranche-${prevMonth}`, grantMonth: prevMonth, grantedUsd: 100, spentUsd: 35, expiresAt: buildExpiryIsoForMonth(prevMonth), claimed: true, source: 'monthly_grant', note: 'Prior month stacked grant' },
     ...s.creditTranches,
   ];
-  s.perks = s.perks.map((p) => (p.id === 'perk-youtube' || p.id === 'perk-workspace-ai' ? { ...p, completed: true, verifiedVia: 'self_confirmed' } : p));
+  s.perks = s.perks.map((p) => (p.id === 'perk-yt-premium' || p.id === 'perk-workspace-ai' ? { ...p, completed: true, verifiedVia: 'self_confirmed' } : p));
   return s;
 }

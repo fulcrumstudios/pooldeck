@@ -1,17 +1,18 @@
 import { memo, useMemo } from 'react';
 import { Scale, X } from 'lucide-react';
-import type { DashboardState } from '../types/dashboard';
+import { useNow } from '../hooks/useNow';
+import { useDashboardFields } from '../store/useDashboardStore';
 import { analyzePoolBalance } from '../utils/loadBalancer';
 
 interface Props {
-  state: DashboardState;
-  now: Date;
   onOpenOptimizer: () => void;
   onDismiss: () => void;
 }
 
-export const LoadBalanceSummaryBanner = memo(function LoadBalanceSummaryBanner({ state, now, onOpenOptimizer, onDismiss }: Props) {
-  const analysis = useMemo(() => analyzePoolBalance(state, now), [state, now]);
+export const LoadBalanceSummaryBanner = memo(function LoadBalanceSummaryBanner({ onOpenOptimizer, onDismiss }: Props) {
+  const quotas = useDashboardFields('pools', 'poolOrder', 'poolFlags', 'creditTranches');
+  const now = useNow();
+  const analysis = useMemo(() => analyzePoolBalance(quotas, now), [quotas, now]);
   const topRec = analysis.offloadRecommendations[0];
   if (!topRec && analysis.balanceScore >= 85) return null;
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildDemoUltraState, buildFreshState } from '../data/plans';
+import { buildDemoUltraState, buildFreshState, buildInitialPoolsForTier } from '../data/plans';
+import { buildAdvisorSystemContext } from './aiAdvisor';
 import { analyzePoolBalance, buildWorkflowSplitBlueprints } from './loadBalancer';
 
 describe('loadBalancer', () => {
@@ -58,5 +59,18 @@ describe('loadBalancer', () => {
     expect(['antigravity-partner', 'jules']).toContain(failover!.steps[0].poolId);
     expect(failover!.steps.slice(0, 2).map((s) => s.poolId)).toEqual(['antigravity-partner', 'jules']);
     expect(failover!.steps.some((s) => s.poolId === 'antigravity')).toBe(false);
+  });
+
+  it('stops sending work to Jules once it has shut down, and does not count it as a used-up pool', () => {
+    const state = buildDemoUltraState(now);
+    const after = new Date('2027-01-02T12:00:00Z');
+    const { offloadRecommendations, hotPools, coldPools } = analyzePoolBalance(state, after);
+
+    expect(offloadRecommendations.map((r) => r.id)).toContain('shift-agy-gemini-to-partner');
+    expect(JSON.stringify([offloadRecommendations, hotPools, coldPools, buildWorkflowSplitBlueprints(state, after)])).not.toMatch(/jules/i);
+    expect(buildAdvisorSystemContext(state, now)).toContain('Jules');
+    expect(buildAdvisorSystemContext(state, after)).not.toContain('Jules');
+    expect(buildInitialPoolsForTier('ai_ultra_20x', now).jules.visible).toBe(true);
+    expect(buildInitialPoolsForTier('ai_ultra_20x', after).jules.visible).toBe(false);
   });
 });

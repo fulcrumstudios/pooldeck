@@ -52,11 +52,13 @@ function generateIconPng(size) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })), pngChunk('IEND', Buffer.alloc(0))]);
 }
 
-function tryCreateZip(distDir, zipPath) {
+async function tryCreateZip(distDir, zipPath) {
+  await fs.rm(zipPath, { force: true }); // `zip` would otherwise add to the old archive and keep removed files
+  const quoted = (p) => `'${p.replace(/'/g, "''")}'`;
+  const [cmd, args, opts] = process.platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-Command', `Compress-Archive -Path ${quoted(`${distDir}\\*`)} -DestinationPath ${quoted(zipPath)}`], { windowsHide: true, timeout: 15_000 }]
+    : ['zip', ['-r', '-q', zipPath, '.'], { cwd: distDir, timeout: 15_000 }];
   return new Promise((resolve) => {
-    const [cmd, args, opts] = process.platform === 'win32'
-      ? ['powershell.exe', ['-NoProfile', '-Command', `if (Test-Path '${zipPath}') { Remove-Item -Force '${zipPath}' }; Compress-Archive -Path '${distDir}\\*' -DestinationPath '${zipPath}'`], { windowsHide: true, timeout: 15_000 }]
-      : ['zip', ['-r', '-q', zipPath, '.'], { cwd: distDir, timeout: 15_000 }];
     execFile(cmd, args, opts, (err) => resolve(!err));
   });
 }

@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { readJsonOrNull } from './atomicJson.mjs';
 
 const DAY_MS = 24 * 3600 * 1000;
 const SCAN_TTL_MS = 30_000;
@@ -18,14 +19,10 @@ const SOURCE_FILE_RE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|cs|svelte|vue)
 const UI_FILE_RE = /(\.(tsx|jsx|css|scss|svelte|vue|html)$|components\/|pages\/|scenes\/|app\/)/i;
 const DOC_FILE_RE = /(^readme\.md$|^changelog\.md$|^docs\/)/i;
 const VISUAL_ASSET_RE = /(screenshot|preview|demo|video|trailer|og-image|\.(png|jpg|jpeg|webp|mp4|gif)$)/i;
+const WEB_OR_GAME_DEP_RE = /^(react|vite|next|astro|svelte|vue|three|phaser|pixi|remotion|tailwindcss|@cloudflare\/workers-types|wrangler|hono)$/i;
 
 let scanCache = null;
 let scanInFlight = null;
-
-export function clearProjectScanCache() {
-  scanCache = null;
-  scanInFlight = null;
-}
 
 export function getProjectsConfigPath() {
   const custom = process.env.POOLDECK_PROJECTS_CONFIG?.trim();
@@ -53,16 +50,30 @@ const formatCommitAge = (dateIso, nowMs) => {
   return hr < 48 ? `${hr}h ago` : `${Math.round(hr / 24)}d ago`;
 };
 
-const sanitizeRel = (raw) => String(raw || '').replace(/\\/g, '/').replace(/^"+|"+$/g, '').slice(0, 140);
+const sanitizeRel = (raw) => raw.replace(/\\/g, '/').replace(/^"+|"+$/g, '').slice(0, 140);
+const isSensitivePath = (rel) => rel.split('/').some((segment) => SENSITIVE_NAME_RE.test(segment));
 
-const runGit = (cwd, args, preserveLeadingSpace = false) =>
+/** Raw stdout of a read-only git command, or `null` when it failed (which is not the same as "nothing to report"). */
+const runGit = (cwd, args) =>
   new Promise((resolve) => {
-    execFile('git', ['-C', cwd, ...args], { timeout: 4000, windowsHide: true, maxBuffer: 512 * 1024 }, (err, stdout) => {
-      if (err) return resolve('');
-      const raw = stdout || '';
-      resolve(preserveLeadingSpace ? raw.replace(/[\r\n]+$/, '') : raw.trim());
+    // Without this, a background `git status` may hold index.lock just as the user commits.
+    const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+    execFile('git', ['-C', cwd, '-c', 'core.quotepath=off', ...args], { timeout: 4000, windowsHide: true, maxBuffer: 512 * 1024, env }, (err, stdout) => {
+      resolve(err ? null : stdout);
     });
   });
+
+/** Paths from `git status --porcelain -z`. A rename or copy lists its old path as an extra entry, which is skipped. */
+function parseStatusPaths(statusOut) {
+  const entries = statusOut.split('\0');
+  const paths = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    if (entries[i].length < 4) continue;
+    paths.push(sanitizeRel(entries[i].slice(3)));
+    if (/[RC]/.test(entries[i].slice(0, 2))) i += 1;
+  }
+  return paths;
+}
 
 async function readSafeDocHighlights(canonicalRoot) {
   const bullets = [];
@@ -93,24 +104,18 @@ async function readSafeDocHighlights(canonicalRoot) {
 async function readSafePackageMeta(canonicalRoot) {
   const pkgPath = path.join(canonicalRoot, 'package.json');
   if (!(await isPathInsideRoot(pkgPath, canonicalRoot))) return null;
-  try {
-    const parsed = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
-    const depNames = Object.keys({ ...(parsed.dependencies || {}), ...(parsed.devDependencies || {}) });
-    return {
-      name: typeof parsed.name === 'string' ? parsed.name.slice(0, 80) : null,
-      hasTestScript: Boolean(parsed.scripts?.test || parsed.scripts?.['test:run']),
-      isWebOrGame: depNames.some((d) => /^(react|vite|next|astro|svelte|vue|three|phaser|pixi|remotion|tailwindcss|@cloudflare\/workers-types|wrangler|hono)$/i.test(d)),
-      homepage: typeof parsed.homepage === 'string' && /^https?:\/\//i.test(parsed.homepage) ? parsed.homepage.slice(0, 200) : null,
-    };
-  } catch {
-    return null;
-  }
+  const pkg = await readJsonOrNull(pkgPath);
+  if (!pkg) return null;
+  return {
+    hasTestScript: Boolean(pkg.scripts?.test || pkg.scripts?.['test:run']),
+    isWebOrGame: Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((d) => WEB_OR_GAME_DEP_RE.test(d)),
+    homepage: typeof pkg.homepage === 'string' && /^https?:\/\//i.test(pkg.homepage) ? pkg.homepage.slice(0, 200) : null,
+  };
 }
 
 async function countRecentTodos(canonicalRoot, relFiles) {
   const results = await Promise.all(
     relFiles.slice(0, 12).map(async (rel) => {
-      if (SENSITIVE_NAME_RE.test(path.basename(rel)) || !SOURCE_FILE_RE.test(rel)) return null;
       const full = path.join(canonicalRoot, rel);
       if (!(await isPathInsideRoot(full, canonicalRoot))) return null;
       try {
@@ -137,25 +142,26 @@ export async function scanSingleLocalRepo(rawRoot, nowMs = Date.now()) {
 
   const repoName = path.basename(canonicalRoot);
   const projectId = makeOpaqueProjectId(canonicalRoot);
-  const [pkgMeta, docHighlights, logOut, statusOut, activeBranch, branchOut] = await Promise.all([
+  const [pkgMeta, docHighlights, logOut, statusOut, branchNameOut, branchOut] = await Promise.all([
     readSafePackageMeta(canonicalRoot),
     readSafeDocHighlights(canonicalRoot),
     runGit(canonicalRoot, ['log', '-n', '10', '--date=iso-strict', '--pretty=format:__COMMIT__%H|%cI|%s', '--name-only']),
-    runGit(canonicalRoot, ['status', '--porcelain'], true),
+    runGit(canonicalRoot, ['status', '--porcelain', '-z']),
     runGit(canonicalRoot, ['branch', '--show-current']),
     runGit(canonicalRoot, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)|%(committerdate:iso-strict)', 'refs/heads']),
   ]);
+  const activeBranch = branchNameOut?.trim() ?? '';
 
   const commits = [];
   let cur = null;
-  for (const line of logOut.split(/\r?\n/)) {
+  for (const line of (logOut ?? '').split(/\r?\n/)) {
     if (line.startsWith('__COMMIT__')) {
       if (cur) commits.push(cur);
       const [hash, dateIso, ...subj] = line.slice(10).split('|');
       cur = { hash, dateIso, subject: subj.join('|').slice(0, 120), files: [] };
     } else if (cur && line.trim()) {
       const clean = sanitizeRel(line.trim());
-      if (!SENSITIVE_NAME_RE.test(path.basename(clean))) cur.files.push(clean);
+      if (!isSensitivePath(clean)) cur.files.push(clean);
     }
   }
   if (cur) commits.push(cur);
@@ -201,13 +207,13 @@ export async function scanSingleLocalRepo(rawRoot, nowMs = Date.now()) {
     signals.push({ kind: 'visual_flow_opportunity', summary: hasVisualAssets ? `UI & visual assets evolving (${recentUiFiles.length} files) — ready for a Flow Veo clip.` : `${recentUiFiles.length} UI files updated without refreshed demo media — strong Flow visuals match.`, confidence: recentUiFiles.length >= 2 ? 'high' : 'medium', files: recentUiFiles.slice(0, 4), metricValue: recentUiFiles.length });
   }
 
-  const dirtyFiles = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).map((l) => sanitizeRel(l.slice(3))).filter((f) => !SENSITIVE_NAME_RE.test(path.basename(f))) : [];
+  const dirtyFiles = parseStatusPaths(statusOut ?? '').filter((f) => !isSensitivePath(f));
   if (dirtyFiles.length >= 2) {
     signals.push({ kind: 'dirty_working_tree', summary: `${dirtyFiles.length} uncommitted local file changes waiting to be verified or committed.`, confidence: 'medium', files: dirtyFiles.slice(0, 5), metricValue: dirtyFiles.length });
   }
 
   let staleBranchEntry = null;
-  for (const line of branchOut.split(/\r?\n/)) {
+  for (const line of (branchOut ?? '').split(/\r?\n/)) {
     const [bName, bIso] = line.split('|');
     if (!bName || !bIso || bName === 'main' || bName === 'master' || bName === activeBranch) continue;
     const ageDays = Math.floor((nowMs - Date.parse(bIso)) / DAY_MS);
@@ -229,8 +235,11 @@ export async function scanSingleLocalRepo(rawRoot, nowMs = Date.now()) {
 
   const isPublicFacing = Boolean(pkgMeta?.isWebOrGame || pkgMeta?.homepage || /site|studio|pulse|dashboard|public|tactics|dota/i.test(repoName));
   const latestCommit = recentCommits[0];
+  const treeLabel = dirtyFiles.length
+    ? ` ${dirtyFiles.length} uncommitted file(s) in progress.`
+    : statusOut === '' ? ` Tree clean (${recentCommitCount7d} commit(s) in 7d).` : ` ${recentCommitCount7d} commit(s) in 7d.`;
   const whereLeftOff = latestCommit
-    ? `On branch "${activeBranch || 'main'}" — last commit ${latestCommit.ageLabel}: "${latestCommit.subject}".${dirtyFiles.length ? ` ${dirtyFiles.length} uncommitted file(s) in progress.` : ` Tree clean (${recentCommitCount7d} commit(s) in 7d).`}`
+    ? `${activeBranch ? `On branch "${activeBranch}"` : 'No branch checked out'} — last commit ${latestCommit.ageLabel}: "${latestCommit.subject}".${treeLabel}`
     : dirtyFiles.length ? `Local workspace has ${dirtyFiles.length} uncommitted file(s).` : `Local ${language || 'project'} workspace scanned cleanly.`;
 
   const keyPoints = [
@@ -274,38 +283,30 @@ export async function scanSingleLocalRepo(rawRoot, nowMs = Date.now()) {
   };
 }
 
-export async function loadAllowlistedProjectRoots(configPath = getProjectsConfigPath()) {
-  try {
-    const parsed = JSON.parse(await fs.readFile(configPath, 'utf8'));
-    return Array.isArray(parsed?.roots) ? parsed.roots.filter((r) => typeof r === 'string' && r.trim()).slice(0, MAX_REPOS) : [];
-  } catch {
-    return [];
-  }
+async function loadAllowlistedProjectRoots() {
+  const roots = (await readJsonOrNull(getProjectsConfigPath()))?.roots;
+  return Array.isArray(roots) ? roots.filter((r) => typeof r === 'string' && r.trim()).slice(0, MAX_REPOS) : [];
 }
 
-export async function scanAllowlistedLocalProjects({
-  configPath = getProjectsConfigPath(),
-  rootsOverride = null,
-  nowMs = Date.now(),
-  force = false,
-} = {}) {
-  const canCache = !rootsOverride && configPath === getProjectsConfigPath();
-  if (canCache && !force && scanCache && nowMs - scanCache.at < SCAN_TTL_MS) {
-    return scanCache.res;
-  }
-  if (canCache && !force && scanInFlight) return scanInFlight;
+async function scanAllRoots() {
+  const roots = await loadAllowlistedProjectRoots();
+  const projects = (await Promise.all(roots.map((root) => scanSingleLocalRepo(root)))).filter(Boolean);
+  projects.sort((a, b) => (Date.parse(b.lastCommitAt) || 0) - (Date.parse(a.lastCommitAt) || 0));
+  return { configuredCount: roots.length, projects };
+}
 
-  const run = async () => {
-    const roots = Array.isArray(rootsOverride) ? rootsOverride.slice(0, MAX_REPOS) : await loadAllowlistedProjectRoots(configPath);
-    if (roots.length === 0) return { configPath, configuredCount: 0, projects: [] };
-    const results = await Promise.all(roots.map((r) => scanSingleLocalRepo(r, nowMs)));
-    const projects = results.filter(Boolean).sort((a, b) => (Date.parse(b.lastCommitAt || 0) || 0) - (Date.parse(a.lastCommitAt || 0) || 0));
-    const res = { configPath, configuredCount: roots.length, projects };
-    if (canCache) scanCache = { at: Date.now(), res };
+/** Scans every allowlisted repo. Results are cached for 30s and concurrent callers share one scan; `force` starts anew. */
+export async function scanAllowlistedLocalProjects({ force = false } = {}) {
+  if (!force && scanInFlight) return scanInFlight;
+  if (!force && scanCache && Date.now() - scanCache.at < SCAN_TTL_MS) return scanCache.res;
+
+  const scan = scanAllRoots();
+  scanInFlight = scan;
+  try {
+    const res = await scan;
+    if (scanInFlight === scan) scanCache = { at: Date.now(), res }; // a newer forced scan wins over a slower old one
     return res;
-  };
-
-  if (!canCache) return run();
-  scanInFlight = run().finally(() => { scanInFlight = null; });
-  return scanInFlight;
+  } finally {
+    if (scanInFlight === scan) scanInFlight = null;
+  }
 }

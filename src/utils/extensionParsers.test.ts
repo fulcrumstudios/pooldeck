@@ -39,6 +39,22 @@ describe('Chrome Extension read-only parsers & bridge validator', () => {
     expect(bogus).toBeNull();
   });
 
+  it.each([
+    ['Veo 3.1 Quality · 100 credits · Generate', undefined],
+    ['Upgrade to Ultra for 25,000 AI credits a month', undefined],
+    ['Top up: 2,500 AI credits for $25', undefined],
+    ['Generating will use 20 AI credits · 950 AI credits', 950],
+    ['Get 25,000 AI credits · Credits: 120', 120],
+    ['Veo 3.1 Fast · 20 credits · You have 340 credits', 340],
+    ['0 Google Flow credits', 0],
+  ])('tells the Flow balance from prices and offers: %s', (text, remaining) => {
+    expect(parseFlowPageText(text, fixedNow)?.remaining).toBe(remaining);
+  });
+
+  it('reads "used" Flow credits as used', () => {
+    expect(parseFlowPageText('10 / 25,050 AI credits used', fixedNow)).toMatchObject({ remaining: 25040, used: 10, limit: 25050 });
+  });
+
   it('extracts AI Studio Billing eligible monthly GCP promo credits & Prepay balance', () => {
     const unlocked = parseSurfaceText(
       'aistudio.google.com',
@@ -75,6 +91,13 @@ describe('Chrome Extension read-only parsers & bridge validator', () => {
     );
     expect(pct?.primaryRemainingPct).toBe(64);
     expect(pct?.tierHint).toBe('Google AI Ultra');
+  });
+
+  it('turns the clock time of a Gemini cooldown into a reset time, unless the notice is old', () => {
+    const notice = 'Limit reached until 3:45 PM. Switch to another model until then.';
+    const resetAt = (now: Date) => parseGeminiAppPageText(notice, now)?.exactPrimaryResetAt;
+    expect(resetAt(new Date(2026, 11, 10, 13, 0))).toBe(new Date(2026, 11, 10, 15, 45).toISOString());
+    expect(resetAt(new Date(2026, 11, 10, 16, 0))).toBeNull();
   });
 
   it('extracts Jules Daily session limit (0/300) and active concurrent slots', () => {
@@ -148,6 +171,16 @@ describe('Chrome Extension read-only parsers & bridge validator', () => {
     );
     expect(codexUsed?.primaryRemainingPct).toBe(55);
     expect(codexUsed?.weeklyRemainingPct).toBe(75);
+  });
+
+  it('never takes a weekly number or reset for the 5-hour one', () => {
+    const idleSession = parseClaudeUsagePageText('Current session · Starts when a message is sent · Weekly limits · All models 22% used · Resets in 9 hr', fixedNow);
+    expect(idleSession).toMatchObject({ weeklyRemainingPct: 78 });
+    expect(idleSession?.primaryRemainingPct).toBeUndefined();
+    expect(idleSession?.exactPrimaryResetAt).toBeUndefined();
+
+    const mixedWording = parseChatGptUsagePageText('Codex Usage limits · 5-hour limit 45% used · Weekly limit 75% remaining · Resets in 20 hours', fixedNow);
+    expect(mixedWording).toMatchObject({ primaryRemainingPct: 55, weeklyRemainingPct: 75, exactPrimaryResetAt: null });
   });
 
   it('validates and rejects malformed POOLDECK_EXT_TELEMETRY_V1 bridge payloads including cloud-credits and optional Claude/Codex', () => {

@@ -1,13 +1,10 @@
-import { PLAN_TIERS, isTierAtLeast } from '../data/plans';
+import { PLAN_TIERS } from '../data/plans';
 import type { DashboardState, PlanTierId } from '../types/dashboard';
-import { computeCreditSummary } from './creditLedger';
+import { isGrantMonth } from './creditLedger';
+import { listUnconfirmedPerks } from './dashboardGaps';
+import { parseJsonReply } from './jsonReply';
 
-export interface DashboardDataGap {
-  id: string;
-  label: string;
-  poolId?: string;
-  reason: string;
-}
+export { detectUnverifiedDashboardGaps } from './dashboardGaps';
 
 export type SelfAuditPatch =
   | { kind: 'tier'; tierId: PlanTierId }
@@ -25,31 +22,6 @@ export interface SelfAuditProposalItem {
   patch: SelfAuditPatch;
 }
 
-const FRESH_24H_MS = 24 * 3600_000;
-
-export function detectUnverifiedDashboardGaps(state: DashboardState, now: Date = new Date()): { gaps: DashboardDataGap[]; skippedLiveLabels: string[] } {
-  const nowMs = now.getTime();
-  const gaps: DashboardDataGap[] = [];
-  const skippedLiveLabels: string[] = [];
-
-  gaps.push({ id: 'plan_billing', label: 'Google AI Plan Tier & Billing Day', reason: 'Confirm active tier & renewal date.' });
-  const vault = computeCreditSummary(state.creditTranches, now);
-  if (PLAN_TIERS[state.selectedTier].cloudMonthlyCreditUsd > 0 && (vault.unclaimedUsd > 0 || state.creditTranches.length === 0)) {
-    gaps.push({ id: 'cloud_credits', label: 'Monthly Cloud / AI Studio Credit Claim', reason: 'Verify monthly credit claim status.' });
-  }
-  const unverifiedPerks = state.perks.filter((p) => isTierAtLeast(state.selectedTier, p.minTier) && !p.completed);
-  if (unverifiedPerks.length > 0) gaps.push({ id: 'perks', label: `Unverified Perks (${unverifiedPerks.length})`, reason: 'Confirm bundled YouTube/Workspace perks.' });
-
-  for (const id of state.poolOrder) {
-    const p = state.pools[id];
-    if (!p || !p.visible || p.metering === 'entitlement' || p.metering === 'cloud_vault') continue;
-    const fresh = Boolean(p.verifiedSource && p.lastVerifiedAt && nowMs - Date.parse(p.lastVerifiedAt) < FRESH_24H_MS);
-    if (fresh) { skippedLiveLabels.push(p.shortName); continue; }
-    gaps.push({ id: `pool:${p.id}`, poolId: p.id, label: p.name, reason: 'No live sync in last 24h.' });
-  }
-  return { gaps, skippedLiveLabels };
-}
-
 export function buildGeminiSelfAuditPrompt(
   state: DashboardState,
   selectedGapIds: string[],
@@ -57,6 +29,8 @@ export function buildGeminiSelfAuditPrompt(
   now: Date = new Date()
 ): string {
   const selected = new Set(selectedGapIds);
+  const perks = selected.has('perks') ? listUnconfirmedPerks(state) : [];
+  const perkSchema = perks.map((p) => `"${p.id}": { "active": null, "evidence": null }`).join(', ');
   const poolKeys = selectedGapIds.filter((id) => id.startsWith('pool:')).map((id) => id.slice(5));
   const poolSchemaEntries = poolKeys.map((id) => {
     const p = state.pools[id];
@@ -68,13 +42,15 @@ export function buildGeminiSelfAuditPrompt(
   return [
     `Inspect my Google account receipts (Gmail), attached screenshots${options.includeMarinerInstructions ? ', or live Google pages via Project Mariner' : ''} to fill missing PoolDeck telemetry as of ${now.toISOString().slice(0, 10)}.`,
     'RULES: NEVER guess or invent numbers. Return null for anything you cannot verify from real evidence.',
+    ...(selected.has('plan_billing') ? [`"tierId" is one of: ${Object.values(PLAN_TIERS).map((t) => `${t.id} (${t.name})`).join(', ')}.`] : []),
+    ...(perks.length > 0 ? [`Perks to look for: ${perks.map((p) => `${p.id} (${p.title})`).join(', ')}.`] : []),
     'Respond ONLY with JSON matching this schema:',
     '```json',
     '{',
     '  "schema": "pooldeck_self_audit_v1",',
     ...(selected.has('plan_billing') ? ['  "plan": { "tierId": null, "billingDayOfMonth": null, "monthlyPriceUsd": null, "evidence": null },'] : []),
     ...(selected.has('cloud_credits') ? ['  "cloudCreditClaims": [{ "grantMonth": "YYYY-MM", "grantedUsd": null, "claimed": null, "evidence": null }],'] : []),
-    ...(selected.has('perks') ? ['  "perks": { "perk-yt-premium": { "active": null, "evidence": null } },'] : []),
+    ...(perks.length > 0 ? [`  "perks": { ${perkSchema} },`] : []),
     `  "pools": {\n${poolSchemaEntries}\n  }`,
     '}',
     '```',
@@ -82,16 +58,14 @@ export function buildGeminiSelfAuditPrompt(
 }
 
 export function parseGeminiSelfAuditReply(rawReply: string, state: DashboardState): { proposals: SelfAuditProposalItem[]; warnings: string[] } {
-  const fence = rawReply.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const raw = (fence ? fence[1] : rawReply).trim();
-  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  const parsed = parseJsonReply(rawReply);
   const proposals: SelfAuditProposalItem[] = [];
   const warnings: string[] = [];
 
   const plan = parsed.plan as Record<string, unknown> | undefined;
   if (plan && typeof plan === 'object') {
     const ev = String(plan.evidence ?? 'Gemini self-audit');
-    if (typeof plan.tierId === 'string' && plan.tierId in PLAN_TIERS && plan.tierId !== state.selectedTier) {
+    if (typeof plan.tierId === 'string' && Object.hasOwn(PLAN_TIERS, plan.tierId) && plan.tierId !== state.selectedTier) {
       proposals.push({ id: 'sa-tier', label: `Plan Tier → ${PLAN_TIERS[plan.tierId as PlanTierId].shortName}`, evidence: ev, patch: { kind: 'tier', tierId: plan.tierId as PlanTierId } });
     }
     if (typeof plan.billingDayOfMonth === 'number' && plan.billingDayOfMonth >= 1 && plan.billingDayOfMonth <= 31) {
@@ -103,7 +77,7 @@ export function parseGeminiSelfAuditReply(rawReply: string, state: DashboardStat
   }
 
   for (const c of (Array.isArray(parsed.cloudCreditClaims) ? parsed.cloudCreditClaims : []) as Array<Record<string, unknown>>) {
-    if (typeof c?.grantMonth === 'string' && /^\d{4}-\d{2}$/.test(c.grantMonth) && typeof c.grantedUsd === 'number' && c.grantedUsd > 0 && c.grantedUsd <= 500 && typeof c.claimed === 'boolean') {
+    if (typeof c?.grantMonth === 'string' && isGrantMonth(c.grantMonth) && typeof c.grantedUsd === 'number' && c.grantedUsd > 0 && c.grantedUsd <= 500 && typeof c.claimed === 'boolean') {
       proposals.push({ id: `sa-cred-${c.grantMonth}`, label: `Cloud Credit ${c.grantMonth} ($${c.grantedUsd}) ${c.claimed ? 'Claimed' : 'Unclaimed'}`, evidence: String(c.evidence ?? 'Gemini self-audit'), patch: { kind: 'cloud_credit_claim', grantMonth: c.grantMonth, grantedUsd: c.grantedUsd, claimed: c.claimed } });
     }
   }
@@ -120,7 +94,7 @@ export function parseGeminiSelfAuditReply(rawReply: string, state: DashboardStat
   const poolsObj = parsed.pools as Record<string, Record<string, unknown>> | undefined;
   if (poolsObj && typeof poolsObj === 'object') {
     for (const [poolId, info] of Object.entries(poolsObj)) {
-      const pool = state.pools[poolId];
+      const pool = Object.hasOwn(state.pools, poolId) ? state.pools[poolId] : undefined;
       if (!pool || !info || typeof info !== 'object') continue;
       const ev = String(info.evidence ?? 'Gemini self-audit');
       if (pool.metering === 'dual_percent') {
@@ -131,7 +105,8 @@ export function parseGeminiSelfAuditReply(rawReply: string, state: DashboardStat
           proposals.push({ id: `sa-pool-${poolId}`, label: `${pool.shortName} → ${p5 ?? pool.primaryRemainingPct}% 5h / ${wk ?? pool.weeklyRemainingPct}% wk`, evidence: ev, patch: { kind: 'pool_percent', poolId, primaryRemainingPct: p5, weeklyRemainingPct: wk } });
         }
       } else {
-        const lim = typeof info.limit === 'number' && info.limit > 0 ? info.limit : pool.limit;
+        const statedLimit = typeof info.limit === 'number' && info.limit > 0 ? info.limit : undefined;
+        const lim = statedLimit ?? pool.limit;
         const maxBound = Math.max(lim * 2, 100_000);
         const rem = typeof info.remaining === 'number' ? info.remaining : undefined;
         const usedVal = typeof info.used === 'number' ? info.used : rem !== undefined ? Math.max(0, lim - rem) : undefined;
@@ -140,7 +115,7 @@ export function parseGeminiSelfAuditReply(rawReply: string, state: DashboardStat
           continue;
         }
         if (usedVal !== undefined) {
-          proposals.push({ id: `sa-pool-${poolId}`, label: `${pool.shortName} → ${Math.round(lim - usedVal).toLocaleString()} left`, evidence: ev, patch: { kind: 'pool_numeric', poolId, used: usedVal, limit: typeof info.limit === 'number' ? info.limit : undefined } });
+          proposals.push({ id: `sa-pool-${poolId}`, label: `${pool.shortName} → ${Math.round(lim - usedVal).toLocaleString()} left`, evidence: ev, patch: { kind: 'pool_numeric', poolId, used: usedVal, limit: statedLimit } });
         }
       }
     }

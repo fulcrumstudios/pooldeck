@@ -17,6 +17,21 @@ export function parseGitHubRepoUrl(url: string): { owner: string; repo: string }
   }
 }
 
+const toRepoSummary = (r: Record<string, unknown>): GitHubRepoSummary => ({
+  id: Number(r.id),
+  name: String(r.name ?? ''),
+  fullName: String(r.full_name ?? ''),
+  description: typeof r.description === 'string' ? r.description : null,
+  language: typeof r.language === 'string' ? r.language : null,
+  topics: Array.isArray(r.topics) ? r.topics.map(String).slice(0, 6) : [],
+  stars: Number(r.stargazers_count ?? 0),
+  pushedAt: String(r.pushed_at ?? new Date().toISOString()),
+  htmlUrl: String(r.html_url ?? ''),
+  homepage: typeof r.homepage === 'string' && r.homepage ? r.homepage : null,
+  isPrivate: Boolean(r.private),
+  includedInContext: true,
+});
+
 export async function fetchGitHubRepos(options: { username?: string; personalAccessToken?: string }): Promise<GitHubRepoSummary[]> {
   const token = options.personalAccessToken?.trim();
   const user = (options.username ?? '').trim().replace(/^@/, '');
@@ -29,24 +44,14 @@ export async function fetchGitHubRepos(options: { username?: string; personalAcc
   const resp = await fetch(endpoint, { headers });
   if (!resp.ok) throw new Error(`GitHub API error (${resp.status}). Check username or token.`);
   const raw = (await resp.json()) as Array<Record<string, unknown>>;
-  return raw.slice(0, 12).map((r) => ({
-    id: Number(r.id),
-    name: String(r.name ?? ''),
-    fullName: String(r.full_name ?? ''),
-    description: typeof r.description === 'string' ? r.description : null,
-    language: typeof r.language === 'string' ? r.language : null,
-    topics: Array.isArray(r.topics) ? r.topics.map(String).slice(0, 6) : [],
-    stars: Number(r.stargazers_count ?? 0),
-    pushedAt: String(r.pushed_at ?? new Date().toISOString()),
-    htmlUrl: String(r.html_url ?? ''),
-    homepage: typeof r.homepage === 'string' && r.homepage ? r.homepage : null,
-    isPrivate: Boolean(r.private),
-    includedInContext: true,
-  }));
+  return raw.slice(0, 12).map(toRepoSummary);
 }
 
 export async function resolveProjectLink(rawUrl: string, token?: string): Promise<AttachedProjectLink> {
   const url = rawUrl.trim();
+  const parsed = new URL(url);
+  if (!/^https?:$/.test(parsed.protocol)) throw new Error('Only http(s) links can be attached.');
+  const id = `link-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const gh = parseGitHubRepoUrl(url);
   if (gh) {
     try {
@@ -54,20 +59,12 @@ export async function resolveProjectLink(rawUrl: string, token?: string): Promis
       if (token) headers.Authorization = `Bearer ${token}`;
       const resp = await fetch(`https://api.github.com/repos/${gh.owner}/${gh.repo}`, { headers });
       if (resp.ok) {
-        const r = (await resp.json()) as Record<string, unknown>;
-        const repoContext: GitHubRepoSummary = {
-          id: Number(r.id), name: String(r.name ?? gh.repo), fullName: String(r.full_name ?? `${gh.owner}/${gh.repo}`),
-          description: typeof r.description === 'string' ? r.description : null, language: typeof r.language === 'string' ? r.language : null,
-          topics: Array.isArray(r.topics) ? r.topics.map(String).slice(0, 6) : [], stars: Number(r.stargazers_count ?? 0),
-          pushedAt: String(r.pushed_at ?? new Date().toISOString()), htmlUrl: String(r.html_url ?? url),
-          homepage: typeof r.homepage === 'string' && r.homepage ? r.homepage : null, isPrivate: Boolean(r.private), includedInContext: true,
-        };
-        return { id: `link-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, url, kind: 'github_repo', title: repoContext.fullName, summary: repoContext.description ?? undefined, repoContext };
+        const repoContext = toRepoSummary((await resp.json()) as Record<string, unknown>);
+        return { id, url, kind: 'github_repo', title: repoContext.fullName, summary: repoContext.description ?? undefined, repoContext };
       }
     } catch { /* fallback to generic web link */ }
   }
-  const u = new URL(url);
-  return { id: `link-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, url, kind: gh ? 'github_repo' : 'web_url', title: gh ? `${gh.owner}/${gh.repo}` : `${u.hostname}${u.pathname === '/' ? '' : u.pathname}` };
+  return { id, url, kind: gh ? 'github_repo' : 'web_url', title: gh ? `${gh.owner}/${gh.repo}` : `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}` };
 }
 
 export function buildProjectLinksContextBlock(links: AttachedProjectLink[]): string {

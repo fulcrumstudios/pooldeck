@@ -56,6 +56,22 @@ export async function callGeminiInteraction(options: {
   return { interactionId: data.id ?? null, outputText, totalTokens: data.usage?.total_tokens };
 }
 
+interface StreamEvent {
+  event_type?: string;
+  delta?: { type?: string; text?: string };
+  interaction?: { id?: string; usage?: { total_tokens?: number }; error?: { code?: string | number; message?: string } };
+  error?: { code?: string | number; message?: string };
+}
+
+function parseStreamEvent(payload: string): StreamEvent | null {
+  try {
+    const ev: unknown = JSON.parse(payload);
+    return typeof ev === 'object' ? (ev as StreamEvent | null) : null;
+  } catch {
+    return null; // Empty lines and the closing [DONE] mark
+  }
+}
+
 export async function streamGeminiInteraction(options: {
   apiKey: string;
   model: AdvisorModelId;
@@ -85,38 +101,34 @@ export async function streamGeminiInteraction(options: {
   });
   if (!resp.ok || !resp.body) throw formatApiError(resp.status, await resp.text());
 
+  let fullText = '', interactionId: string | null = null;
+  let totalTokens: number | undefined;
+  const readLine = (line: string) => {
+    const ev = line.startsWith('data:') ? parseStreamEvent(line.slice(5)) : null;
+    if (!ev) return;
+    const failure = ev.error ?? ev.interaction?.error;
+    if (failure) throw new Error(`Gemini stopped answering: ${failure.message ?? failure.code ?? 'no reason given'}`);
+    interactionId = ev.interaction?.id ?? interactionId;
+    totalTokens = ev.interaction?.usage?.total_tokens ?? totalTokens;
+    if (ev.event_type === 'step.delta' && ev.delta?.type === 'text' && ev.delta.text) {
+      fullText += ev.delta.text;
+      options.onDelta(ev.delta.text);
+    }
+  };
+
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
-  let buf = '', fullText = '', interactionId: string | null = null;
-  let totalTokens: number | undefined;
-
-  while (true) {
+  let pending = '';
+  for (;;) {
     const { done, value } = await reader.read();
+    pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
+    const lines = pending.split(/\r?\n/);
+    // Only the end of the stream completes a line that has no line break yet.
+    pending = done ? '' : (lines.pop() ?? '');
+    lines.forEach(readLine);
     if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split(/\r?\n/);
-    buf = lines.pop() ?? '';
-    for (const line of lines) {
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-      try {
-        const ev = JSON.parse(payload) as {
-          event_type?: string;
-          delta?: { type?: string; text?: string };
-          interaction?: { id?: string; usage?: { total_tokens?: number } };
-        };
-        if (ev.event_type === 'interaction.created') interactionId = ev.interaction?.id ?? interactionId;
-        else if (ev.event_type === 'step.delta' && ev.delta?.type === 'text' && ev.delta.text) {
-          fullText += ev.delta.text;
-          options.onDelta(ev.delta.text);
-        } else if (ev.event_type === 'interaction.completed') {
-          interactionId = ev.interaction?.id ?? interactionId;
-          totalTokens = ev.interaction?.usage?.total_tokens;
-        }
-      } catch { /* ignore partial SSE chunk */ }
-    }
   }
+  if (!fullText) throw new Error('Gemini ended its answer without any text. Try again or pick another model.');
   return { interactionId, fullText, totalTokens };
 }
 

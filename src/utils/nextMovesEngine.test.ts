@@ -31,6 +31,26 @@ describe('nextMovesEngine (Skill #1 pooldeck-prompt-agent)', () => {
     expect(codexCard?.safeLaunchCommand).toBe('codex -m gpt-6.3-astra');
   });
 
+  it('never shows a move twice, however few projects have one', () => {
+    const state = buildDemoUltraState(now);
+    const files = ['src/a.ts'];
+    const project = { source: 'local_git' as const, language: 'TypeScript', isPublicFacing: true, lastCommitAt: null, recentCommitCount7d: 3, scannedAt: now.toISOString() };
+    const signals = [
+      { kind: 'subsystem_concentration' as const, summary: 's', confidence: 'high' as const, files },
+      { kind: 'code_without_tests' as const, summary: 's', confidence: 'high' as const, files },
+    ];
+    for (const count of [1, 2]) {
+      state.localProjectSignals = [
+        { ...project, projectId: 'busy', name: 'Busy', signals: signals.slice(0, count) },
+        { ...project, projectId: 'quiet', name: 'Quiet', signals: [] },
+      ];
+      const { cards, topCards } = generateNextMoveCards(state, now);
+      expect(topCards).toHaveLength(count);
+      expect(new Set(cards.map((c) => c.id)).size).toBe(cards.length);
+      expect(topCards.at(-1)?.exploration).toBe(true);
+    }
+  });
+
   it('filters out dismissed fingerprints inside cooldown and excludes depleted pools', () => {
     const state = buildDemoUltraState(now);
     const firstRun = generateNextMoveCards(state, now);

@@ -22,26 +22,8 @@
  *   node pooldeck-route-guard.mjs --test-cmd "gemini-api image \"hero\" -m gemini-nano-banana-3"
  *   node pooldeck-route-guard.mjs --test-subagent image-generator
  */
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { readStdinJsonSync, readTelemetryStateSync } from './lib/localState.mjs';
 import { evaluateRouteGuard } from './lib/routeGuard.mjs';
-
-function resolveStateFilePath() {
-  const custom = process.env.POOLDECK_STATE_FILE?.trim();
-  if (custom) return path.resolve(custom);
-  return path.join(os.homedir(), '.pooldeck', 'live-state.json');
-}
-
-function readLocalStateSync(filePath) {
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 function parseCliArgs(argv) {
   let client = 'antigravity';
@@ -64,6 +46,15 @@ function parseCliArgs(argv) {
   return { client, testCmd, testSubagent, userInput };
 }
 
+function buildTestPayload({ client, testCmd, testSubagent, userInput }) {
+  if (testSubagent !== null) {
+    return { lastUserInput: userInput, toolCall: { name: 'invoke_subagent', args: { TypeName: testSubagent } } };
+  }
+  return client === 'claude'
+    ? { tool_name: 'Bash', tool_input: { command: testCmd } }
+    : { lastUserInput: userInput, toolCall: { name: 'run_command', args: { CommandLine: testCmd } } };
+}
+
 function emitAllow(client) {
   if (client !== 'claude') {
     process.stdout.write(`${JSON.stringify({ decision: 'allow' })}\n`);
@@ -71,81 +62,30 @@ function emitAllow(client) {
 }
 
 function emitDeny(client, reason) {
-  if (client === 'claude') {
-    process.stdout.write(
-      `${JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'deny',
-          permissionDecisionReason: reason,
-        },
-      })}\n`
-    );
-  } else {
-    process.stdout.write(`${JSON.stringify({ decision: 'deny', reason })}\n`);
-  }
+  const output =
+    client === 'claude'
+      ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
+      : { decision: 'deny', reason };
+  process.stdout.write(`${JSON.stringify(output)}\n`);
 }
 
 function main() {
-  const { client, testCmd, testSubagent, userInput } = parseCliArgs(process.argv.slice(2));
+  const cliArgs = parseCliArgs(process.argv.slice(2));
+  const { client } = cliArgs;
 
   try {
-    const state = readLocalStateSync(resolveStateFilePath());
-
-    if (testCmd !== null || testSubagent !== null) {
-      const syntheticPayload =
-        testSubagent !== null
-          ? {
-              hookEventName: 'PreToolUse',
-              lastUserInput: userInput,
-              toolCall: { name: 'invoke_subagent', args: { TypeName: testSubagent } },
-            }
-          : client === 'claude'
-            ? {
-                hook_event_name: 'PreToolUse',
-                tool_name: 'Bash',
-                tool_input: { command: testCmd },
-              }
-            : {
-                hookEventName: 'PreToolUse',
-                lastUserInput: userInput,
-                toolCall: { name: 'run_command', args: { CommandLine: testCmd } },
-              };
-      const verdict = evaluateRouteGuard(syntheticPayload, state, { client });
+    if (cliArgs.testCmd !== null || cliArgs.testSubagent !== null) {
+      const verdict = evaluateRouteGuard(buildTestPayload(cliArgs), readTelemetryStateSync(), { client });
       process.stdout.write(`${JSON.stringify(verdict, null, 2)}\n`);
       return;
     }
 
-    if (process.stdin.isTTY) {
-      emitAllow(client);
-      return;
-    }
-
-    let payload = null;
-    try {
-      const raw = fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '');
-      if (!raw.trim()) {
-        emitAllow(client);
-        return;
-      }
-      payload = JSON.parse(raw);
-    } catch {
-      emitAllow(client);
-      return;
-    }
-
+    const payload = readStdinJsonSync();
     const eventName = client === 'claude' ? payload?.hook_event_name : payload?.hookEventName;
-    if (eventName && eventName !== 'PreToolUse') {
-      emitAllow(client);
-      return;
-    }
-
-    const verdict = evaluateRouteGuard(payload, state, { client });
-    if (verdict.decision === 'deny' && verdict.reason) {
-      emitDeny(client, verdict.reason);
-    } else {
-      emitAllow(client);
-    }
+    const guarded = payload && (!eventName || eventName === 'PreToolUse');
+    const verdict = guarded ? evaluateRouteGuard(payload, readTelemetryStateSync(), { client }) : null;
+    if (verdict?.decision === 'deny') emitDeny(client, verdict.reason);
+    else emitAllow(client);
   } catch {
     emitAllow(client);
   }

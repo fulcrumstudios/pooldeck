@@ -26,12 +26,21 @@ const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_CANDIDATE = path.resolve(THIS_DIR, '..');
 const GITHUB_RAW_BASE = 'https://raw.githubusercontent.com/fulcrumstudios/pooldeck/main/';
 
-/** Allowlisted relative paths downloaded when running in zero-clone mode. */
+const DOWNLOAD_TIMEOUT_MS = 20_000;
+const CODEX_TIERS = ['plus', 'pro'];
+const CLAUDE_TIERS = ['pro', 'max_5x', 'max_20x'];
+
+/** Everything the scripts import or read, downloaded in zero-clone mode (a unit test keeps this list complete). */
 const ZERO_CLONE_RUNTIME_FILES = [
+  'scripts/agy-bridge.mjs',
   'scripts/pooldeck-mcp.mjs',
   'scripts/session-brief-hook.mjs',
   'scripts/pooldeck-route-guard.mjs',
   'scripts/lib/atomicJson.mjs',
+  'scripts/lib/bridgeHttp.mjs',
+  'scripts/lib/localState.mjs',
+  'scripts/lib/planState.mjs',
+  'scripts/lib/subprocess.mjs',
   'scripts/lib/telemetryStore.mjs',
   'scripts/lib/sessionBrief.mjs',
   'scripts/lib/routeGuard.mjs',
@@ -44,6 +53,7 @@ const ZERO_CLONE_RUNTIME_FILES = [
   'scripts/providers/codex.mjs',
   'scripts/providers/claude.mjs',
   'scripts/providers/normalize.mjs',
+  'src/shared/agyUsageCore.mjs',
   'src/data/routingRules.json',
   'skills/pooldeck-router/SKILL.md',
   'skills/pooldeck-prompt-agent/SKILL.md',
@@ -65,43 +75,44 @@ function parseArgs(argv) {
   };
 
   for (let i = 0; i < argv.length; i += 1) {
-    const a = argv[i];
-    if (a === '--status') opts.mode = 'status';
-    else if (a === '--preview') opts.mode = 'preview';
-    else if (a === '--uninstall' || a === '--remove') opts.mode = 'uninstall';
-    else if (a === '--json') opts.json = true;
-    else if (a === '--help' || a === '-h') opts.mode = 'help';
-    else if (a === '--tier' && argv[i + 1]) {
-      opts.tier = argv[++i].trim();
-    } else if (a === '--billing-day' && argv[i + 1]) {
-      opts.billingDay = Number(argv[++i]);
-    } else if (a === '--codex') {
-      const next = argv[i + 1];
-      if (next && !next.startsWith('-')) {
-        opts.codexTier = next.trim().toLowerCase();
-        i += 1;
-      } else {
-        opts.codexTier = 'plus';
-      }
-    } else if (a === '--claude') {
-      const next = argv[i + 1];
-      if (next && !next.startsWith('-')) {
-        opts.claudeTier = next.trim().toLowerCase();
-        i += 1;
-      } else {
-        opts.claudeTier = 'pro';
-      }
-    } else if (a === '--clients' && argv[i + 1]) {
-      opts.clients = argv[++i]
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    } else if (a === '--home' && argv[i + 1]) {
-      opts.homeDir = path.resolve(argv[++i]);
-    }
+    const flag = argv[i];
+    const optionalValue = () => (argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i].trim() : undefined);
+    const requiredValue = () => {
+      const value = optionalValue();
+      if (!value) throw new Error(`${flag} needs a value. Run with --help to see all options.`);
+      return value;
+    };
+    if (flag === '--status' || flag === '--preview' || flag === '--help') opts.mode = flag.slice(2);
+    else if (flag === '-h') opts.mode = 'help';
+    else if (flag === '--uninstall' || flag === '--remove') opts.mode = 'uninstall';
+    else if (flag === '--json') opts.json = true;
+    else if (flag === '--tier') opts.tier = requiredValue();
+    else if (flag === '--billing-day') opts.billingDay = Number(requiredValue());
+    else if (flag === '--codex') opts.codexTier = (optionalValue() ?? 'plus').toLowerCase();
+    else if (flag === '--claude') opts.claudeTier = (optionalValue() ?? 'pro').toLowerCase();
+    else if (flag === '--clients') opts.clients = requiredValue().toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (flag === '--home') opts.homeDir = path.resolve(requiredValue());
+    else throw new Error(`Unknown option ${flag}. Run with --help to see all options.`);
   }
 
   return opts;
+}
+
+/** A typo must not end in "Enabled!" with the wrong plan. */
+function validateOptions(opts, installerMod) {
+  const requireOneOf = (flag, value, allowed) => {
+    if (value !== undefined && !allowed.includes(value)) {
+      throw new Error(`${flag} "${value}" is not valid. Use one of: ${allowed.join(', ')}.`);
+    }
+  };
+  requireOneOf('--tier', opts.tier, installerMod.VALID_TIER_IDS);
+  requireOneOf('--codex', opts.codexTier, CODEX_TIERS);
+  requireOneOf('--claude', opts.claudeTier, CLAUDE_TIERS);
+  for (const client of opts.clients ?? []) requireOneOf('--clients', client, installerMod.SUPPORTED_CLIENTS);
+  const day = opts.billingDay;
+  if (day !== undefined && !(Number.isInteger(day) && day >= 1 && day <= 31)) {
+    throw new Error('--billing-day must be a day of the month from 1 to 31.');
+  }
 }
 
 function hasLocalRepoRuntime(root) {
@@ -114,21 +125,22 @@ function hasLocalRepoRuntime(root) {
 }
 
 async function downloadZeroCloneRuntime(targetRoot) {
-  console.log(`Downloading PoolDeck session-awareness runtime into ${targetRoot}...`);
-  for (const rel of ZERO_CLONE_RUNTIME_FILES) {
-    const url = `${GITHUB_RAW_BASE}${rel}`;
-    const resp = await fetch(url);
-    if (!resp.ok) {
-      throw new Error(`Failed to fetch ${rel} (HTTP ${resp.status})`);
-    }
-    const content = await resp.text();
-    const outPath = path.join(targetRoot, ...rel.split('/'));
+  console.error(`Downloading PoolDeck session-awareness runtime into ${targetRoot}...`); // stdout is for --json
+  const files = await Promise.all(
+    ZERO_CLONE_RUNTIME_FILES.map(async (rel) => {
+      const resp = await fetch(`${GITHUB_RAW_BASE}${rel}`, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+      if (!resp.ok) throw new Error(`Failed to fetch ${rel} (HTTP ${resp.status})`);
+      return { outPath: path.join(targetRoot, ...rel.split('/')), content: await resp.text() };
+    })
+  );
+  // Written only once everything has arrived, so a dropped connection never leaves a mix of versions.
+  for (const { outPath, content } of files) {
     await fs.mkdir(path.dirname(outPath), { recursive: true });
     await fs.writeFile(outPath, content, 'utf8');
   }
 }
 
-async function resolveInstallerRuntime(homeDir) {
+async function resolveInstallerRuntime(homeDir, mode) {
   if (hasLocalRepoRuntime(REPO_CANDIDATE)) {
     return {
       runtimeRoot: REPO_CANDIDATE,
@@ -137,7 +149,8 @@ async function resolveInstallerRuntime(homeDir) {
   }
 
   const standaloneRoot = path.join(homeDir, '.pooldeck', 'runtime');
-  await downloadZeroCloneRuntime(standaloneRoot);
+  // Status, preview, and uninstall work offline with the runtime that is already there.
+  if (mode === 'install' || !hasLocalRepoRuntime(standaloneRoot)) await downloadZeroCloneRuntime(standaloneRoot);
   const installerUrl = pathToFileURL(
     path.join(standaloneRoot, 'scripts', 'lib', 'sessionAwarenessInstaller.mjs')
   ).href;
@@ -174,13 +187,14 @@ async function main() {
     return;
   }
 
-  const { runtimeRoot, installerMod } = await resolveInstallerRuntime(opts.homeDir);
+  const { runtimeRoot, installerMod } = await resolveInstallerRuntime(opts.homeDir, opts.mode);
+  validateOptions(opts, installerMod);
+  // `--home` is a sandbox, so it must not read or change the real plan in ~/.pooldeck either.
+  const stateFile = process.env.POOLDECK_STATE_FILE ? undefined : path.join(opts.homeDir, '.pooldeck', 'live-state.json');
+  const target = { homeDir: opts.homeDir, repoRoot: runtimeRoot, stateFile };
 
   if (opts.mode === 'status' || opts.mode === 'preview') {
-    const status = await installerMod.inspectSessionAwareness({
-      homeDir: opts.homeDir,
-      repoRoot: runtimeRoot,
-    });
+    const status = await installerMod.inspectSessionAwareness(target);
     if (opts.json) {
       console.log(JSON.stringify(status, null, 2));
       return;
@@ -200,20 +214,18 @@ async function main() {
   }
 
   if (opts.mode === 'uninstall') {
-    const res = await installerMod.uninstallSessionAwareness({
-      homeDir: opts.homeDir,
-      repoRoot: runtimeRoot,
-      clients: opts.clients,
-    });
+    const res = await installerMod.uninstallSessionAwareness({ ...target, clients: opts.clients });
+    if (!res.ok) process.exitCode = 1;
     if (opts.json) {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
-    console.log('\nRemoved PoolDeck Session Awareness cleanly:');
+    console.log(res.ok ? '\nRemoved PoolDeck Session Awareness cleanly:' : '\nPoolDeck Session Awareness was only partly removed:');
     for (const r of res.results) {
       for (const action of r.actions) console.log(`  - ${action}`);
+      if (!r.ok) console.error(`  [ERROR] ${r.client}: ${r.error}`);
     }
-    if (res.removedClients.length === 0) {
+    if (res.ok && res.removedClients.length === 0) {
       console.log('  (No PoolDeck entries were installed.)');
     }
     console.log('');
@@ -229,28 +241,23 @@ async function main() {
       : undefined;
 
   const res = await installerMod.installSessionAwareness({
-    homeDir: opts.homeDir,
-    repoRoot: runtimeRoot,
+    ...target,
     clients: opts.clients,
     selectedTier: opts.tier,
     billingDayOfMonth: opts.billingDay,
     externalSubscriptions,
   });
 
+  if (!res.ok) process.exitCode = 1;
   if (opts.json) {
     console.log(JSON.stringify(res, null, 2));
     return;
   }
 
-  console.log('\nPoolDeck Session Awareness Enabled!');
+  console.log(res.ok ? '\nPoolDeck Session Awareness Enabled!' : '\nPoolDeck Session Awareness is only partly set up:');
   for (const r of res.results) {
-    if (!r.ok) {
-      console.error(`  [ERROR] ${r.client}: ${r.error}`);
-    } else {
-      for (const action of r.actions) {
-        console.log(`  [OK] ${action}`);
-      }
-    }
+    for (const action of r.actions) console.log(`  [OK] ${action}`);
+    if (!r.ok) console.error(`  [ERROR] ${r.client}: ${r.error}`);
   }
   console.log(`\nWhat every new session will now see (~${res.status.briefTokensEstimate} tokens):`);
   console.log('------------------------------------------------------------');

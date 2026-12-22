@@ -1,19 +1,36 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { buildDemoUltraState } from './data/plans';
 import { useDashboardStore } from './store/useDashboardStore';
 import { buildZeroLoginSnapshotUrl } from './utils/syncLink';
 
-describe('PoolDeck App E2E UI', () => {
-  beforeEach(() => {
-    window.history.replaceState(null, '', '/');
-    useDashboardStore.getState().resetAllData();
-  });
+const store = () => useDashboardStore.getState();
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const card = (poolId: string) => document.getElementById(`pool-card-${poolId}`);
 
+/** Renders the app and lets the requests it starts with finish. */
+async function renderApp() {
+  const view = render(<App />);
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  return view;
+}
+
+beforeEach(() => {
+  // Without this, the tests would reach a bridge that happens to run on the same computer.
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+  window.history.replaceState(null, '', '/');
+  store().resetAllData();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('PoolDeck App E2E UI', () => {
   it('renders Pool Deck, switches across all 5 consolidated tabs cleanly, and toggles API Value mode', async () => {
     useDashboardStore.getState().loadDemoProfile();
-    render(<App />);
+    await renderApp();
 
     expect(screen.getByText('Cycle Radar')).toBeInTheDocument();
     expect(screen.getByText('Antigravity (Gemini Models)')).toBeInTheDocument();
@@ -36,9 +53,9 @@ describe('PoolDeck App E2E UI', () => {
     expect(await screen.findByText(/Local Multi-Provider Bridge/i)).toBeInTheDocument();
   });
 
-  it('supports quick-action logging with 1-click Undo toast and Feature Finder routing', () => {
+  it('supports quick-action logging with 1-click Undo toast and Feature Finder routing', async () => {
     useDashboardStore.getState().loadDemoProfile();
-    render(<App />);
+    await renderApp();
 
     const beforeFlow = useDashboardStore.getState().pools['google-flow'].used;
     fireEvent.click(screen.getByRole('button', { name: /\+100 Veo Quality/i }));
@@ -55,7 +72,7 @@ describe('PoolDeck App E2E UI', () => {
   it('populates OAuth params from URL hash, cleans hash, and confirms before importing #snapshot=', async () => {
     useDashboardStore.getState().loadDemoProfile();
     window.history.replaceState(null, '', '#oauth_client_id=test.apps.googleusercontent.com&gcp_project_id=proj-1');
-    const { unmount } = render(<App />);
+    const { unmount } = await renderApp();
     expect(useDashboardStore.getState().googleLiveSync.oauthClientId).toBe('test.apps.googleusercontent.com');
     expect(useDashboardStore.getState().googleLiveSync.gcpProjectId).toBe('proj-1');
     expect(window.location.hash).toBe('');
@@ -65,7 +82,7 @@ describe('PoolDeck App E2E UI', () => {
     remote.pools['antigravity'].primaryRemainingPct = 12;
     const url = await buildZeroLoginSnapshotUrl('http://localhost/', remote);
     window.history.replaceState(null, '', `#snapshot=${url.split('#snapshot=')[1]}`);
-    render(<App />);
+    await renderApp();
 
     expect(await screen.findByText(/Incoming PoolDeck phone snapshot/i)).toBeInTheDocument();
     expect(window.location.hash).toBe('');
@@ -73,6 +90,9 @@ describe('PoolDeck App E2E UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
     expect(useDashboardStore.getState().pools['antigravity'].primaryRemainingPct).toBe(12);
+
+    fireEvent.click(button('Undo'));
+    expect(store().pools['antigravity'].primaryRemainingPct).toBe(35);
   });
 
   it('supports One-Click Session Awareness banner on Pool Deck and live Turn-0 preview in Sync & Setup', async () => {
@@ -162,5 +182,142 @@ describe('PoolDeck App E2E UI', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('links into the app', () => {
+  it('shows the demo, but never over numbers of your own', async () => {
+    window.history.replaceState(null, '', '/?demo=1&utm_source=readme');
+    const { unmount } = await renderApp();
+    expect(screen.getByText('Demo Data Active')).toBeInTheDocument();
+    expect(store().valueDisplayMode).toBe('api_value');
+    expect(window.location.search).toBe('?utm_source=readme');
+    unmount();
+
+    store().resetAllData();
+    store().selectTier('ai_plus', { completeOnboarding: true });
+    window.history.replaceState(null, '', '/?demo=1');
+    await renderApp();
+    expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_plus' });
+  });
+
+  it('opens the self-audit that the extension popup links to, and Esc closes it', async () => {
+    window.history.replaceState(null, '', '/#open_gemini_audit=1');
+    await renderApp();
+    fireEvent.keyDown(await screen.findByRole('dialog', { name: /Ask My Gemini/ }), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('says so when a phone link is damaged', async () => {
+    window.history.replaceState(null, '', '/#snapshot=gz.broken');
+    await renderApp();
+    expect(await screen.findByRole('status')).toHaveTextContent(/phone link is damaged/);
+    expect(screen.queryByText(/Incoming PoolDeck phone snapshot/)).not.toBeInTheDocument();
+  });
+});
+
+describe('the page around the tabs', () => {
+  it('opens and closes the quick log with Q, except while you type', async () => {
+    await renderApp();
+    fireEvent.keyDown(screen.getByPlaceholderText(/What are you doing/i), { key: 'q' });
+    fireEvent.keyDown(document.body, { key: 'q', ctrlKey: true });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.keyDown(document.body, { key: 'q' });
+    const dialog = await screen.findByRole('dialog', { name: 'Quick Log Usage' });
+    fireEvent.keyDown(within(dialog).getByLabelText('Note'), { key: 'q' });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'q' });
+    expect(dialog).not.toBeInTheDocument();
+  });
+
+  it('asks new users for their plan until they have chosen one', async () => {
+    await renderApp();
+    fireEvent.click(button('Choose My Plan'));
+    fireEvent.click(await screen.findByRole('button', { name: /Google AI Ultra \(20x\)/ }));
+    await act(async () => fireEvent.click(button('Save Plan')));
+    expect(store()).toMatchObject({ onboarded: true, selectedTier: 'ai_ultra_20x' });
+    expect(screen.queryByRole('button', { name: 'Choose My Plan' })).not.toBeInTheDocument();
+  });
+
+  it('tells you when the browser cannot save', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await renderApp();
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    fireEvent.click(button('Toggle theme'));
+    expect(screen.getByRole('status')).toHaveTextContent(/could not save your latest changes/);
+  });
+
+  it('takes in what the extension reads and answers its hello', async () => {
+    const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    await renderApp();
+    const receive = (data: unknown, origin = window.location.origin) => act(() => void window.dispatchEvent(new MessageEvent('message', { data, origin })));
+    const capturedAt = new Date().toISOString();
+    const telemetry = {
+      type: 'POOLDECK_EXT_TELEMETRY_V1',
+      version: '2.2.0',
+      sentAt: capturedAt,
+      observations: { 'google-flow': { poolId: 'google-flow', capturedAt, surfaceHost: 'flow.google.com', confidence: 'high', remaining: 700, limit: 1000, summary: '700 left' } },
+    };
+
+    receive(telemetry, 'https://example.com');
+    expect(store().pools['google-flow'].used).toBe(0);
+    receive(telemetry);
+    expect(store().pools['google-flow'].used).toBe(300);
+    expect(screen.getByRole('status')).toHaveTextContent('Extension synced 1 live pool(s).');
+
+    post.mockClear();
+    receive({ type: 'POOLDECK_EXT_HELLO_V1' });
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'POOLDECK_WEB_SUMMARY_V1', summary: expect.objectContaining({ flowRemaining: 700 }) }), window.location.origin);
+  });
+});
+
+describe('pools on the overview', () => {
+  it('brings a hidden pool back', async () => {
+    await renderApp();
+    fireEvent.click(button('Adjust Google Flow'));
+    fireEvent.click(button('Hide Pool'));
+    expect(card('google-flow')).toBeNull();
+    fireEvent.click(button('Show Google Flow'));
+    expect(card('google-flow')).toBeInTheDocument();
+  });
+
+  it('shows why a pool gets no work, and lets you clear the report', async () => {
+    store().setPoolDepletionFlag('google-flow', { depleted: true, note: '402 from Flow', flaggedAt: new Date().toISOString(), source: 'mcp_agent' });
+    await renderApp();
+    expect(within(card('google-flow')!).getByText(/402 from Flow/)).toBeInTheDocument();
+    fireEvent.click(button('Clear'));
+    expect(store().poolFlags).toEqual({});
+    expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/\/pool-telemetry\/clear-flags$/), expect.objectContaining({ body: '{"poolIds":["google-flow"]}' }));
+  });
+
+  it('finds pools by what they can do, and forgets the search only when you clear it', async () => {
+    await renderApp();
+    const search = screen.getByPlaceholderText(/What are you doing/i);
+    fireEvent.change(search, { target: { value: 'podcast' } });
+    expect(card('notebooklm')).toBeInTheDocument();
+    expect(card('google-one-storage')).toBeNull();
+
+    fireEvent.click(button(/Credits & ROI/));
+    await screen.findByText(/FIFO Credit Ledger/);
+    fireEvent.click(button(/Pool Deck/));
+    expect(screen.getByPlaceholderText(/What are you doing/i)).toHaveValue('podcast');
+    fireEvent.change(screen.getByPlaceholderText(/What are you doing/i), { target: { value: '' } });
+    expect(card('google-one-storage')).toBeInTheDocument();
+  });
+
+  it('asks the bridge for Codex numbers when you refresh its card', async () => {
+    store().setExternalSubscriptions({ codexEnabled: true });
+    await renderApp();
+    const observedAt = new Date().toISOString();
+    vi.mocked(fetch).mockImplementation(async () =>
+      Response.json({ collectedAt: observedAt, agyStatus: 'ok', claude: null, codex: { available: true, primaryRemainingPct: 42, weeklyRemainingPct: 61, observedAt, freshnessState: 'live' } })
+    );
+    fireEvent.click(button('Refresh Codex Astra'));
+    await waitFor(() => expect(store().pools['openai-codex']).toMatchObject({ primaryRemainingPct: 42, weeklyRemainingPct: 61 }));
+    expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('/multi-provider-usage?refreshAgy=0'), expect.anything());
+    expect(await screen.findByText(/Synced Codex Astra/)).toBeInTheDocument();
   });
 });
