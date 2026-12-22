@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error ESM script module without TS declaration
+import { writeFileAtomic } from '../../scripts/lib/atomicJson.mjs';
+// @ts-expect-error ESM script module without TS declaration
 import { ageTelemetryState, daysUntilBillingDay, getFlowCredits, TIER_CAPABILITY_SPECS } from '../../scripts/lib/planState.mjs';
 // @ts-expect-error ESM script module without TS declaration
 import { readTelemetryStateSync } from '../../scripts/lib/localState.mjs';
@@ -164,6 +166,12 @@ describe('live-state.json safety', () => {
     const merged = await mergeTelemetryPatch(echo, stateFile);
     expect(merged.pools['google-flow'].used).toBe(600);
     expect(merged.pools.antigravity).toMatchObject({ primaryRemainingPct: 40, weeklyRemainingPct: 95 });
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps a private file private when rewriting it', async () => {
+    await fs.writeFile(stateFile, '{}', { mode: 0o600 });
+    await writeFileAtomic(stateFile, '{"rewritten":true}');
+    expect((await fs.stat(stateFile)).mode & 0o777).toBe(0o600);
   });
 
   it('redacts credential formats at any depth', () => {

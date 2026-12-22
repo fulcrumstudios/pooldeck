@@ -15,14 +15,19 @@ export function getTelemetryStatePath() {
   return custom ? path.resolve(custom) : path.join(os.homedir(), '.pooldeck', 'live-state.json');
 }
 
-/** The stored telemetry as it stands now, or `null` when there is none (hooks must never fail a session). */
-export function readTelemetryStateSync(filePath = getTelemetryStatePath()) {
+/** Parsed JSON, or `null` when the file is missing, unreadable, or damaged. */
+export function readJsonOrNullSync(filePath) {
   try {
-    const parsed = JSON.parse(stripBom(fs.readFileSync(filePath, 'utf8')));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? ageTelemetryState(parsed) : null;
+    return JSON.parse(stripBom(fs.readFileSync(filePath, 'utf8')));
   } catch {
     return null;
   }
+}
+
+/** The stored telemetry as it stands now, or `null` when there is none (hooks must never fail a session). */
+export function readTelemetryStateSync(filePath = getTelemetryStatePath()) {
+  const parsed = readJsonOrNullSync(filePath);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? ageTelemetryState(parsed) : null;
 }
 
 /** Reads one JSON document from stdin. Returns `null` for a terminal or empty input; throws on malformed JSON. */

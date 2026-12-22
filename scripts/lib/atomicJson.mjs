@@ -94,8 +94,10 @@ export function withFileLock(filePath, task) {
 export async function writeFileAtomicUnlocked(filePath, text) {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  // The rename replaces the old file, so a private client config (0600) must not come back world-readable.
+  const existing = await fs.stat(filePath).catch(() => null);
   try {
-    await fs.writeFile(tmpPath, text, 'utf8');
+    await fs.writeFile(tmpPath, text, { encoding: 'utf8', mode: existing ? existing.mode & 0o777 : undefined });
     await retryTransient(() => fs.rename(tmpPath, filePath));
   } catch (err) {
     await fs.unlink(tmpPath).catch(() => {});

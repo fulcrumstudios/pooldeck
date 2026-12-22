@@ -318,6 +318,81 @@ describe('routeGuard (Flow-first PreToolUse enforcement)', () => {
     const det = classifyMediaToolCall('Bash', { command: 'gemini-api image "hero" --image-size 4K' });
     expect(det?.kind).toBe('cli_gemini_api_image');
   });
+
+  const claudeVerdict = (command: string, state: unknown, tool = 'Bash') =>
+    evaluateRouteGuard({ tool_name: tool, tool_input: { command } }, state, { client: 'claude', env: {} });
+
+  // Flow is exhausted here, so only the unconditional model ban can deny.
+  const FLOW_EXHAUSTED_STATE = { ...ULTRA_OPEN_FLOW_STATE, pools: { 'google-flow': { used: 25000, limit: 25000 } } };
+  const OUTDATED = '-m gemini-nano-banana-2.1';
+  const API = 'https://generativelanguage.googleapis.com/v1beta';
+
+  it.each([
+    `for i in 1 2 3; do gemini-api image "hero $i" ${OUTDATED}; done`,
+    `if [ -f a.png ]; then gemini-api image "x" ${OUTDATED}; fi`,
+    `sleep 1 & gemini-api image "x" ${OUTDATED}`,
+    `timeout 60 nohup gemini-api image "x" ${OUTDATED} > out.log 2>&1 &`,
+    `(cd art && gemini-api image "x" ${OUTDATED})`,
+    `{ gemini-api image "x" ${OUTDATED}; }`,
+    `echo $(gemini-api image "x" ${OUTDATED})`,
+    `gemini-api.cmd image "x" ${OUTDATED}`,
+    `gemini-api -o json image "x" ${OUTDATED}`,
+    `gemini-api image "wide shot -h detail" ${OUTDATED}`,
+    `gemini-api image "x" \\\n  ${OUTDATED}`,
+    `gemini-api image --body '{"model": "gemini-nano-banana-2.1", "input": "x"}'`,
+    `MODEL=gemini-nano-banana-2.1\ngemini-api image "x" -m "$MODEL"`,
+    `# don't forget the logo\ngemini-api image "x" ${OUTDATED}`,
+    `bash -lc "gemini-api image \\"x\\" ${OUTDATED}"`,
+    `powershell -NoProfile -Command "gemini-api image x ${OUTDATED}"`,
+    `POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "a" -m gemini-nano-banana-3 && gemini-api image "b" ${OUTDATED}`,
+    `curl -s -H "x-goog-api-key: $KEY" -d @body.json ${API}/models/gemini-3.1-flash-image:generateContent`,
+    `BODY='{"model": "gemini-nano-banana-2.1"}'\ncurl -s -d "$BODY" ${API}/interactions`,
+    `timeout 90 python - <<'EOF'\nclient.models.generate_content(model="gemini-3-pro-image", contents="castle")\nEOF`,
+    'gemini-api music "ambient shakuhachi" --out track.wav', // the CLI default is lyria-3.5
+  ])('finds an outdated model however Bash wraps the call: %s', (command) => {
+    const verdict = claudeVerdict(command, FLOW_EXHAUSTED_STATE);
+    expect(verdict.decision).toBe('deny');
+    expect(verdict.reason).toContain('Quality Guard');
+  });
+
+  it.each([
+    `gemini-api image "x" ${OUTDATED}`,
+    `$out = "C:\\art\\"; gemini-api image "x" ${OUTDATED} --out $out`,
+    `& "C:\\Program Files\\Gemini\\gemini-api.exe" image "x" ${OUTDATED}`,
+    `1..3 | ForEach-Object { gemini-api image "x $_" ${OUTDATED} }`,
+    `gemini-api image "x" \`\n  ${OUTDATED}`,
+    `@'\nclient.models.generate_images(model="imagen-4.0-ultra", prompt="castle")\n'@ | python -`,
+    `$body = @{\n  model = "gemini-nano-banana-2.1"\n} | ConvertTo-Json\nInvoke-RestMethod -Uri "${API}/interactions" -Body $body`,
+  ])("guards Claude Code's PowerShell tool as well: %s", (command) => {
+    const verdict = claudeVerdict(command, FLOW_EXHAUSTED_STATE, 'PowerShell');
+    expect(verdict.decision).toBe('deny');
+    expect(verdict.reason).toContain('Quality Guard');
+  });
+
+  it.each([
+    `git commit -F - <<'EOF'\nfix(guard): block wrapped calls\n\ngemini-api image "x" ${OUTDATED} used to slip through\nEOF`,
+    `cat > notes.md <<'EOF'\ngemini-api image "x" ${OUTDATED}\nEOF\nnpm run build`,
+    `gh pr create --title "Guard" --body "gemini-api image is blocked now"`,
+    `# gemini-api image comes later\nnpm run build`,
+    'echo gemini-api image is blocked',
+    'grep -rn gemini-api image docs/',
+    `curl -s -H "x-goog-api-key: $KEY" ${API}/models/gemini-4-hydrogen:generateContent -d @body.json`,
+    'POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "sharper than nano-banana-2 renders" -m gemini-nano-banana-3',
+    `gemini-api -o json tts "image of a castle" --out voice.wav`,
+  ])('ignores text that only mentions a guarded call: %s', (command) => {
+    expect(claudeVerdict(command, ULTRA_OPEN_FLOW_STATE).decision).toBe('allow');
+  });
+
+  it.each([
+    ['Make a hero image, but NEVER use nano banana 2', 'gemini-nano-banana-2.1', 'deny'],
+    ["Do not generate anything with nano banana 2", 'gemini-nano-banana-2.1', 'deny'],
+    ["Don't use gemini-api, stick to Flow", 'gemini-nano-banana-3', 'deny'],
+    ['Do not bypass Google Flow', 'gemini-nano-banana-3', 'deny'],
+    ['Don’t use Flow, use gemini-api', 'gemini-nano-banana-3', 'allow'],
+  ])('reads "%s" with %s as %s', (lastUserInput, model, decision) => {
+    const toolCall = { name: 'run_command', args: { CommandLine: `gemini-api image "hero" -m ${model}` } };
+    expect(evaluateRouteGuard({ lastUserInput, toolCall }, ULTRA_OPEN_FLOW_STATE, { env: {} }).decision).toBe(decision);
+  });
 });
 
 describe('pooldeck-route-guard.mjs subprocess contract (Antigravity + Claude Code)', () => {
