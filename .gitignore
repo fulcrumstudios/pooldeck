@@ -13,3 +13,5 @@ video/public/generated/
 video/public/ui/
 extension/dist/
 extension/*.zip
+__pycache__/
+*.pyc
