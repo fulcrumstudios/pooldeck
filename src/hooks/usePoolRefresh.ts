@@ -7,14 +7,17 @@ import { useDashboardStore } from '../store/useDashboardStore';
 import type { PoolState } from '../types/dashboard';
 import { requestExtensionSyncNow } from '../utils/extensionBridge';
 import { GOOGLE_SCOPES, coversScopes, getActiveGoogleSession } from '../utils/googleSession';
-import { fetchLiveAgyUsageFromBridge, fetchMultiProviderUsageFromBridge } from '../utils/localBridge';
+import { fetchLiveAgyUsageFromBridge, fetchMultiProviderUsageFromBridge, fetchProjectSignalsFromBridge } from '../utils/localBridge';
 import { formatCountdown, getPoolResetInfo } from '../utils/resetTimers';
 
+export type PoolRefreshTarget = 'all' | 'projects' | (string & {});
+
 export interface PoolRefresh {
-  /** The pool being refreshed, or `all`. */
-  target: string | null;
+  /** The pool being refreshed, `projects`, or `all`. */
+  target: PoolRefreshTarget | null;
   refreshAll: () => Promise<void>;
   refreshPool: (poolId: string) => Promise<void>;
+  refreshProjects: () => Promise<void>;
 }
 
 const bridgeUrl = () => useDashboardStore.getState().agySyncConfig.bridgeUrl;
@@ -63,12 +66,23 @@ async function refreshEverything(): Promise<string> {
   return [result, ...google.problems].join(' ');
 }
 
+/** Scans allowlisted local git repos only — leaves provider telemetry, Google APIs, and the extension untouched. */
+async function refreshLocalProjects(): Promise<string> {
+  const res = await fetchProjectSignalsFromBridge(bridgeUrl(), { force: true });
+  if (!res) return 'Start `npm run agy-bridge` in Sync & Setup to sync local repos.';
+  useDashboardStore.getState().setLocalProjectSignals(res.projects);
+  if (res.projects.length > 0) return `Synced ${res.projects.length} local repo(s).`;
+  return res.configuredCount === 0
+    ? 'Local bridge is online — add allowlisted repos in ~/.pooldeck/projects-config.json to scan local projects.'
+    : `Scanned ${res.configuredCount} allowlisted folder(s), but found no readable git repos.`;
+}
+
 /** Brings one pool or all of them up to date from whatever is connected: the local bridge, Google, and the extension. */
 export function usePoolRefresh(notify: Notify, openSetup: () => void): PoolRefresh {
-  const [target, setTarget] = useState<string | null>(null);
+  const [target, setTarget] = useState<PoolRefreshTarget | null>(null);
 
   const run = useCallback(
-    async (next: string, work: () => Promise<string> | string) => {
+    async (next: PoolRefreshTarget, work: () => Promise<string> | string) => {
       setTarget(next);
       try {
         notify(await work());
@@ -107,6 +121,7 @@ export function usePoolRefresh(notify: Notify, openSetup: () => void): PoolRefre
   );
 
   const refreshAll = useCallback(() => run('all', refreshEverything), [run]);
+  const refreshProjects = useCallback(() => run('projects', refreshLocalProjects), [run]);
 
-  return useMemo(() => ({ target, refreshAll, refreshPool }), [target, refreshAll, refreshPool]);
+  return useMemo(() => ({ target, refreshAll, refreshPool, refreshProjects }), [target, refreshAll, refreshPool, refreshProjects]);
 }
