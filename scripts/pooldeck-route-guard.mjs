@@ -75,7 +75,7 @@ function main() {
 
   try {
     if (cliArgs.testCmd !== null || cliArgs.testSubagent !== null) {
-      const verdict = evaluateRouteGuard(buildTestPayload(cliArgs), readTelemetryStateSync(), { client });
+      const verdict = evaluateRouteGuard(buildTestPayload(cliArgs), () => readTelemetryStateSync(), { client });
       process.stdout.write(`${JSON.stringify(verdict, null, 2)}\n`);
       return;
     }
@@ -83,7 +83,7 @@ function main() {
     const payload = readStdinJsonSync();
     const eventName = client === 'claude' ? payload?.hook_event_name : payload?.hookEventName;
     const guarded = payload && (!eventName || eventName === 'PreToolUse');
-    const verdict = guarded ? evaluateRouteGuard(payload, readTelemetryStateSync(), { client }) : null;
+    const verdict = guarded ? evaluateRouteGuard(payload, () => readTelemetryStateSync(), { client }) : null;
     if (verdict?.decision === 'deny') emitDeny(client, verdict.reason);
     else emitAllow(client);
   } catch {

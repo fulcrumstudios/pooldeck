@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error ESM script module without TS declaration
 import { classifyMediaToolCall, evaluateRouteGuard, splitShellStatements } from '../../scripts/lib/routeGuard.mjs';
 
@@ -393,6 +394,104 @@ describe('routeGuard (Flow-first PreToolUse enforcement)', () => {
     const toolCall = { name: 'run_command', args: { CommandLine: `gemini-api image "hero" -m ${model}` } };
     expect(evaluateRouteGuard({ lastUserInput, toolCall }, ULTRA_OPEN_FLOW_STATE, { env: {} }).decision).toBe(decision);
   });
+
+  it('skips lazy telemetry loading for unguarded commands, overrides, and legacy music, and loads once when needed', () => {
+    const zeroReadCases: Array<{ payload: Record<string, unknown>; options?: Record<string, unknown>; expected: 'allow' | 'deny' }> = [
+      { payload: { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }, expected: 'allow' },
+      { payload: { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } }, expected: 'allow' },
+      { payload: { hookEventName: 'PreToolUse', toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Prompt: 'Inspect code' } } }, expected: 'allow' },
+      { payload: { tool_name: 'Bash', tool_input: { command: 'git status' } }, options: { client: 'claude' }, expected: 'allow' },
+      {
+        payload: { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'POOLDECK_ALLOW_PAID_MEDIA=1 gemini-api image "hero" -m gemini-nano-banana-3' } } },
+        expected: 'allow',
+      },
+      {
+        payload: { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" -m gemini-nano-banana-3' } } },
+        options: { env: { POOLDECK_ALLOW_PAID_MEDIA: '1' } },
+        expected: 'allow',
+      },
+      {
+        payload: {
+          hookEventName: 'PreToolUse',
+          lastUserInput: 'Go ahead and use gemini-api for this batch',
+          toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" -m gemini-nano-banana-3' } },
+        },
+        expected: 'allow',
+      },
+      {
+        payload: {
+          hookEventName: 'PreToolUse',
+          lastUserInput: 'Use nano banana 2 for an A/B comparison',
+          toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" -m gemini-nano-banana-2.1' } },
+        },
+        expected: 'allow',
+      },
+      {
+        payload: { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" -m gemini-nano-banana-2.1' } } },
+        options: { env: { POOLDECK_ALLOW_LEGACY_IMAGE_MODEL: '1' } },
+        expected: 'allow',
+      },
+      {
+        payload: { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api music "ambient" -m lyria-3.5 --out track.wav' } } },
+        expected: 'deny',
+      },
+      {
+        payload: { hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api music "ambient" --out track.wav' } } },
+        expected: 'deny',
+      },
+    ];
+
+    for (const { payload, options, expected } of zeroReadCases) {
+      const loader = vi.fn(() => ULTRA_OPEN_FLOW_STATE);
+      const verdict = evaluateRouteGuard(payload, loader, { env: {}, ...options });
+      expect(verdict.decision).toBe(expected);
+      expect(loader).not.toHaveBeenCalled();
+    }
+
+    // Guarded billed image command: invokes lazy loader exactly once (memoized)
+    const billedLoader = vi.fn(() => ULTRA_OPEN_FLOW_STATE);
+    const billedVerdict = evaluateRouteGuard(
+      {
+        hookEventName: 'PreToolUse',
+        lastUserInput: 'Generate concept art',
+        toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" -m gemini-nano-banana-3' } },
+      },
+      billedLoader,
+      { now: new Date('2026-12-18T18:00:00Z'), env: {} }
+    );
+    expect(billedVerdict.decision).toBe('deny');
+    expect(billedVerdict.reason).toContain('25,000/25,000 monthly Google Flow credits open');
+    expect(billedLoader).toHaveBeenCalledTimes(1);
+
+    // Guarded legacy image command: invokes lazy loader exactly once for Flow balance hint
+    const legacyLoader = vi.fn(() => ULTRA_OPEN_FLOW_STATE);
+    const legacyVerdict = evaluateRouteGuard(
+      {
+        hookEventName: 'PreToolUse',
+        lastUserInput: 'Generate concept art',
+        toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" -m gemini-nano-banana-2.1' } },
+      },
+      legacyLoader,
+      { env: {} }
+    );
+    expect(legacyVerdict.decision).toBe('deny');
+    expect(legacyVerdict.reason).toContain('25,000/25,000 monthly Google Flow credits open');
+    expect(legacyLoader).toHaveBeenCalledTimes(1);
+
+    // Missing telemetry (loader returns null): invokes loader once and fails open cleanly
+    const nullLoader = vi.fn(() => null);
+    const nullVerdict = evaluateRouteGuard(
+      {
+        hookEventName: 'PreToolUse',
+        toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "hero" -m gemini-nano-banana-3' } },
+      },
+      nullLoader,
+      { env: {} }
+    );
+    expect(nullVerdict.decision).toBe('allow');
+    expect(nullVerdict.skippedReason).toBe('tier_not_configured');
+    expect(nullLoader).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('pooldeck-route-guard.mjs subprocess contract (Antigravity + Claude Code)', () => {
@@ -486,5 +585,51 @@ describe('pooldeck-route-guard.mjs subprocess contract (Antigravity + Claude Cod
     const claudeRes = await runGuardProcess(['--client', 'claude'], '{bad json', { POOLDECK_STATE_FILE: stateFile });
     expect(claudeRes.code).toBe(0);
     expect(claudeRes.stdout.trim()).toBe('');
+  });
+
+  it('does not read live-state.json on disk for unguarded shell commands and reads once for guarded media', async () => {
+    const preloadFile = path.join(tmpDir, 'track-state-reads.mjs');
+    await fs.writeFile(
+      preloadFile,
+      [
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        'const orig = fs.readFileSync;',
+        'const targetStatePath = path.resolve(process.env.POOLDECK_STATE_FILE || "");',
+        'let reads = 0;',
+        'fs.readFileSync = function tracked(target, ...rest) {',
+        '  if (typeof target === "string" && path.resolve(target) === targetStatePath) reads += 1;',
+        '  return orig.call(this, target, ...rest);',
+        '};',
+        'process.on("exit", () => process.stderr.write(`STATE_READS=${reads}\\n`));',
+      ].join('\n'),
+      'utf8'
+    );
+    const nodeOptions = `--import=${pathToFileURL(preloadFile).href}`;
+
+    const unguarded = await runGuardProcess(
+      [],
+      JSON.stringify({
+        hookEventName: 'PreToolUse',
+        toolCall: { name: 'run_command', args: { CommandLine: 'git status' } },
+      }),
+      { POOLDECK_STATE_FILE: stateFile, NODE_OPTIONS: nodeOptions }
+    );
+    expect(unguarded.code).toBe(0);
+    expect(JSON.parse(unguarded.stdout)).toEqual({ decision: 'allow' });
+    expect(unguarded.stderr).toContain('STATE_READS=0');
+
+    const guarded = await runGuardProcess(
+      [],
+      JSON.stringify({
+        hookEventName: 'PreToolUse',
+        lastUserInput: 'Generate concept art',
+        toolCall: { name: 'run_command', args: { CommandLine: 'gemini-api image "shrine" -m gemini-nano-banana-3' } },
+      }),
+      { POOLDECK_STATE_FILE: stateFile, NODE_OPTIONS: nodeOptions }
+    );
+    expect(guarded.code).toBe(0);
+    expect(JSON.parse(guarded.stdout).decision).toBe('deny');
+    expect(guarded.stderr).toContain('STATE_READS=1');
   });
 });
