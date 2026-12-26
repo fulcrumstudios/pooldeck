@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildBridgePatch } from '../utils/localBridge';
+import { buildBridgePatch, fetchProjectSignalsFromBridge } from '../utils/localBridge';
 import { installSessionAwarenessViaBridge } from '../utils/sessionAwarenessBridge';
 import { pushToBridge, syncWithBridge } from './bridgeSync';
 import { useDashboardStore } from './useDashboardStore';
@@ -114,5 +114,28 @@ describe('syncing with the bridge', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
     expect(await syncWithBridge('http://127.0.0.1:47321')).toBeNull();
     expect(await pushToBridge()).toBe(false);
+    expect(await fetchProjectSignalsFromBridge('http://127.0.0.1:47321', { force: true })).toBeNull();
+  });
+
+  it('fetches project signals with optional force=1 and ignores malformed or non-loopback responses', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        requestedUrls.push(String(url));
+        return Response.json({ configuredCount: 2, projects: [{ projectId: 'prj_1', name: 'pooldeck', signals: [] }] });
+      })
+    );
+
+    const forced = await fetchProjectSignalsFromBridge('http://127.0.0.1:47321', { force: true });
+    expect(forced).toMatchObject({ configuredCount: 2, projects: [{ projectId: 'prj_1', name: 'pooldeck' }] });
+    await fetchProjectSignalsFromBridge('http://127.0.0.1:47321');
+    expect(requestedUrls).toEqual(['http://127.0.0.1:47321/project-signals?force=1', 'http://127.0.0.1:47321/project-signals']);
+
+    expect(await fetchProjectSignalsFromBridge('https://evil.example', { force: true })).toBeNull();
+    expect(requestedUrls).toHaveLength(2);
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ configuredCount: 1, projects: 'bad' })));
+    expect(await fetchProjectSignalsFromBridge('http://127.0.0.1:47321', { force: true })).toBeNull();
   });
 });

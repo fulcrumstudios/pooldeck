@@ -1,23 +1,41 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { usePoolRefresh, type PoolRefresh } from '../hooks/usePoolRefresh';
 import { useDashboardStore } from '../store/useDashboardStore';
+import type { ProjectSignalBundle } from '../types/dashboard';
+import { GOOGLE_SCOPES, __setGoogleSessionForTests } from '../utils/googleSession';
 import { NextMovesView } from './NextMovesView';
 
 const store = () => useDashboardStore.getState();
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const notify = vi.fn();
-const refresh = { target: null, refreshAll: vi.fn(async () => {}), refreshPool: vi.fn(async () => {}) };
-const show = () => render(<NextMovesView refresh={refresh} onNotify={notify} />);
+const refresh: PoolRefresh = {
+  target: null,
+  refreshAll: vi.fn(async () => {}),
+  refreshPool: vi.fn(async () => {}),
+  refreshProjects: vi.fn(async () => {}),
+};
+const show = (overrideRefresh: PoolRefresh = refresh) => render(<NextMovesView refresh={overrideRefresh} onNotify={notify} />);
 /** What the bridge was sent to this path, in order. */
 const sentTo = (path: string) => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(path)).map(([, init]) => JSON.parse(String(init?.body)) as Record<string, unknown>);
+
+function LiveRefreshNextMoves({ onNotify }: { onNotify: (msg: string) => void }) {
+  const liveRefresh = usePoolRefresh(onNotify, vi.fn());
+  return <NextMovesView refresh={liveRefresh} onNotify={onNotify} />;
+}
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })));
   store().loadDemoProfile();
   notify.mockClear();
+  vi.mocked(refresh.refreshAll).mockClear();
+  vi.mocked(refresh.refreshPool).mockClear();
+  vi.mocked(refresh.refreshProjects).mockClear();
 });
 afterEach(() => {
+  __setGoogleSessionForTests(null);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   Reflect.deleteProperty(navigator, 'clipboard');
 });
 
@@ -83,4 +101,97 @@ it('applies a council proposal and rolls it back, here and on the bridge', async
   fireEvent.click(button('Rollback Workflows'));
   expect(version()).toBe(before);
   expect(sentTo('/workflows/sync').map((body) => (body.workflows as Array<{ id: string; version: number }>).find((w) => w.id === 'wf-cross-lab-ship')?.version)).toEqual([before + 1, before]);
+});
+
+it('wires Sync Local Repos to refreshProjects and disables while projects or all are syncing', () => {
+  const { rerender } = show();
+  fireEvent.click(button(/Sync Local Repos/));
+  expect(refresh.refreshProjects).toHaveBeenCalledTimes(1);
+  expect(refresh.refreshAll).not.toHaveBeenCalled();
+
+  rerender(<NextMovesView refresh={{ ...refresh, target: 'projects' }} onNotify={notify} />);
+  expect(button(/Sync Local Repos/)).toBeDisabled();
+
+  rerender(<NextMovesView refresh={{ ...refresh, target: 'all' }} onNotify={notify} />);
+  expect(button(/Sync Local Repos/)).toBeDisabled();
+});
+
+it('syncs local repos using only GET /project-signals?force=1 without touching /sync, telemetry, Google APIs, or the extension', async () => {
+  store().resetAllData();
+  store().selectTier('ai_ultra_20x', { completeOnboarding: true });
+  store().updateGoogleLiveSyncConfig({ gcpProjectId: 'demo-gcp-proj' });
+  __setGoogleSessionForTests({
+    accessToken: 'tok-test',
+    scopes: [GOOGLE_SCOPES.driveReadonly, GOOGLE_SCOPES.monitoringReadonly],
+    expiresAtMs: Date.now() + 3600_000,
+    email: 'user@example.com',
+  });
+
+  const scannedRepo: ProjectSignalBundle = {
+    projectId: 'prj_abc12345',
+    name: 'pooldeck',
+    source: 'local_git',
+    language: 'TypeScript',
+    isPublicFacing: true,
+    lastCommitAt: '2026-12-26T06:00:00.000Z',
+    recentCommitCount7d: 5,
+    signals: [{ kind: 'code_without_tests', summary: '2 source files changed without tests', confidence: 'high' }],
+    scannedAt: '2026-12-26T06:30:00.000Z',
+  };
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/project-signals?force=1')) {
+      return Response.json({ configuredCount: 1, projects: [scannedRepo] });
+    }
+    return Response.json({ error: `unexpected request: ${url}` }, { status: 500 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const postMessageSpy = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+
+  render(<LiveRefreshNextMoves onNotify={notify} />);
+  fireEvent.click(button(/Sync Local Repos/));
+
+  await waitFor(() => expect(notify).toHaveBeenCalledWith('Synced 1 local repo(s).'));
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:47321/project-signals?force=1', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  const urls = fetchMock.mock.calls.map(([u]) => String(u));
+  expect(urls.filter((u) => u.includes('/sync'))).toHaveLength(0);
+  expect(urls.filter((u) => u.includes('/health'))).toHaveLength(0);
+  expect(urls.filter((u) => u.includes('/pool-telemetry'))).toHaveLength(0);
+  expect(urls.filter((u) => u.includes('googleapis.com'))).toHaveLength(0);
+  expect(postMessageSpy).not.toHaveBeenCalled();
+
+  expect(store().localProjectSignals).toEqual([scannedRepo]);
+  expect(store().localProjectsLastSyncedAt).not.toBeNull();
+});
+
+it('keeps existing local repos when the bridge is offline and reports when no allowlisted repos are configured', async () => {
+  const existing: ProjectSignalBundle = {
+    projectId: 'prj_existing',
+    name: 'existing-repo',
+    source: 'local_git',
+    language: 'TypeScript',
+    isPublicFacing: false,
+    lastCommitAt: '2026-12-25T12:00:00.000Z',
+    recentCommitCount7d: 1,
+    signals: [],
+    scannedAt: '2026-12-25T12:00:00.000Z',
+  };
+  store().setLocalProjectSignals([existing]);
+
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+  render(<LiveRefreshNextMoves onNotify={notify} />);
+  fireEvent.click(button(/Sync Local Repos/));
+
+  await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.stringMatching(/Start `npm run agy-bridge`/)));
+  expect(store().localProjectSignals).toEqual([existing]);
+
+  notify.mockClear();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ configuredCount: 0, projects: [] })));
+  fireEvent.click(button(/Sync Local Repos/));
+
+  await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.stringMatching(/projects-config\.json/)));
+  expect(store().localProjectSignals).toEqual([]);
 });
