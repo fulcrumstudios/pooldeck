@@ -1,7 +1,7 @@
 /**
  * Shared multi-provider telemetry normalizer used by `agy-bridge.mjs`, `pooldeck-mcp.mjs`, and Home service.
- * Adds TTL + in-flight deduplication + Stale-While-Revalidate caching around `agy usage --json`, plus short-TTL
- * discovery caching and in-flight deduplication for local Codex and Claude Code log scans.
+ * Adds TTL + in-flight deduplication + Stale-While-Revalidate + failure negative-caching around `agy usage --json`,
+ * plus short-TTL discovery caching and in-flight deduplication for local Codex and Claude Code log scans.
  */
 import os from 'node:os';
 import path from 'node:path';
@@ -12,13 +12,16 @@ import { CODEX_LIVE_WINDOW_MS, readCodexTelemetry } from './codex.mjs';
 import { readClaudeTelemetry } from './claude.mjs';
 
 const AGY_TIMEOUT_MS = 10_000;
-const AGY_SOFT_TTL_MS = 25_000;
-const AGY_SWR_TTL_MS = 120_000;
+export const AGY_SOFT_TTL_MS = 25_000;
+export const AGY_SWR_TTL_MS = 120_000;
+export const AGY_FAILURE_TTL_MS = 30_000;
 export const LOCAL_PROVIDER_TTL_MS = 10_000;
 const LOCAL_PROVIDER_CACHE_MAX_ENTRIES = 16;
 
 let agyCache = null;
+let agyFailureCache = null;
 let agyInFlight = null;
+let agyCacheGeneration = 0;
 
 const normalizeCacheKey = (dir) => {
   const resolved = path.resolve(dir);
@@ -121,6 +124,13 @@ const claudeProviderCache = createLocalProviderCache({
   isTimeBoundaryCrossed: isClaudeBoundaryCrossed,
 });
 
+export function resetAgyCache() {
+  agyCache = null;
+  agyFailureCache = null;
+  agyInFlight = null;
+  agyCacheGeneration += 1;
+}
+
 export function resetLocalProviderCaches() {
   codexProviderCache.reset();
   claudeProviderCache.reset();
@@ -159,28 +169,51 @@ async function queryAgyUsage() {
   try {
     const poolsPatch = parseAgyUsageJson(rawJson);
     if (Object.keys(poolsPatch).length === 0) return notLive('No groups in agy output');
-    const res = { live: true, rawJson, poolsPatch, note: 'Live agy usage --json' };
-    agyCache = { at: Date.now(), res };
-    return res;
+    return { live: true, rawJson, poolsPatch, note: 'Live agy usage --json' };
   } catch {
     return notLive('Could not parse agy output');
   }
 }
 
 function runAgyUsageLive() {
-  agyInFlight ??= queryAgyUsage().finally(() => {
-    agyInFlight = null;
-  });
-  return agyInFlight;
+  if (agyInFlight) return agyInFlight;
+  const generation = agyCacheGeneration;
+  const probe = queryAgyUsage()
+    .then((res) => {
+      if (generation === agyCacheGeneration) {
+        if (res.live) {
+          agyCache = { at: Date.now(), res };
+          agyFailureCache = null;
+        } else {
+          agyFailureCache = { at: Date.now(), res };
+        }
+      }
+      return res;
+    })
+    .finally(() => {
+      if (agyInFlight === probe) agyInFlight = null;
+    });
+  agyInFlight = probe;
+  return probe;
 }
 
 export async function tryFetchLiveAgyPools({ force = false } = {}) {
   if (process.env.POOLDECK_DISABLE_LIVE_AGY === '1') return notLive('Disabled via POOLDECK_DISABLE_LIVE_AGY=1');
-  const age = agyCache ? Date.now() - agyCache.at : Infinity;
-  if (force || age >= AGY_SWR_TTL_MS) return runAgyUsageLive();
-  if (age < AGY_SOFT_TTL_MS) return { ...agyCache.res, cached: true };
-  void runAgyUsageLive();
-  return { ...agyCache.res, cached: true, revalidating: true };
+  if (force) return runAgyUsageLive();
+
+  const nowMs = Date.now();
+  const cacheAge = agyCache ? nowMs - agyCache.at : Infinity;
+  const failureAge = agyFailureCache ? nowMs - agyFailureCache.at : Infinity;
+  const inFailureCooldown = agyFailureCache !== null && failureAge >= 0 && failureAge < AGY_FAILURE_TTL_MS;
+
+  if (cacheAge >= 0 && cacheAge < AGY_SOFT_TTL_MS) return { ...agyCache.res, cached: true };
+  if (cacheAge >= 0 && cacheAge < AGY_SWR_TTL_MS) {
+    if (inFailureCooldown) return { ...agyCache.res, cached: true };
+    void runAgyUsageLive();
+    return { ...agyCache.res, cached: true, revalidating: true };
+  }
+  if (inFailureCooldown) return { ...agyFailureCache.res, cached: true };
+  return runAgyUsageLive();
 }
 
 const PROVIDER_METADATA_FIELDS = ['name', 'shortName', 'metering'];

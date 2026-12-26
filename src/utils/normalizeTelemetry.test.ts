@@ -923,3 +923,306 @@ describe('collectMultiProviderTelemetry local provider cache & deduplication (PD
     expect(afterReset.codex?.exactPrimaryResetAt).toBeNull();
   });
 });
+
+describe('tryFetchLiveAgyPools failure negative-caching (PD-09)', () => {
+  let tmpDir: string;
+  let stateFile: string;
+  let prevStateFile: string | undefined;
+  let prevDisableAgy: string | undefined;
+  let prevDisableLocal: string | undefined;
+
+  const BASE_MS = Date.parse('2026-12-20T12:00:00.000Z');
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: BASE_MS });
+    spawnStaticCliMock.mockReset();
+
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-pd09-'));
+    stateFile = path.join(tmpDir, 'live-state.json');
+
+    prevStateFile = process.env.POOLDECK_STATE_FILE;
+    prevDisableAgy = process.env.POOLDECK_DISABLE_LIVE_AGY;
+    prevDisableLocal = process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS;
+    process.env.POOLDECK_STATE_FILE = stateFile;
+    delete process.env.POOLDECK_DISABLE_LIVE_AGY;
+    process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS = '1';
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    if (prevStateFile === undefined) delete process.env.POOLDECK_STATE_FILE;
+    else process.env.POOLDECK_STATE_FILE = prevStateFile;
+    if (prevDisableAgy === undefined) delete process.env.POOLDECK_DISABLE_LIVE_AGY;
+    else process.env.POOLDECK_DISABLE_LIVE_AGY = prevDisableAgy;
+    if (prevDisableLocal === undefined) delete process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS;
+    else process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS = prevDisableLocal;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('spawns agy only once across repeated calls within the 30s cooldown for spawn errors, empty groups, and malformed JSON', async () => {
+    const { tryFetchLiveAgyPools, resetAgyCache, AGY_FAILURE_TTL_MS } = await loadNormalize();
+    expect(AGY_FAILURE_TTL_MS).toBe(30_000);
+
+    const failureCases = [
+      {
+        label: 'spawn error / timeout',
+        setup: () => spawnStaticCliMock.mockRejectedValue(new Error('agy timed out after 10s')),
+        expectedNote: 'agy CLI unavailable; using cached state',
+      },
+      {
+        label: 'empty groups',
+        setup: () => spawnStaticCliMock.mockResolvedValue(JSON.stringify({ command: { data: { groups: [] } } })),
+        expectedNote: 'No groups in agy output',
+      },
+      {
+        label: 'malformed JSON',
+        setup: () => spawnStaticCliMock.mockResolvedValue('{not valid json'),
+        expectedNote: 'Could not parse agy output',
+      },
+    ];
+
+    for (const [caseIdx, testCase] of failureCases.entries()) {
+      resetAgyCache();
+      spawnStaticCliMock.mockReset();
+      testCase.setup();
+
+      const startMs = BASE_MS + caseIdx * 120_000;
+      vi.setSystemTime(startMs);
+
+      const first = await tryFetchLiveAgyPools();
+      expect(first.live, testCase.label).toBe(false);
+      expect(first.cached, testCase.label).toBeUndefined();
+      expect(first.note, testCase.label).toBe(testCase.expectedNote);
+      expect(spawnStaticCliMock, testCase.label).toHaveBeenCalledTimes(1);
+
+      for (let i = 1; i < 5; i += 1) {
+        vi.setSystemTime(startMs + i * 5_000);
+        const cachedFail = await tryFetchLiveAgyPools();
+        expect(cachedFail.live, testCase.label).toBe(false);
+        expect(cachedFail.cached, testCase.label).toBe(true);
+        expect(cachedFail.note, testCase.label).toBe(testCase.expectedNote);
+      }
+
+      // Still inside cooldown at TTL - 1 ms -> still 1 spawn total.
+      vi.setSystemTime(startMs + AGY_FAILURE_TTL_MS - 1);
+      const boundaryBefore = await tryFetchLiveAgyPools();
+      expect(boundaryBefore.live, testCase.label).toBe(false);
+      expect(boundaryBefore.cached, testCase.label).toBe(true);
+      expect(spawnStaticCliMock, testCase.label).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('deduplicates concurrent failing probes via agyInFlight and caches the failure afterward', async () => {
+    let rejectProbe!: (err: Error) => void;
+    spawnStaticCliMock.mockImplementation(
+      () =>
+        new Promise<string>((_, reject) => {
+          rejectProbe = reject;
+        })
+    );
+
+    const { tryFetchLiveAgyPools } = await loadNormalize();
+    const pending = Promise.all(Array.from({ length: 5 }, () => tryFetchLiveAgyPools()));
+
+    await Promise.resolve();
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(1);
+
+    rejectProbe(new Error('ENOENT'));
+    const results = await pending;
+    for (const res of results) {
+      expect(res.live).toBe(false);
+      expect(res.note).toBe('agy CLI unavailable; using cached state');
+    }
+
+    vi.setSystemTime(BASE_MS + 5_000);
+    const afterCooldownStart = await tryFetchLiveAgyPools();
+    expect(afterCooldownStart.live).toBe(false);
+    expect(afterCooldownStart.cached).toBe(true);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('bypasses the negative cache on force / forceAgy and clears it once a probe succeeds', async () => {
+    spawnStaticCliMock.mockRejectedValueOnce(new Error('agy unavailable'));
+
+    const { collectMultiProviderTelemetry, tryFetchLiveAgyPools } = await loadNormalize();
+    const ops = spyOnStateDiskOps(stateFile);
+
+    // 1. Initial probe fails -> enters 30s negative cache.
+    const failed = await tryFetchLiveAgyPools();
+    expect(failed.live).toBe(false);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(1);
+
+    // 2. Normal call within cooldown skips spawning.
+    vi.setSystemTime(BASE_MS + 5_000);
+    const cachedFail = await tryFetchLiveAgyPools();
+    expect(cachedFail.live).toBe(false);
+    expect(cachedFail.cached).toBe(true);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(1);
+
+    // 3. Forced call (`force: true`) bypasses negative cache; if it fails too, cooldown refreshes.
+    vi.setSystemTime(BASE_MS + 10_000);
+    spawnStaticCliMock.mockRejectedValueOnce(new Error('still failing'));
+    const forcedFail = await tryFetchLiveAgyPools({ force: true });
+    expect(forcedFail.live).toBe(false);
+    expect(forcedFail.cached).toBeUndefined();
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(2);
+
+    // 4. collectMultiProviderTelemetry with forceAgy: true bypasses negative cache and recovers cleanly.
+    const recoveryMs = BASE_MS + 15_000;
+    vi.setSystemTime(recoveryMs);
+    spawnStaticCliMock.mockResolvedValueOnce(makeAgyPayload(0.77, 0.55, 0.9, 0.4, recoveryMs));
+
+    const recovered = await collectMultiProviderTelemetry({ refreshAgy: true, forceAgy: true, persist: true });
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(3);
+    expect(recovered.agyStatus).toBe('live_agy_cli');
+    expect(recovered.state.pools.antigravity.primaryRemainingPct).toBe(77);
+    expect(ops.writeFile).toBe(1);
+
+    // 5. Subsequent normal call within soft TTL serves fresh cached live data with 0 extra spawns.
+    vi.setSystemTime(recoveryMs + 5_000);
+    const cachedGood = await tryFetchLiveAgyPools();
+    expect(cachedGood.live).toBe(true);
+    expect(cachedGood.cached).toBe(true);
+    expect(cachedGood.poolsPatch.antigravity.primaryRemainingPct).toBe(77);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('resumes live probing automatically once the 30s failure cooldown expires', async () => {
+    spawnStaticCliMock.mockRejectedValueOnce(new Error('temporary outage'));
+
+    const { tryFetchLiveAgyPools, AGY_FAILURE_TTL_MS } = await loadNormalize();
+
+    const first = await tryFetchLiveAgyPools();
+    expect(first.live).toBe(false);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(1);
+
+    // Inside cooldown: no spawn.
+    vi.setSystemTime(BASE_MS + AGY_FAILURE_TTL_MS - 1_000);
+    expect((await tryFetchLiveAgyPools()).cached).toBe(true);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(1);
+
+    // Cooldown expired: next normal call probes once and recovers.
+    const recoveredMs = BASE_MS + AGY_FAILURE_TTL_MS;
+    vi.setSystemTime(recoveredMs);
+    spawnStaticCliMock.mockResolvedValueOnce(makeAgyPayload(0.91, 0.88, 0.95, 0.6, recoveredMs));
+
+    const recovered = await tryFetchLiveAgyPools();
+    expect(recovered.live).toBe(true);
+    expect(recovered.cached).toBeUndefined();
+    expect(recovered.poolsPatch.antigravity.primaryRemainingPct).toBe(91);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(2);
+
+    // Subsequent call hits normal soft cache (negative cache was cleared).
+    vi.setSystemTime(recoveredMs + 2_000);
+    const cached = await tryFetchLiveAgyPools();
+    expect(cached.live).toBe(true);
+    expect(cached.cached).toBe(true);
+    expect(cached.poolsPatch.antigravity.primaryRemainingPct).toBe(91);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves last-good agyCache separately when forced or SWR probes fail, and prevents SWR retry storms', async () => {
+    spawnStaticCliMock.mockResolvedValueOnce(makeAgyPayload(0.84, 0.62, 1.0, 0.25, BASE_MS));
+
+    const { tryFetchLiveAgyPools, AGY_FAILURE_TTL_MS, AGY_SWR_TTL_MS } = await loadNormalize();
+
+    // 1. Seed last-good agyCache at T0.
+    const good = await tryFetchLiveAgyPools();
+    expect(good.live).toBe(true);
+    expect(good.poolsPatch.antigravity.primaryRemainingPct).toBe(84);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(1);
+
+    // 2. Forced probe fails at T0 + 5s -> returns failure for forced call, but does NOT clobber agyCache.
+    vi.setSystemTime(BASE_MS + 5_000);
+    spawnStaticCliMock.mockRejectedValueOnce(new Error('transient hang'));
+    const forcedFail = await tryFetchLiveAgyPools({ force: true });
+    expect(forcedFail.live).toBe(false);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(2);
+
+    // 3. Normal call at T0 + 10s (still within 25s soft TTL) still receives preserved last-good agyCache.
+    vi.setSystemTime(BASE_MS + 10_000);
+    const stillGood = await tryFetchLiveAgyPools();
+    expect(stillGood.live).toBe(true);
+    expect(stillGood.cached).toBe(true);
+    expect(stillGood.poolsPatch.antigravity.primaryRemainingPct).toBe(84);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(2);
+
+    // 4. At T0 + 26s (in SWR window, still within the 30s cooldown from T0 + 5s), returns preserved cache without re-spawning!
+    vi.setSystemTime(BASE_MS + 26_000);
+    const swrDuringCooldown = await tryFetchLiveAgyPools();
+    expect(swrDuringCooldown.live).toBe(true);
+    expect(swrDuringCooldown.cached).toBe(true);
+    expect(swrDuringCooldown.revalidating).toBeUndefined();
+    expect(swrDuringCooldown.poolsPatch.antigravity.primaryRemainingPct).toBe(84);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(2);
+
+    // 5. At T0 + 36s (failure cooldown from T0 + 5s expired, still inside 120s SWR), SWR triggers ONE background probe that fails.
+    vi.setSystemTime(BASE_MS + 36_000);
+    spawnStaticCliMock.mockRejectedValueOnce(new Error('still down'));
+    const swrTrigger = await tryFetchLiveAgyPools();
+    expect(swrTrigger.live).toBe(true);
+    expect(swrTrigger.cached).toBe(true);
+    expect(swrTrigger.revalidating).toBe(true);
+    expect(swrTrigger.poolsPatch.antigravity.primaryRemainingPct).toBe(84);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(3);
+
+    // Let background probe settle and populate failure cache at T0 + 36s.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Repeated polls within the new 30s cooldown keep serving preserved 84% without spawning a storm.
+    for (const offset of [40_000, 50_000, 60_000]) {
+      vi.setSystemTime(BASE_MS + offset);
+      const res = await tryFetchLiveAgyPools();
+      expect(res.live).toBe(true);
+      expect(res.cached).toBe(true);
+      expect(res.revalidating).toBeUndefined();
+      expect(res.poolsPatch.antigravity.primaryRemainingPct).toBe(84);
+    }
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(3);
+
+    // 6. Once SWR expires (>120s) and failure cooldown expires, probe fails -> returns cached failure during new 30s cooldown.
+    const expiredMs = BASE_MS + AGY_SWR_TTL_MS + 5_000;
+    vi.setSystemTime(expiredMs);
+    spawnStaticCliMock.mockRejectedValueOnce(new Error('offline'));
+    const expiredFail = await tryFetchLiveAgyPools();
+    expect(expiredFail.live).toBe(false);
+    expect(expiredFail.cached).toBeUndefined();
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(4);
+
+    vi.setSystemTime(expiredMs + AGY_FAILURE_TTL_MS - 5_000);
+    const cachedExpiredFail = await tryFetchLiveAgyPools();
+    expect(cachedExpiredFail.live).toBe(false);
+    expect(cachedExpiredFail.cached).toBe(true);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('resetAgyCache clears both caches and ignores stale in-flight completions', async () => {
+    let resolveStale!: (value: string) => void;
+    spawnStaticCliMock.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveStale = resolve;
+        })
+    );
+
+    const { tryFetchLiveAgyPools, resetAgyCache } = await loadNormalize();
+    const stalePromise = tryFetchLiveAgyPools();
+
+    await Promise.resolve();
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(1);
+
+    // Reset while probe is in-flight; when the stale probe resolves later, it must not populate agyCache.
+    resetAgyCache();
+    resolveStale(makeAgyPayload(0.5, 0.5, 0.5, 0.5, BASE_MS));
+    await stalePromise;
+
+    spawnStaticCliMock.mockResolvedValueOnce(makeAgyPayload(0.95, 0.9, 0.85, 0.8, BASE_MS));
+    const fresh = await tryFetchLiveAgyPools();
+    expect(fresh.live).toBe(true);
+    expect(fresh.cached).toBeUndefined();
+    expect(fresh.poolsPatch.antigravity.primaryRemainingPct).toBe(95);
+    expect(spawnStaticCliMock).toHaveBeenCalledTimes(2);
+  });
+});
