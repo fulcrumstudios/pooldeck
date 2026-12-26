@@ -1,4 +1,4 @@
-import { OBS_KEY, SUM_KEY, currentNumbers, readSaved } from './saved';
+import { OBS_KEY, SUM_KEY, currentNumbers, nextBadgeRefreshAt, readSaved, type Observations, type WebSummary } from './saved';
 
 const ALARM = 'pooldeck-badge-refresh';
 const OPTIONAL = [
@@ -27,9 +27,17 @@ function showBadge(text: string, color: string, title: string) {
   chrome.action.setTitle({ title });
 }
 
+/** Schedules a single wake at the next 5-hour refill boundary, or clears the alarm when nothing will change with time. */
+function syncBadgeAlarm(observations: Observations, summary: WebSummary, now: number) {
+  const when = nextBadgeRefreshAt(observations, summary, now);
+  if (when !== null) chrome.alarms.create(ALARM, { when });
+  else chrome.alarms.clear(ALARM);
+}
+
 function updateBadge() {
   readSaved((observations, summary) => {
-    const { agyPct, geminiAppPct, flowCredits } = currentNumbers(observations, summary);
+    const now = Date.now();
+    const { agyPct, geminiAppPct, flowCredits } = currentNumbers(observations, summary, now);
     const percentages = [agyPct, geminiAppPct].filter((n) => n !== null);
     if (percentages.length > 0) {
       const low = Math.min(...percentages);
@@ -39,6 +47,7 @@ function updateBadge() {
     } else {
       chrome.action.setBadgeText({ text: '' });
     }
+    syncBadgeAlarm(observations, summary, now);
   });
 }
 
@@ -53,7 +62,3 @@ chrome.permissions.onAdded.addListener(() => void syncOptionalScripts());
 chrome.permissions.onRemoved.addListener(() => void syncOptionalScripts());
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === ALARM) updateBadge(); });
 chrome.storage.onChanged.addListener((c, area) => { if (area === 'local' && (c[OBS_KEY] || c[SUM_KEY])) updateBadge(); });
-
-// Quotas come back with time alone, so the badge needs a clock. Chrome can lose alarms when it restarts.
-chrome.alarms.get(ALARM, (alarm) => { if (!alarm) chrome.alarms.create(ALARM, { periodInMinutes: 1 }); });
-refresh();

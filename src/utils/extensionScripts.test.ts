@@ -8,11 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const NOW = new Date('2026-12-10T18:00:00.000Z');
 const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3600_000).toISOString();
 
+type AlarmListener = (alarm: { name: string }) => void;
 type StorageListener = (changes: Record<string, { newValue?: unknown }>, area: string) => void;
 
 /** Stands in for Chrome: `saved` is what the extension has in its storage. */
 function installChrome(saved: Record<string, unknown> = {}) {
-  const event = () => ({ addListener: vi.fn() });
+  const event = <L = () => void>() => ({ addListener: vi.fn<(listener: L) => void>() });
   const chrome = {
     runtime: { id: 'pooldeck' as string | undefined, lastError: undefined as { message: string } | undefined, onInstalled: event(), onStartup: event(), getManifest: () => ({ version: '9.9.9' }) },
     storage: {
@@ -20,9 +21,9 @@ function installChrome(saved: Record<string, unknown> = {}) {
         get: vi.fn((_keys: string[], done: (items: Record<string, unknown>) => void) => done(structuredClone(saved))),
         set: vi.fn((items: Record<string, unknown>, done?: () => void) => { Object.assign(saved, items); done?.(); }),
       },
-      onChanged: { addListener: vi.fn<(listener: StorageListener) => void>() },
+      onChanged: event<StorageListener>(),
     },
-    alarms: { onAlarm: event(), get: vi.fn((_name: string, done: (alarm?: object) => void) => done(undefined)), create: vi.fn() },
+    alarms: { onAlarm: event<AlarmListener>(), create: vi.fn(), clear: vi.fn() },
     action: { setBadgeText: vi.fn(), setBadgeBackgroundColor: vi.fn(), setTitle: vi.fn() },
     permissions: { onAdded: event(), onRemoved: event(), contains: vi.fn(async () => false), request: vi.fn(async () => true), remove: vi.fn(async () => true) },
     scripting: { getRegisteredContentScripts: vi.fn(async () => []), registerContentScripts: vi.fn(async () => {}), unregisterContentScripts: vi.fn(async () => {}) },
@@ -47,6 +48,18 @@ afterEach(() => {
 
 describe('toolbar badge', () => {
   const summary = (hours: number) => ({ pooldeck_web_summary: { updatedAt: hoursAgo(hours), agyGemini5h: 10, agyGeminiWk: 80, flowRemaining: 900 } });
+  const loadBackground = async (saved: Record<string, unknown> = {}) => {
+    const env = installChrome(saved);
+    await import('../../extension/src/background');
+    return {
+      ...env,
+      fireInstalled: () => env.chrome.runtime.onInstalled.addListener.mock.calls[0][0](),
+      fireStartup: () => env.chrome.runtime.onStartup.addListener.mock.calls[0][0](),
+      fireAlarm: (name = 'pooldeck-badge-refresh') => env.chrome.alarms.onAlarm.addListener.mock.calls[0][0]({ name }),
+      fireStorageChanged: (changes: Record<string, { newValue?: unknown }>, area = 'local') =>
+        env.chrome.storage.onChanged.addListener.mock.calls[0][0](changes, area),
+    };
+  };
 
   it.each([
     ['the number of a window that is still running', summary(1), '10%'],
@@ -54,21 +67,94 @@ describe('toolbar badge', () => {
     ['Flow credits when no percentage is known', { pooldeck_web_summary: { updatedAt: hoursAgo(1), flowRemaining: 900 } }, '900'],
     ['nothing when nothing is known', {}, ''],
   ])('shows %s', async (_what, saved, text) => {
-    const { chrome } = installChrome(saved);
-    await import('../../extension/src/background');
+    const { chrome, fireInstalled } = await loadBackground(saved);
+    fireInstalled();
     expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text });
   });
 
-  it('brings back its clock when Chrome has lost it, and leaves a running one alone', async () => {
-    const lost = installChrome();
-    await import('../../extension/src/background');
-    expect(lost.chrome.alarms.create).toHaveBeenCalledWith('pooldeck-badge-refresh', { periodInMinutes: 1 });
+  it('schedules a one-shot alarm for the earliest future 5h refill and clears it once refilled', async () => {
+    const geminiReset = new Date(NOW.getTime() + 90 * 60_000).toISOString();
+    const { chrome, fireInstalled, fireAlarm } = await loadBackground({
+      pooldeck_web_summary: { updatedAt: hoursAgo(1), agyGemini5h: 20, agyGeminiWk: 80 },
+      pooldeck_ext_observations: {
+        'gemini-app': { poolId: 'gemini-app', capturedAt: hoursAgo(1), surfaceHost: 'gemini.google.com', confidence: 'high', primaryRemainingPct: 0, exactPrimaryResetAt: geminiReset, summary: 'Gemini App 5h limit reached' },
+      },
+    });
 
-    vi.resetModules();
-    const running = installChrome();
-    running.chrome.alarms.get.mockImplementation((_name, done) => done({ name: 'pooldeck-badge-refresh' }));
-    await import('../../extension/src/background');
-    expect(running.chrome.alarms.create).not.toHaveBeenCalled();
+    fireInstalled();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '0%' });
+    expect(chrome.alarms.create).toHaveBeenCalledTimes(1);
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('pooldeck-badge-refresh', { when: Date.parse(geminiReset) });
+    expect(chrome.alarms.clear).not.toHaveBeenCalled();
+
+    vi.setSystemTime(Date.parse(geminiReset));
+    fireAlarm();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '20%' });
+    expect(chrome.alarms.create).toHaveBeenCalledTimes(2);
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('pooldeck-badge-refresh', { when: NOW.getTime() + 4 * 3600_000 });
+
+    vi.setSystemTime(NOW.getTime() + 4 * 3600_000);
+    fireAlarm();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '80%' });
+    expect(chrome.alarms.create).toHaveBeenCalledTimes(2);
+    expect(chrome.alarms.clear).toHaveBeenCalledWith('pooldeck-badge-refresh');
+  });
+
+  it.each([
+    ['empty storage', {}],
+    ['Flow credits only', { pooldeck_web_summary: { updatedAt: hoursAgo(1), flowRemaining: 900 } }],
+    ['an already refilled 5h window', summary(6)],
+    ['a 5h pool already at 100%', { pooldeck_web_summary: { updatedAt: hoursAgo(1), agyGemini5h: 100, agyGeminiWk: 100 } }],
+    ['a 5h pool already at or above weekly headroom', { pooldeck_web_summary: { updatedAt: hoursAgo(1), agyGemini5h: 60, agyGeminiWk: 50 } }],
+  ])('clears the alarm without scheduling one for %s', async (_what, saved) => {
+    const { chrome, fireStartup } = await loadBackground(saved);
+    fireStartup();
+    expect(chrome.alarms.create).not.toHaveBeenCalled();
+    expect(chrome.alarms.clear).toHaveBeenCalledWith('pooldeck-badge-refresh');
+  });
+
+  it('reschedules or clears on storage changes and avoids duplicate work on cold MV3 wakes', async () => {
+    const { chrome, saved, fireAlarm, fireStorageChanged } = await loadBackground(summary(1));
+
+    // Importing the service worker should only register listeners, not eagerly run refresh().
+    expect(chrome.storage.local.get).not.toHaveBeenCalled();
+    expect(chrome.action.setBadgeText).not.toHaveBeenCalled();
+    expect(chrome.scripting.getRegisteredContentScripts).not.toHaveBeenCalled();
+    expect(chrome.permissions.contains).not.toHaveBeenCalled();
+    expect(chrome.alarms.create).not.toHaveBeenCalled();
+    expect(chrome.alarms.clear).not.toHaveBeenCalled();
+
+    // Unrelated alarm / storage events do no work.
+    fireAlarm('other-alarm');
+    fireStorageChanged({ unrelated: { newValue: 1 } }, 'local');
+    fireStorageChanged({ pooldeck_web_summary: { newValue: {} } }, 'sync');
+    expect(chrome.storage.local.get).not.toHaveBeenCalled();
+
+    // Cold storage wake updates badge + schedules one-shot alarm once, without syncing optional scripts.
+    fireStorageChanged({ pooldeck_web_summary: { newValue: saved.pooldeck_web_summary } }, 'local');
+    expect(chrome.storage.local.get).toHaveBeenCalledTimes(1);
+    expect(chrome.action.setBadgeText).toHaveBeenCalledTimes(1);
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '10%' });
+    expect(chrome.alarms.create).toHaveBeenCalledTimes(1);
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('pooldeck-badge-refresh', { when: NOW.getTime() + 4 * 3600_000 });
+    expect(chrome.scripting.getRegisteredContentScripts).not.toHaveBeenCalled();
+    expect(chrome.permissions.contains).not.toHaveBeenCalled();
+
+    // Cold alarm wake at reset runs updateBadge once and clears the alarm without syncing optional scripts.
+    vi.setSystemTime(NOW.getTime() + 4 * 3600_000);
+    fireAlarm();
+    expect(chrome.storage.local.get).toHaveBeenCalledTimes(2);
+    expect(chrome.action.setBadgeText).toHaveBeenCalledTimes(2);
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '80%' });
+    expect(chrome.alarms.clear).toHaveBeenCalledTimes(1);
+    expect(chrome.scripting.getRegisteredContentScripts).not.toHaveBeenCalled();
+    expect(chrome.permissions.contains).not.toHaveBeenCalled();
+
+    // Clearing/refilling storage clears any pending alarm.
+    saved.pooldeck_web_summary = { updatedAt: new Date(NOW.getTime() + 4 * 3600_000).toISOString(), agyGemini5h: 100, agyGeminiWk: 100 };
+    fireStorageChanged({ pooldeck_web_summary: { newValue: saved.pooldeck_web_summary } }, 'local');
+    expect(chrome.alarms.clear).toHaveBeenCalledTimes(2);
+    expect(chrome.alarms.create).toHaveBeenCalledTimes(1);
   });
 });
 
