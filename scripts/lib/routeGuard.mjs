@@ -264,9 +264,11 @@ function hasExplicitUserOverride(lastUserInput, detection) {
 
 /**
  * Evaluates a PreToolUse hook payload against PoolDeck's local telemetry and model-quality rules.
+ * Accepts either a preloaded telemetry `state` object or a lazy `() => state` loader so ordinary
+ * unguarded commands and env/user overrides never touch disk.
  * Returns `{ decision: 'allow' }` or `{ decision: 'deny', reason: '...' }`.
  */
-export function evaluateRouteGuard(payload, state, options = {}) {
+export function evaluateRouteGuard(payload, stateOrLoader, options = {}) {
   const client = options.client === 'claude' ? 'claude' : 'antigravity';
   const now = options.now instanceof Date ? options.now : new Date();
   const env = options.env || process.env;
@@ -280,9 +282,17 @@ export function evaluateRouteGuard(payload, state, options = {}) {
     return { decision: 'allow', skippedReason: detection?.reason || 'not_guarded_media_call' };
   }
 
-  const flow = getFlowCredits(state);
-  const flowRemaining = flow.flagged ? 0 : flow.remaining;
-  const flowBalance = `${flowRemaining.toLocaleString()}/${flow.limit.toLocaleString()} monthly Google Flow credits open`;
+  let resolvedState;
+  let stateLoaded = false;
+  const loadState = () => {
+    if (!stateLoaded) {
+      resolvedState = typeof stateOrLoader === 'function' ? stateOrLoader() : stateOrLoader;
+      stateLoaded = true;
+    }
+    return resolvedState;
+  };
+  const formatFlowBalance = (flow, flowRemaining) =>
+    `${flowRemaining.toLocaleString()}/${flow.limit.toLocaleString()} monthly Google Flow credits open`;
 
   // 1. UNCONDITIONAL LEGACY MODEL BAN (Nano Banana 1/2/2.1/Pro, image-generator Nano Banana 2, Lyria 3*)
   // Never silently downgrade to older models even if Flow is empty or paid API is approved.
@@ -302,9 +312,11 @@ export function evaluateRouteGuard(payload, state, options = {}) {
       };
     }
 
+    const flow = getFlowCredits(loadState());
+    const flowRemaining = flow.flagged ? 0 : flow.remaining;
     const flowHint =
       flowRemaining > 0
-        ? `You have ${flowBalance} — route to Google Flow (https://flow.google.com/ via already-signed-in personal Chrome \`browser\` subagent or a ready-to-paste Flow prompt pack) for **Nano Banana 3 Studio** (14 refs, alpha PNG, SVG layers, up to 8K upscale at $0 API/AGY burn).`
+        ? `You have ${formatFlowBalance(flow, flowRemaining)} — route to Google Flow (https://flow.google.com/ via already-signed-in personal Chrome \`browser\` subagent or a ready-to-paste Flow prompt pack) for **Nano Banana 3 Studio** (14 refs, alpha PNG, SVG layers, up to 8K upscale at $0 API/AGY burn).`
         : 'Use **Google Flow** (https://flow.google.com/) or **`gemini-nano-banana-3`** (`gemini-api image -m gemini-nano-banana-3`) instead.';
 
     return {
@@ -327,18 +339,25 @@ export function evaluateRouteGuard(payload, state, options = {}) {
   if (hasExplicitUserOverride(lastUserInput, detection)) {
     return { decision: 'allow', skippedReason: 'explicit_user_override' };
   }
+
+  const state = loadState();
   if (!isStateTierConfigured(state)) {
     return { decision: 'allow', skippedReason: 'tier_not_configured' };
   }
   if (!(getTierCapabilitySpec(state.selectedTier)?.flowMonthlyCredits > 0)) {
     return { decision: 'allow', skippedReason: 'tier_has_no_flow_credits' };
   }
+
+  const flow = getFlowCredits(state);
+  const flowRemaining = flow.flagged ? 0 : flow.remaining;
   if (flow.flagged) {
     return { decision: 'allow', skippedReason: 'flow_flagged_depleted' };
   }
   if (flowRemaining <= 0) {
     return { decision: 'allow', skippedReason: 'flow_exhausted' };
   }
+
+  const flowBalance = formatFlowBalance(flow, flowRemaining);
 
   const daysLeft = daysUntilBillingDay(state.billingDayOfMonth, now);
   const activeUsd = Number(state.creditVault?.activeBalanceUsd || 0);
