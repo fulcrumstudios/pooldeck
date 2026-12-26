@@ -1,19 +1,130 @@
 /**
  * Shared multi-provider telemetry normalizer used by `agy-bridge.mjs`, `pooldeck-mcp.mjs`, and Home service.
- * Adds TTL + in-flight deduplication + Stale-While-Revalidate caching around `agy usage --json`.
+ * Adds TTL + in-flight deduplication + Stale-While-Revalidate caching around `agy usage --json`, plus short-TTL
+ * discovery caching and in-flight deduplication for local Codex and Claude Code log scans.
  */
+import os from 'node:os';
+import path from 'node:path';
 import { extractAgyUsageGroups } from '../../src/shared/agyUsageCore.mjs';
 import { AGY_BIN, spawnStaticCli } from '../lib/subprocess.mjs';
 import { isStalePoolPatch, mergeTelemetryPatch, readTelemetryState, sanitizePoolPatch } from '../lib/telemetryStore.mjs';
-import { readCodexTelemetry } from './codex.mjs';
+import { CODEX_LIVE_WINDOW_MS, readCodexTelemetry } from './codex.mjs';
 import { readClaudeTelemetry } from './claude.mjs';
 
 const AGY_TIMEOUT_MS = 10_000;
 const AGY_SOFT_TTL_MS = 25_000;
 const AGY_SWR_TTL_MS = 120_000;
+export const LOCAL_PROVIDER_TTL_MS = 10_000;
+const LOCAL_PROVIDER_CACHE_MAX_ENTRIES = 16;
 
 let agyCache = null;
 let agyInFlight = null;
+
+const normalizeCacheKey = (dir) => {
+  const resolved = path.resolve(dir);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
+
+const isPastIso = (iso, nowMs) => {
+  if (!iso) return false;
+  const ts = Date.parse(iso);
+  return Number.isFinite(ts) && nowMs > ts;
+};
+
+function isCodexBoundaryCrossed(res, nowMs) {
+  if (!res?.available) return false;
+  if (isPastIso(res.exactPrimaryResetAt, nowMs) || isPastIso(res.exactWeeklyResetAt, nowMs)) return true;
+  if (res.freshnessState === 'live' && res.observedAt) {
+    const observedMs = Date.parse(res.observedAt);
+    if (Number.isFinite(observedMs) && nowMs - observedMs > CODEX_LIVE_WINDOW_MS) return true;
+  }
+  return false;
+}
+
+function isClaudeBoundaryCrossed(res, nowMs) {
+  if (!res?.available) return false;
+  return isPastIso(res.estimatedPrimaryResetAt, nowMs) || isPastIso(res.estimatedWeeklyResetAt, nowMs);
+}
+
+function cloneProviderResult(res) {
+  if (!res || typeof res !== 'object') return res;
+  return Array.isArray(res.modelsObserved) ? { ...res, modelsObserved: [...res.modelsObserved] } : { ...res };
+}
+
+/**
+ * Per-home-directory TTL + in-flight deduplication cache for local provider scans.
+ * Never caches rejected reads, error payloads, or degraded scans that hit transient fs errors (e.g. EBUSY).
+ */
+function createLocalProviderCache({ ttlMs, resolveHome, readFn, isTimeBoundaryCrossed }) {
+  const cache = new Map();
+  const inFlight = new Map();
+
+  return {
+    async read({ homeDir, force = false } = {}) {
+      const targetHome = resolveHome(homeDir);
+      const key = normalizeCacheKey(targetHome);
+      const nowMs = Date.now();
+
+      if (!force) {
+        const pending = inFlight.get(key);
+        if (pending) return cloneProviderResult(await pending);
+
+        const cached = cache.get(key);
+        const age = cached ? nowMs - cached.at : Infinity;
+        if (cached && age >= 0 && age < ttlMs && !isTimeBoundaryCrossed(cached.res, nowMs)) {
+          return cloneProviderResult(cached.res);
+        }
+      }
+
+      let hadReadError = false;
+      const scan = readFn(targetHome, () => {
+        hadReadError = true;
+      });
+      inFlight.set(key, scan);
+      try {
+        const res = await scan;
+        if (inFlight.get(key) === scan) {
+          if (!hadReadError && res && typeof res === 'object' && !res.error) {
+            cache.delete(key);
+            cache.set(key, { at: Date.now(), res });
+            if (cache.size > LOCAL_PROVIDER_CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
+          } else {
+            cache.delete(key);
+          }
+        }
+        return cloneProviderResult(res);
+      } catch (err) {
+        if (inFlight.get(key) === scan) cache.delete(key);
+        throw err;
+      } finally {
+        if (inFlight.get(key) === scan) inFlight.delete(key);
+      }
+    },
+    reset() {
+      cache.clear();
+      inFlight.clear();
+    },
+  };
+}
+
+const codexProviderCache = createLocalProviderCache({
+  ttlMs: LOCAL_PROVIDER_TTL_MS,
+  resolveHome: (codexHome) => codexHome ?? path.join(os.homedir(), '.codex'),
+  readFn: (codexHome, onReadError) => readCodexTelemetry({ codexHome, onReadError }),
+  isTimeBoundaryCrossed: isCodexBoundaryCrossed,
+});
+
+const claudeProviderCache = createLocalProviderCache({
+  ttlMs: LOCAL_PROVIDER_TTL_MS,
+  resolveHome: (claudeHome) => claudeHome ?? path.join(os.homedir(), '.claude'),
+  readFn: (claudeHome, onReadError) => readClaudeTelemetry({ claudeHome, onReadError }),
+  isTimeBoundaryCrossed: isClaudeBoundaryCrossed,
+});
+
+export function resetLocalProviderCaches() {
+  codexProviderCache.reset();
+  claudeProviderCache.reset();
+}
 
 export function parseAgyUsageJson(rawJson, now = new Date()) {
   const groups = extractAgyUsageGroups(JSON.parse(rawJson)) ?? [];
@@ -161,16 +272,20 @@ function selectPoolsToPersist(poolsPatch, existingState, { agyPoolIds, agyCached
 
 export async function collectMultiProviderTelemetry({
   refreshAgy = true,
+  force = false,
   forceAgy = false,
+  forceLocal = false,
   persist = true,
   codexHome,
   claudeHome,
 } = {}) {
   const skipLocalProviders = process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS === '1';
+  const bypassAgy = Boolean(force || forceAgy);
+  const bypassLocal = Boolean(force || forceLocal);
   const [agyRes, codex, claude, existingState] = await Promise.all([
-    refreshAgy ? tryFetchLiveAgyPools({ force: forceAgy }) : notLive('cached'),
-    skipLocalProviders ? null : readCodexTelemetry({ codexHome }),
-    skipLocalProviders ? null : readClaudeTelemetry({ claudeHome }),
+    refreshAgy ? tryFetchLiveAgyPools({ force: bypassAgy }) : notLive('cached'),
+    skipLocalProviders ? null : codexProviderCache.read({ homeDir: codexHome, force: bypassLocal }),
+    skipLocalProviders ? null : claudeProviderCache.read({ homeDir: claudeHome, force: bypassLocal }),
     readTelemetryState(),
   ]);
 

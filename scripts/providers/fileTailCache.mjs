@@ -26,11 +26,14 @@ export function createTailParseCache({ maxEntries = 256, tailBytes }) {
   const entries = new Map();
 
   return {
-    async parse(file, parseFn) {
+    async parse(file, parseFn, onReadError) {
       const hit = entries.get(file.full);
       if (hit && hit.mtimeMs === file.mtimeMs && hit.size === file.size) return hit.value;
       const text = await readTailUtf8(file.full, file.size, tailBytes);
-      if (text === null) return parseFn('');
+      if (text === null) {
+        onReadError?.();
+        return parseFn('');
+      }
       const value = parseFn(text);
       entries.delete(file.full); // re-inserting keeps the oldest parse first in line for eviction
       entries.set(file.full, { mtimeMs: file.mtimeMs, size: file.size, value });

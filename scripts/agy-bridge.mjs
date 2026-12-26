@@ -97,7 +97,7 @@ const ROUTES = {
   'GET /sync': async ({ url }) => {
     const force = isForced(url);
     const [multi, scanned] = await Promise.all([
-      collectMultiProviderTelemetry({ refreshAgy: true, forceAgy: force, persist: true }),
+      collectMultiProviderTelemetry({ refreshAgy: true, forceAgy: force, forceLocal: force, persist: true }),
       scanAllowlistedLocalProjects({ force }),
     ]);
     return {
@@ -115,8 +115,10 @@ const ROUTES = {
     return res.rawJson;
   },
   'POST /agy-chat': async ({ body }) => runOfficialAgyChat(body),
-  'GET /multi-provider-usage': async ({ url }) =>
-    collectMultiProviderTelemetry({ refreshAgy: url.searchParams.get('refreshAgy') !== '0', forceAgy: isForced(url), persist: true }),
+  'GET /multi-provider-usage': async ({ url }) => {
+    const force = isForced(url);
+    return collectMultiProviderTelemetry({ refreshAgy: url.searchParams.get('refreshAgy') !== '0', forceAgy: force, forceLocal: force, persist: true });
+  },
   'GET /project-signals': async ({ url }) => {
     const res = await scanAllowlistedLocalProjects({ force: isForced(url) });
     return { configuredCount: res.configuredCount, projects: res.projects };
