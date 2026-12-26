@@ -147,7 +147,7 @@ function MoveCard({ card, rank, wording, onNotify }: MoveCardProps) {
 export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onNotify: Notify }) {
   const state = useDashboardStore();
   const now = useNow();
-  const syncing = refresh.target === 'all';
+  const syncing = refresh.target === 'projects' || refresh.target === 'all';
   const [subTab, setSubTab] = useState<'moves' | 'workflows' | 'council'>('moves');
   const [wordings, setWordings] = useState<Record<string, Wording>>({});
   const [polishing, setPolishing] = useState(false);
@@ -235,7 +235,7 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
           ))}
         </div>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => void refresh.refreshAll()} disabled={syncing} className="inline-flex items-center gap-1.5 rounded-xl border border-hairline surface-elevated px-3 py-1.5 font-semibold text-ink hover:border-strong cursor-pointer">
+          <button type="button" onClick={() => void refresh.refreshProjects()} disabled={syncing} className="inline-flex items-center gap-1.5 rounded-xl border border-hairline surface-elevated px-3 py-1.5 font-semibold text-ink hover:border-strong cursor-pointer">
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-blue-500' : ''}`} /> Sync Local Repos
           </button>
           {subTab === 'moves' && (
