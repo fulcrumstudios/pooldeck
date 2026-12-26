@@ -17,6 +17,8 @@
     "test:run": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "^6.0.0",
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.0",
     "lucide-react": "^0.511.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
