@@ -132,6 +132,35 @@ export async function streamGeminiInteraction(options: {
   return { interactionId, fullText, totalTokens };
 }
 
+export class AntigravityBridgeOfflineError extends Error {
+  constructor(message = 'Local Antigravity bridge is offline. Start `npm run agy-bridge` in your repo terminal.') {
+    super(message);
+    this.name = 'AntigravityBridgeOfflineError';
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+function isTimeoutOrAbortError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && typeof cur === 'object' && !seen.has(cur)) {
+    seen.add(cur);
+    const name = 'name' in cur ? String(cur.name) : '';
+    const code = 'code' in cur ? String(cur.code) : '';
+    const message = 'message' in cur ? String(cur.message) : '';
+    if (
+      name === 'AbortError' ||
+      name === 'TimeoutError' ||
+      /TIMED?OUT|ABORT/i.test(code) ||
+      /\b(timed?\s*out|timeout|abort(?:ed)?)\b/i.test(message)
+    ) {
+      return true;
+    }
+    cur = 'cause' in cur ? cur.cause : null;
+  }
+  return false;
+}
+
 export async function runAntigravityBridgeChat(options: {
   bridgeUrl?: string;
   model: AgyAdvisorModelId;
@@ -155,8 +184,11 @@ export async function runAntigravityBridgeChat(options: {
         jsonSchema: options.jsonSchema,
       }),
     });
-  } catch {
-    throw new Error('Local Antigravity bridge is offline. Start `npm run agy-bridge` in your repo terminal.');
+  } catch (err) {
+    if (isTimeoutOrAbortError(err)) {
+      throw new Error('Local Antigravity bridge request timed out. Check the bridge terminal before retrying.');
+    }
+    throw new AntigravityBridgeOfflineError();
   }
   const raw = await resp.text();
   if (!resp.ok) {
@@ -164,6 +196,15 @@ export async function runAntigravityBridgeChat(options: {
     try { const parsed = JSON.parse(raw) as { error?: string }; if (parsed.error) msg = parsed.error; } catch { /* ignore */ }
     throw new Error(msg);
   }
-  const data = JSON.parse(raw) as { conversationId?: string | null; response?: string; model?: string; totalTokens?: number };
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(raw);
+  } catch {
+    throw new Error('Antigravity bridge returned an unreadable response.');
+  }
+  if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+    throw new Error('Antigravity bridge returned an unreadable response.');
+  }
+  const data = parsedRaw as { conversationId?: string | null; response?: string; model?: string; totalTokens?: number };
   return { conversationId: data.conversationId ?? options.conversationId ?? null, fullText: (data.response ?? '').trim(), model: data.model ?? options.model, totalTokens: data.totalTokens };
 }
