@@ -8,8 +8,13 @@ declare namespace chrome {
     /** Missing once this copy of the extension was updated or removed. */
     const id: string | undefined;
     const lastError: { message?: string } | undefined;
+    interface MessageSender {
+      id?: string;
+    }
     const onInstalled: ChromeEvent<() => void>;
     const onStartup: ChromeEvent<() => void>;
+    const onMessage: ChromeEvent<(message: unknown, sender: MessageSender, sendResponse: (response?: unknown) => void) => boolean | void>;
+    function sendMessage(message: unknown, responseCallback?: (response?: unknown) => void): void;
     function getManifest(): { version: string };
   }
 

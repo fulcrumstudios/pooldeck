@@ -46,4 +46,73 @@ describe('the summary for the extension popup', () => {
     expect(message.summary).toHaveProperty('coolestPoolName');
     expect(JSON.stringify(message)).not.toContain('someone@example.com');
   });
+
+  it('forwards exact Antigravity reset, observation time, and rolling cadence without letting unrelated edits postpone refills', () => {
+    const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    const state = buildFreshState('ai_ultra_20x', 15, true, NOW);
+    const observedAt = new Date(NOW.getTime() - 4 * 3600_000).toISOString();
+    const exactPrimary = new Date(NOW.getTime() + 10 * 60_000).toISOString();
+    const exactWeekly = new Date(NOW.getTime() + 4 * 24 * 3600_000).toISOString();
+    state.pools['antigravity'] = {
+      ...state.pools['antigravity'],
+      primaryRemainingPct: 5,
+      weeklyRemainingPct: 70,
+      quotaObservedAt: observedAt,
+      exactPrimaryResetAt: exactPrimary,
+      exactWeeklyResetAt: exactWeekly,
+    };
+
+    broadcastSummaryToExtension(state, NOW);
+    const [message] = post.mock.calls[0] as unknown as [{ type: string; summary: Record<string, unknown> }];
+    expect(message.summary).toMatchObject({
+      updatedAt: NOW.toISOString(),
+      agyGemini5h: 5,
+      agyGeminiWk: 70,
+      agyCadence: 'rolling_5h_weekly',
+      agyObservedAt: observedAt,
+      agyPrimaryResetAt: exactPrimary,
+      agyWeeklyResetAt: exactWeekly,
+    });
+  });
+
+  it('derives Antigravity primary reset from windowStartedAt when exactPrimaryResetAt is absent and respects weekly_only cadence', () => {
+    const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+
+    // Rolling tier with windowStartedAt but no exactPrimaryResetAt.
+    const pro = buildFreshState('ai_pro', 15, true, NOW);
+    const startedAt = new Date(NOW.getTime() - 2 * 3600_000).toISOString();
+    pro.pools['antigravity'] = {
+      ...pro.pools['antigravity'],
+      primaryRemainingPct: 30,
+      weeklyRemainingPct: 80,
+      quotaObservedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      windowStartedAt: startedAt,
+      exactPrimaryResetAt: null,
+    };
+    broadcastSummaryToExtension(pro, NOW);
+    const [proMsg] = post.mock.calls[0] as unknown as [{ summary: Record<string, unknown> }];
+    expect(proMsg.summary).toMatchObject({
+      agyCadence: 'rolling_5h_weekly',
+      agyPrimaryResetAt: new Date(Date.parse(startedAt) + 5 * 3600_000).toISOString(),
+    });
+
+    // Weekly-only tier (Free / AI Plus) suppresses 5h primary reset and forwards weekly reset.
+    const plus = buildFreshState('ai_plus', 15, true, NOW);
+    const weeklyReset = new Date(NOW.getTime() + 5 * 24 * 3600_000).toISOString();
+    plus.pools['antigravity'] = {
+      ...plus.pools['antigravity'],
+      primaryRemainingPct: 25,
+      weeklyRemainingPct: 25,
+      quotaObservedAt: NOW.toISOString(),
+      exactPrimaryResetAt: new Date(NOW.getTime() + 60 * 60_000).toISOString(),
+      exactWeeklyResetAt: weeklyReset,
+    };
+    broadcastSummaryToExtension(plus, NOW);
+    const [plusMsg] = post.mock.calls[1] as unknown as [{ summary: Record<string, unknown> }];
+    expect(plusMsg.summary).toMatchObject({
+      agyCadence: 'weekly_only',
+      agyPrimaryResetAt: null,
+      agyWeeklyResetAt: weeklyReset,
+    });
+  });
 });

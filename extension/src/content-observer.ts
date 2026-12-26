@@ -1,5 +1,5 @@
 import { parseSurfaceText } from './parsers';
-import { OBS_KEY, readSaved } from './saved';
+import { SAVE_OBS_MSG } from './saved';
 
 const DEBOUNCE_MS = 2500;
 const MAX_WAIT_MS = 10_000;
@@ -39,11 +39,14 @@ function scanAndPersist() {
   if (!obs) return;
   const sig = JSON.stringify([Math.floor(Date.now() / RESAVE_MS), obs.poolId, obs.remaining, obs.used, obs.limit, obs.primaryRemainingPct, obs.weeklyRemainingPct, obs.activePromoUsd, obs.prepayBalanceUsd, obs.resetHintText]);
   if (sig === savedSig) return;
-  readSaved((observations) => {
-    chrome.storage.local.set({ [OBS_KEY]: { ...observations, [obs.poolId]: obs } }, () => {
-      if (!chrome.runtime.lastError) savedSig = sig;
+  try {
+    chrome.runtime.sendMessage({ type: SAVE_OBS_MSG, observation: obs }, (reply) => {
+      const ok = !chrome.runtime.lastError && Boolean(reply && typeof reply === 'object' && (reply as { ok?: unknown }).ok);
+      if (ok) savedSig = sig;
     });
-  });
+  } catch {
+    stopWatching();
+  }
 }
 
 function scheduleScan() {

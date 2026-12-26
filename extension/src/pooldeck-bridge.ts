@@ -5,13 +5,18 @@ const isPoolDeck = window.location.hostname === 'pooldeck.fulcrumstudios.dev' ||
 
 const wholeNumber = (v: unknown) => (typeof v === 'number' ? Math.round(v) : null);
 const shortText = (v: unknown) => (typeof v === 'string' ? v.slice(0, 48) : null);
+const isoTime = (v: unknown) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null);
 
 function readSummary(r: Record<string, unknown>): WebSummary {
   return {
-    updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : new Date().toISOString(),
+    updatedAt: isoTime(r.updatedAt) ?? new Date().toISOString(),
     tierName: shortText(r.tierName) ?? 'Google AI',
     agyGemini5h: wholeNumber(r.agyGemini5h),
     agyGeminiWk: wholeNumber(r.agyGeminiWk),
+    agyCadence: r.agyCadence === 'weekly_only' || r.agyCadence === 'rolling_5h_weekly' ? r.agyCadence : undefined,
+    agyObservedAt: isoTime(r.agyObservedAt),
+    agyPrimaryResetAt: isoTime(r.agyPrimaryResetAt),
+    agyWeeklyResetAt: isoTime(r.agyWeeklyResetAt),
     agyPartnerWk: wholeNumber(r.agyPartnerWk),
     flowRemaining: wholeNumber(r.flowRemaining),
     flowLimit: wholeNumber(r.flowLimit),

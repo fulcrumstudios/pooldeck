@@ -70,10 +70,30 @@ export function requestExtensionSyncNow(): void {
   window.postMessage({ type: 'POOLDECK_REQUEST_EXT_SYNC' }, window.location.origin);
 }
 
+const HOUR_MS = 3600_000;
+const WEEK_MS = 7 * 24 * HOUR_MS;
+
+function firstResetAfter(measuredAt: number, ...candidates: number[]): string | null {
+  const ms = candidates.find((t) => Number.isFinite(t) && (!Number.isFinite(measuredAt) || t > measuredAt));
+  return ms === undefined ? null : new Date(ms).toISOString();
+}
+
 /** Sends the numbers the extension's popup and badge show. Nothing in here identifies the user. */
 export function broadcastSummaryToExtension(state: DashboardState, now: Date = new Date()): void {
   const vault = computeCreditSummary(state.creditTranches, now);
   const balance = analyzePoolBalance(state, now);
+  const agy = state.pools['antigravity'];
+  const agyCadence = agy?.cadence === 'weekly_only' ? 'weekly_only' : agy?.cadence === 'rolling_5h_weekly' ? 'rolling_5h_weekly' : undefined;
+  const agyObservedAt = agy ? isoTime(agy.quotaObservedAt ?? agy.lastUpdatedAt) ?? null : null;
+  const agyMeasuredMs = agyObservedAt ? Date.parse(agyObservedAt) : Number.NaN;
+  const agyHours = agy?.rollingWindowHours ?? 5;
+  const agyPrimaryResetAt =
+    agy && agyCadence === 'rolling_5h_weekly'
+      ? firstResetAfter(agyMeasuredMs, Date.parse(agy.exactPrimaryResetAt ?? ''), Date.parse(agy.windowStartedAt ?? '') + agyHours * HOUR_MS)
+      : null;
+  const agyWeeklyResetAt = agy
+    ? firstResetAfter(agyMeasuredMs, Date.parse(agy.exactWeeklyResetAt ?? ''), Date.parse(agy.weeklyAnchorAt ?? '') + WEEK_MS)
+    : null;
   const flow = state.pools['google-flow'];
   window.postMessage(
     {
@@ -81,8 +101,12 @@ export function broadcastSummaryToExtension(state: DashboardState, now: Date = n
       summary: {
         updatedAt: now.toISOString(),
         tierName: PLAN_TIERS[state.selectedTier].shortName,
-        agyGemini5h: state.pools['antigravity']?.primaryRemainingPct ?? null,
-        agyGeminiWk: state.pools['antigravity']?.weeklyRemainingPct ?? null,
+        agyGemini5h: agy?.primaryRemainingPct ?? null,
+        agyGeminiWk: agy?.weeklyRemainingPct ?? null,
+        agyCadence,
+        agyObservedAt,
+        agyPrimaryResetAt,
+        agyWeeklyResetAt,
         agyPartnerWk: state.pools['antigravity-partner']?.weeklyRemainingPct ?? null,
         flowRemaining: flow ? Math.max(0, flow.limit - flow.used) : null,
         flowLimit: flow?.limit ?? null,

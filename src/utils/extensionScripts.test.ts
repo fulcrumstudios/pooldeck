@@ -10,12 +10,34 @@ const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3600_000).t
 
 type AlarmListener = (alarm: { name: string }) => void;
 type StorageListener = (changes: Record<string, { newValue?: unknown }>, area: string) => void;
+type MessageListener = (message: unknown, sender: { id?: string }, sendResponse: (response?: unknown) => void) => boolean | void;
 
 /** Stands in for Chrome: `saved` is what the extension has in its storage. */
 function installChrome(saved: Record<string, unknown> = {}) {
   const event = <L = () => void>() => ({ addListener: vi.fn<(listener: L) => void>() });
+  const onMessage = event<MessageListener>();
+  const runtime = {
+    id: 'pooldeck' as string | undefined,
+    lastError: undefined as { message: string } | undefined,
+    onInstalled: event(),
+    onStartup: event(),
+    onMessage,
+    sendMessage: vi.fn((message: unknown, done?: (response?: unknown) => void) => {
+      let responded = false;
+      const sendResponse = (response?: unknown) => {
+        if (responded) return;
+        responded = true;
+        done?.(response);
+      };
+      for (const [listener] of onMessage.addListener.mock.calls) {
+        if (listener(message, { id: runtime.id }, sendResponse) === true) return;
+      }
+      done?.(undefined);
+    }),
+    getManifest: () => ({ version: '9.9.9' }),
+  };
   const chrome = {
-    runtime: { id: 'pooldeck' as string | undefined, lastError: undefined as { message: string } | undefined, onInstalled: event(), onStartup: event(), getManifest: () => ({ version: '9.9.9' }) },
+    runtime,
     storage: {
       local: {
         get: vi.fn((_keys: string[], done: (items: Record<string, unknown>) => void) => done(structuredClone(saved))),
@@ -156,6 +178,90 @@ describe('toolbar badge', () => {
     expect(chrome.alarms.clear).toHaveBeenCalledTimes(2);
     expect(chrome.alarms.create).toHaveBeenCalledTimes(1);
   });
+
+  it('schedules Antigravity refill at exact agyPrimaryResetAt and keeps it pinned across unrelated summary updates', async () => {
+    const exactReset = new Date(NOW.getTime() + 10 * 60_000).toISOString();
+    const observedAt = hoursAgo(4);
+    const { chrome, saved, fireInstalled, fireAlarm, fireStorageChanged } = await loadBackground({
+      pooldeck_web_summary: {
+        updatedAt: NOW.toISOString(),
+        agyGemini5h: 5,
+        agyGeminiWk: 70,
+        agyCadence: 'rolling_5h_weekly',
+        agyObservedAt: observedAt,
+        agyPrimaryResetAt: exactReset,
+      },
+    });
+
+    fireInstalled();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '5%' });
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('pooldeck-badge-refresh', { when: Date.parse(exactReset) });
+
+    // Unrelated dashboard update 5 minutes later must NOT postpone the Antigravity refill.
+    vi.setSystemTime(NOW.getTime() + 5 * 60_000);
+    saved.pooldeck_web_summary = {
+      ...(saved.pooldeck_web_summary as Record<string, unknown>),
+      updatedAt: new Date(NOW.getTime() + 5 * 60_000).toISOString(),
+      flowRemaining: 800,
+    };
+    fireStorageChanged({ pooldeck_web_summary: { newValue: saved.pooldeck_web_summary } }, 'local');
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('pooldeck-badge-refresh', { when: Date.parse(exactReset) });
+
+    // At the exact refill deadline (dashboard closed), badge jumps to weekly headroom (70%) and alarm clears.
+    vi.setSystemTime(Date.parse(exactReset));
+    fireAlarm();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '70%' });
+    expect(chrome.alarms.clear).toHaveBeenCalledWith('pooldeck-badge-refresh');
+  });
+
+  it('uses agyObservedAt + 5h when agyPrimaryResetAt is absent instead of postponing to updatedAt + 5h', async () => {
+    const observedAt = hoursAgo(3);
+    const { chrome, fireInstalled } = await loadBackground({
+      pooldeck_web_summary: {
+        updatedAt: NOW.toISOString(),
+        agyGemini5h: 15,
+        agyGeminiWk: 80,
+        agyCadence: 'rolling_5h_weekly',
+        agyObservedAt: observedAt,
+        agyPrimaryResetAt: null,
+      },
+    });
+
+    fireInstalled();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '15%' });
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('pooldeck-badge-refresh', { when: NOW.getTime() + 2 * 3600_000 });
+  });
+
+  it('honors weekly_only Antigravity cadence without refilling after 5 hours', async () => {
+    const weeklyReset = new Date(NOW.getTime() + 4 * 24 * 3600_000).toISOString();
+    const { chrome, fireInstalled, fireAlarm } = await loadBackground({
+      pooldeck_web_summary: {
+        updatedAt: NOW.toISOString(),
+        agyGemini5h: 20,
+        agyGeminiWk: 80,
+        agyCadence: 'weekly_only',
+        agyObservedAt: NOW.toISOString(),
+        agyPrimaryResetAt: null,
+        agyWeeklyResetAt: weeklyReset,
+      },
+    });
+
+    fireInstalled();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '20%' });
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('pooldeck-badge-refresh', { when: Date.parse(weeklyReset) });
+
+    // 6 hours later (past 5h, before weekly reset): still 20%, still scheduled for weekly reset.
+    vi.setSystemTime(NOW.getTime() + 6 * 3600_000);
+    fireAlarm();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '20%' });
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('pooldeck-badge-refresh', { when: Date.parse(weeklyReset) });
+
+    // At weekly reset: refills to 100% and clears alarm.
+    vi.setSystemTime(Date.parse(weeklyReset));
+    fireAlarm();
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '100' });
+    expect(chrome.alarms.clear).toHaveBeenCalledWith('pooldeck-badge-refresh');
+  });
 });
 
 describe('page observer', () => {
@@ -172,6 +278,7 @@ describe('page observer', () => {
 
   it('saves what the page shows, and tries again when Chrome could not store it', async () => {
     const { chrome, saved } = installChrome();
+    await import('../../extension/src/background');
     showOnPage('ULTRA · 950 Google Flow credits');
     await import('../../extension/src/content-observer');
 
@@ -190,6 +297,7 @@ describe('page observer', () => {
 
   it('notes from time to time that an unchanged number still holds', async () => {
     const { saved } = installChrome();
+    await import('../../extension/src/background');
     showOnPage('ULTRA · 950 Google Flow credits');
     await import('../../extension/src/content-observer');
     await vi.advanceTimersByTimeAsync(2000);
@@ -204,6 +312,7 @@ describe('page observer', () => {
 
   it('goes quiet on pages that outlive an update of the extension', async () => {
     const { chrome } = installChrome();
+    await import('../../extension/src/background');
     showOnPage('ULTRA · 950 Google Flow credits');
     await import('../../extension/src/content-observer');
     chrome.runtime.id = undefined;
@@ -214,6 +323,96 @@ describe('page observer', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(chrome.storage.local.get).not.toHaveBeenCalled();
     expect(chrome.storage.local.set).not.toHaveBeenCalled();
+  });
+
+  it('serializes concurrent observations from two tabs through background so neither clobbers the other', async () => {
+    const { chrome, saved } = installChrome();
+    const { parseFlowPageText, parseGeminiAppPageText } = await import('../../extension/src/parsers');
+    await import('../../extension/src/background');
+
+    const pendingGets: Array<() => void> = [];
+    const pendingSets: Array<() => void> = [];
+    chrome.storage.local.get.mockImplementation((_keys: string[], done: (items: Record<string, unknown>) => void) => {
+      pendingGets.push(() => done(structuredClone(saved)));
+    });
+    chrome.storage.local.set.mockImplementation((items: Record<string, unknown>, done?: () => void) => {
+      pendingSets.push(() => {
+        Object.assign(saved, items);
+        done?.();
+      });
+    });
+
+    try {
+      // Tab 1: Google Flow observer.
+      showOnPage('ULTRA · 950 Google Flow credits');
+      vi.doMock('../../extension/src/parsers', () => ({
+        parseSurfaceText: (_host: string, text: string, now: Date) => parseFlowPageText(text, now),
+      }));
+      vi.resetModules();
+      await import('../../extension/src/content-observer');
+
+      // Tab 2: Gemini App observer running concurrently in another tab.
+      vi.doMock('../../extension/src/parsers', () => ({
+        parseSurfaceText: (_host: string, _text: string, now: Date) =>
+          parseGeminiAppPageText("You've reached your usage limit until 7:30 PM", now),
+      }));
+      vi.resetModules();
+      await import('../../extension/src/content-observer');
+
+      // Both tabs fire their initial scans simultaneously while storage callbacks are deferred.
+      const flushMicrotasks = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      };
+      vi.advanceTimersByTime(2000);
+      await flushMicrotasks();
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledTimes(2);
+      // Only the first queued write reads storage; the second waits until the first write finishes.
+      expect(pendingGets).toHaveLength(1);
+      expect(pendingSets).toHaveLength(0);
+
+      pendingGets.shift()!();
+      expect(pendingSets).toHaveLength(1);
+      pendingSets.shift()!();
+      await flushMicrotasks();
+
+      // Now the second queued write reads storage (seeing Tab 1's persisted Flow entry) and merges Gemini App.
+      expect(pendingGets).toHaveLength(1);
+      pendingGets.shift()!();
+      expect(pendingSets).toHaveLength(1);
+      pendingSets.shift()!();
+      await flushMicrotasks();
+
+      expect(saved.pooldeck_ext_observations).toMatchObject({
+        'google-flow': { poolId: 'google-flow', remaining: 950 },
+        'gemini-app': { poolId: 'gemini-app', primaryRemainingPct: 0 },
+      });
+
+      // Badge reflects the merged result after storage change fires.
+      chrome.storage.local.get.mockImplementation((_keys: string[], done: (items: Record<string, unknown>) => void) => done(structuredClone(saved)));
+      chrome.storage.onChanged.addListener.mock.calls[0][0]({ pooldeck_ext_observations: { newValue: saved.pooldeck_ext_observations } }, 'local');
+      expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: '0%' });
+    } finally {
+      vi.doUnmock('../../extension/src/parsers');
+    }
+  });
+
+  it('prevents an older observation from overwriting a newer observation for the same pool', async () => {
+    const newer = { poolId: 'google-flow', capturedAt: NOW.toISOString(), surfaceHost: 'flow.google.com', confidence: 'high', remaining: 900, summary: '900 left' };
+    const { chrome, saved } = installChrome({ pooldeck_ext_observations: { 'google-flow': newer } });
+    const { SAVE_OBS_MSG } = await import('../../extension/src/saved');
+    await import('../../extension/src/background');
+
+    const send = (observation: Record<string, unknown>) =>
+      new Promise<unknown>((resolve) => chrome.runtime.sendMessage({ type: SAVE_OBS_MSG, observation }, resolve));
+
+    await expect(send({ ...newer, capturedAt: hoursAgo(1), remaining: 950 })).resolves.toEqual({ ok: true });
+    expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    expect(saved.pooldeck_ext_observations).toMatchObject({ 'google-flow': { remaining: 900 } });
+
+    const later = new Date(NOW.getTime() + 60_000).toISOString();
+    await expect(send({ ...newer, capturedAt: later, remaining: 850 })).resolves.toEqual({ ok: true });
+    expect(chrome.storage.local.set).toHaveBeenCalledTimes(1);
+    expect(saved.pooldeck_ext_observations).toMatchObject({ 'google-flow': { remaining: 850, capturedAt: later } });
   });
 });
 
@@ -236,8 +435,30 @@ describe('bridge to the PoolDeck tab', () => {
     onChange({ pooldeck_ext_observations: { newValue: {} } }, 'local');
     expect(post).toHaveBeenLastCalledWith({ ...telemetry, observations: {} }, window.location.origin);
 
-    say({ type: 'POOLDECK_WEB_SUMMARY_V1', summary: { updatedAt: NOW.toISOString(), agyGemini5h: 41.6, tierName: 7, apiKey: 'secret' } });
-    expect(saved.pooldeck_web_summary).toMatchObject({ updatedAt: NOW.toISOString(), agyGemini5h: 42, tierName: 'Google AI', flowRemaining: null });
+    const exactReset = new Date(NOW.getTime() + 10 * 60_000).toISOString();
+    say({
+      type: 'POOLDECK_WEB_SUMMARY_V1',
+      summary: {
+        updatedAt: NOW.toISOString(),
+        agyGemini5h: 41.6,
+        agyCadence: 'rolling_5h_weekly',
+        agyObservedAt: hoursAgo(1),
+        agyPrimaryResetAt: exactReset,
+        agyWeeklyResetAt: 'not-a-date',
+        tierName: 7,
+        apiKey: 'secret',
+      },
+    });
+    expect(saved.pooldeck_web_summary).toMatchObject({
+      updatedAt: NOW.toISOString(),
+      agyGemini5h: 42,
+      agyCadence: 'rolling_5h_weekly',
+      agyObservedAt: hoursAgo(1),
+      agyPrimaryResetAt: exactReset,
+      agyWeeklyResetAt: null,
+      tierName: 'Google AI',
+      flowRemaining: null,
+    });
     expect(saved.pooldeck_web_summary).not.toHaveProperty('apiKey');
 
     chrome.runtime.id = undefined;
