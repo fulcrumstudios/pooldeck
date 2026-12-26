@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildDemoUltraState } from '../data/plans';
-import { extractUsageFromScreenshot, parseStructuredReportJson, polishTopNextMoveCards } from './aiAdvisor';
-import { streamGeminiInteraction } from './geminiClient';
+import { PaidFallbackConfirmationRequiredError, extractUsageFromScreenshot, parseStructuredReportJson, polishTopNextMoveCards } from './aiAdvisor';
+import { setSessionGeminiApiKey, streamGeminiInteraction } from './geminiClient';
 import { parseJsonReply } from './jsonReply';
 import { generateNextMoveCards } from './nextMovesEngine';
 
 beforeEach(() => void vi.stubGlobal('fetch', vi.fn()));
-afterEach(() => void vi.unstubAllGlobals());
+afterEach(() => {
+  setSessionGeminiApiKey('');
+  vi.unstubAllGlobals();
+});
 
 describe('JSON in a reply', () => {
   it('is found on its own, in a code fence, and between other text', () => {
@@ -71,6 +74,84 @@ describe('what a model sends back about the dashboard', () => {
       engine: 'antigravity_bridge',
       updates: { [topCards[0].id]: { title: 'Sharper', promptText: undefined, whyNow: undefined } },
     });
+  });
+
+  it('never silently falls back to paid Gemini API after AGY parse, empty-card, HTTP, or timeout failures', async () => {
+    const baseState = buildDemoUltraState();
+    const { topCards } = generateNextMoveCards(baseState);
+    const state = {
+      ...baseState,
+      advisorConfig: { ...baseState.advisorConfig, engine: 'gemini_api' as const, savedApiKey: 'AIza-test-key' },
+    };
+    setSessionGeminiApiKey('AIza-session-key');
+
+    const cases: Array<{ label: string; respond: () => Promise<Response>; expectedError: RegExp }> = [
+      { label: 'malformed JSON reply', respond: async () => Response.json({ response: 'not valid json {' }), expectedError: /complete JSON object/ },
+      { label: 'empty card list', respond: async () => Response.json({ response: JSON.stringify({ cards: [] }) }), expectedError: /did not contain any of your cards/ },
+      { label: 'unreadable bridge envelope', respond: async () => new Response('<html>502</html>', { status: 200 }), expectedError: /unreadable response/ },
+      { label: 'HTTP 502 from bridge', respond: async () => new Response(JSON.stringify({ error: 'Antigravity CLI failed: timed out' }), { status: 502 }), expectedError: /Antigravity CLI failed: timed out/ },
+      { label: 'AbortError timeout', respond: async () => { throw new DOMException('The operation was aborted', 'AbortError'); }, expectedError: /timed out/ },
+      { label: 'nested ETIMEDOUT cause', respond: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_HEADERS_TIMEOUT' } }); }, expectedError: /timed out/ },
+    ];
+
+    for (const c of cases) {
+      const urls: string[] = [];
+      vi.mocked(fetch).mockImplementation(async (input) => {
+        urls.push(String(input));
+        return c.respond();
+      });
+      await expect(polishTopNextMoveCards(topCards, state), c.label).rejects.toThrow(c.expectedError);
+      // Even with explicit paid fallback opt-in, post-request / parse / HTTP / timeout errors must never bill Gemini API
+      await expect(polishTopNextMoveCards(topCards, state, { allowPaidFallback: true }), `${c.label} (opt-in)`).rejects.toThrow(c.expectedError);
+      expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com')), c.label).toHaveLength(0);
+    }
+  });
+
+  it('never falls back to paid Gemini API in antigravity_cli mode even when the bridge is offline', async () => {
+    const baseState = buildDemoUltraState();
+    const { topCards } = generateNextMoveCards(baseState);
+    const state = {
+      ...baseState,
+      advisorConfig: { ...baseState.advisorConfig, engine: 'antigravity_cli' as const, savedApiKey: 'AIza-test-key' },
+    };
+    const urls: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      urls.push(String(input));
+      throw new TypeError('Failed to fetch');
+    });
+
+    await expect(polishTopNextMoveCards(topCards, state)).rejects.toThrow(/Paid Gemini API fallback is disabled/);
+    await expect(polishTopNextMoveCards(topCards, state, { allowPaidFallback: true })).rejects.toThrow(/Paid Gemini API fallback is disabled/);
+    expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(0);
+  });
+
+  it('requires explicit opt-in before calling paid Gemini API when the bridge is offline', async () => {
+    const baseState = buildDemoUltraState();
+    const { topCards } = generateNextMoveCards(baseState);
+    const state = {
+      ...baseState,
+      advisorConfig: { ...baseState.advisorConfig, engine: 'gemini_api' as const, savedApiKey: 'AIza-test-key' },
+    };
+    const paidReply = { cards: [{ id: topCards[0].id, title: 'Confirmed Paid Title', whyNow: 'Confirmed' }] };
+    const urls: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return Response.json({ output_text: JSON.stringify(paidReply) });
+      }
+      throw new TypeError('Failed to fetch');
+    });
+
+    await expect(polishTopNextMoveCards(topCards, state)).rejects.toBeInstanceOf(PaidFallbackConfirmationRequiredError);
+    expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(0);
+
+    const res = await polishTopNextMoveCards(topCards, state, { allowPaidFallback: true });
+    expect(res).toEqual({
+      engine: 'gemini_api',
+      updates: { [topCards[0].id]: { title: 'Confirmed Paid Title', whyNow: 'Confirmed', promptText: undefined } },
+    });
+    expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(1);
   });
 
   it('only counts as a screenshot reading when the numbers can be true', async () => {

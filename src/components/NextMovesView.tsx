@@ -5,7 +5,7 @@ import type { PoolRefresh } from '../hooks/usePoolRefresh';
 import { useDashboardStore } from '../store/useDashboardStore';
 import type { CouncilSeatId, DismissReason, MetaCoachPatchProposal, NextMoveCard, PromptOutcomeEvent, ToolRadarStatus } from '../types/dashboard';
 import { buildCouncilContextSummary, buildCouncilQuotaPreview, buildLocalSynthesisCouncilSession, resolveLivingWorkflowForSubscriptions, shouldNudgeCouncil } from '../utils/adaptiveWorkflows';
-import { polishTopNextMoveCards } from '../utils/aiAdvisor';
+import { PaidFallbackConfirmationRequiredError, polishTopNextMoveCards } from '../utils/aiAdvisor';
 import { copyText } from '../utils/clipboard';
 import { postMetaPatchToBridge, postMetaRollbackToBridge, postOutcomeEventToBridge, runHighEffortCouncilViaBridge, syncLivingWorkflowsToBridge } from '../utils/localBridge';
 import { runBrowserMetaCoachAnalysis } from '../utils/metaCoach';
@@ -151,6 +151,7 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const [subTab, setSubTab] = useState<'moves' | 'workflows' | 'council'>('moves');
   const [wordings, setWordings] = useState<Record<string, Wording>>({});
   const [polishing, setPolishing] = useState(false);
+  const [paidPolishPrompt, setPaidPolishPrompt] = useState<string | null>(null);
   const [councilTopic, setCouncilTopic] = useState('');
   const [councilWeb, setCouncilWeb] = useState(false);
   const [seats, setSeats] = useState<CouncilSeatId[]>(['gemini_neon', 'codex_astra', 'claude_opus']);
@@ -164,13 +165,15 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const nudge = useMemo(() => shouldNudgeCouncil(state, now), [state, now]);
   const workflows = useMemo(() => state.livingWorkflows.map((wf) => resolveLivingWorkflowForSubscriptions(wf, state, now)), [state, now]);
 
-  const polish = async () => {
+  const polish = async (allowPaidFallback = false) => {
     setPolishing(true);
+    setPaidPolishPrompt(null);
     try {
-      const res = await polishTopNextMoveCards(moves.topCards, state);
+      const res = await polishTopNextMoveCards(moves.topCards, state, { allowPaidFallback });
       setWordings(res.updates);
       onNotify(`Polished top cards via ${res.engine === 'antigravity_bridge' ? 'Antigravity' : 'Gemini API'}.`);
     } catch (e) {
+      if (e instanceof PaidFallbackConfirmationRequiredError) setPaidPolishPrompt(e.message);
       onNotify(e instanceof Error ? e.message : 'Prompt polish failed.');
     } finally {
       setPolishing(false);
@@ -252,6 +255,19 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
             <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 py-2 flex items-center justify-between text-xs">
               <span className="text-ink"><strong>Meta Coach Nudge:</strong> {nudge.reason}</span>
               <button type="button" onClick={() => setSubTab('council')} className="font-bold text-violet-500 hover:underline cursor-pointer">Open Council →</button>
+            </div>
+          )}
+          {paidPolishPrompt && (
+            <div role="alert" className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-ink"><strong>Paid Gemini API confirmation:</strong> {paidPolishPrompt}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button type="button" onClick={() => void polish(true)} disabled={polishing || moves.topCards.length === 0} className="rounded-lg bg-amber-600 px-2.5 py-1 font-bold text-white hover:bg-amber-500 disabled:opacity-50 cursor-pointer">
+                  Use Paid Gemini API
+                </button>
+                <button type="button" onClick={() => setPaidPolishPrompt(null)} className="rounded-lg border border-hairline surface-elevated px-2.5 py-1 font-semibold text-ink-secondary hover:text-ink cursor-pointer">
+                  Cancel
+                </button>
+              </div>
             </div>
           )}
           {moves.topCards.map((card, i) => <MoveCard key={card.id} card={card} rank={i + 1} wording={wordings[card.id]} onNotify={onNotify} />)}
