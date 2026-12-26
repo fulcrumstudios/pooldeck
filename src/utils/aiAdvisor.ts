@@ -10,7 +10,7 @@ import type {
   StructuredOptimizationReport,
 } from '../types/dashboard';
 import { calculatePlanRoi, computeCreditSummary } from './creditLedger';
-import { callGeminiInteraction, getSessionGeminiApiKey, runAntigravityBridgeChat, streamGeminiInteraction } from './geminiClient';
+import { AntigravityBridgeOfflineError, callGeminiInteraction, getSessionGeminiApiKey, runAntigravityBridgeChat, streamGeminiInteraction } from './geminiClient';
 import { parseJsonReply } from './jsonReply';
 import { analyzePoolBalance } from './loadBalancer';
 import { resolveLocalBridgeBase } from './localBridge';
@@ -176,7 +176,27 @@ export async function runStructuredOptimizerPreset(options: {
   return parseStructuredReportJson(res.outputText, { presetId: preset.id, presetTitle: preset.title, model: adv.model, engine: 'gemini_api', totalTokens: res.totalTokens, now });
 }
 
-export async function polishTopNextMoveCards(cards: NextMoveCard[], state: DashboardState): Promise<{ engine: 'antigravity_bridge' | 'gemini_api'; updates: Record<string, { title?: string; promptText?: string; whyNow?: string }> }> {
+export class PaidFallbackConfirmationRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PaidFallbackConfirmationRequiredError';
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export interface PolishNextMoveCardsOptions {
+  /**
+   * Explicitly opt in to using the paid Gemini API when the local Antigravity
+   * bridge is unreachable. Defaults to `false` so PoolDeck never bills silently.
+   */
+  allowPaidFallback?: boolean;
+}
+
+export async function polishTopNextMoveCards(
+  cards: NextMoveCard[],
+  state: DashboardState,
+  options?: PolishNextMoveCardsOptions
+): Promise<{ engine: 'antigravity_bridge' | 'gemini_api'; updates: Record<string, { title?: string; promptText?: string; whyNow?: string }> }> {
   const top = cards.slice(0, 3);
   const payload = top.map((c) => ({ id: c.id, projectName: c.projectName, title: c.title, promptText: c.promptText, deliverable: c.deliverable }));
   const prompt = `Tighten these PoolDeck Next Move prompt cards so each prompt is crisp, concrete, and ready to paste. Return JSON { "cards": [{ "id": "...", "title": "...", "whyNow": "...", "promptText": "..." }] }.\n${JSON.stringify(payload)}`;
@@ -193,15 +213,37 @@ export async function polishTopNextMoveCards(cards: NextMoveCard[], state: Dashb
 
   let bridgeProblem = 'Start the local bridge (`npm run agy-bridge`) to polish prompts.';
   if (resolveLocalBridgeBase(state.agySyncConfig?.bridgeUrl)) {
+    let bridgeRes: Awaited<ReturnType<typeof runAntigravityBridgeChat>> | null = null;
     try {
-      const res = await runAntigravityBridgeChat({ bridgeUrl: state.agySyncConfig?.bridgeUrl, model: state.advisorConfig?.agyModel ?? 'gemini-4-hydrogen-medium', prompt });
-      return { engine: 'antigravity_bridge', updates: parseUpdates(res.fullText) };
+      bridgeRes = await runAntigravityBridgeChat({
+        bridgeUrl: state.agySyncConfig?.bridgeUrl,
+        model: state.advisorConfig?.agyModel ?? 'gemini-4-hydrogen-medium',
+        prompt,
+      });
     } catch (err) {
-      if (err instanceof Error) bridgeProblem = err.message;
+      if (!(err instanceof AntigravityBridgeOfflineError)) throw err;
+      bridgeProblem = err.message;
     }
+    if (bridgeRes) {
+      return { engine: 'antigravity_bridge', updates: parseUpdates(bridgeRes.fullText) };
+    }
+  } else {
+    bridgeProblem = 'Local bridge URL must point to http://127.0.0.1 or http://localhost.';
   }
-  const key = getSessionGeminiApiKey() || state.advisorConfig?.savedApiKey;
+
+  if (state.advisorConfig?.engine === 'antigravity_cli') {
+    throw new Error(`${bridgeProblem} Paid Gemini API fallback is disabled while Antigravity CLI is selected.`);
+  }
+
+  const key = (getSessionGeminiApiKey() || state.advisorConfig?.savedApiKey || '').trim();
   if (!key) throw new Error(`${bridgeProblem} You can also enter a Gemini API key in AI Optimizer.`);
+
+  if (!options?.allowPaidFallback) {
+    throw new PaidFallbackConfirmationRequiredError(
+      `${bridgeProblem} Confirm if you want to spend paid Gemini API credits instead.`
+    );
+  }
+
   const res = await callGeminiInteraction({ apiKey: key, model: state.advisorConfig?.model ?? 'gemini-4-hydrogen', input: prompt });
   return { engine: 'gemini_api', updates: parseUpdates(res.outputText) };
 }

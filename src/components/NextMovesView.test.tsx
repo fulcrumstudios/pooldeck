@@ -84,3 +84,44 @@ it('applies a council proposal and rolls it back, here and on the bridge', async
   expect(version()).toBe(before);
   expect(sentTo('/workflows/sync').map((body) => (body.workflows as Array<{ id: string; version: number }>).find((w) => w.id === 'wf-cross-lab-ship')?.version)).toEqual([before + 1, before]);
 });
+
+it('requires explicit confirmation before calling paid Gemini API when the bridge is offline, and never prompts on bridge HTTP errors', async () => {
+  store().updateAdvisorConfig({ engine: 'gemini_api', savedApiKey: 'AIza-test-key', rememberApiKeyLocally: true });
+  const urls: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('generativelanguage.googleapis.com')) {
+      const cardId = screen.getAllByRole('article').length > 0 ? 'fallback' : '';
+      return Response.json({ output_text: JSON.stringify({ cards: [{ id: cardId, title: 'Paid' }] }) });
+    }
+    return new Response(JSON.stringify({ error: 'Antigravity CLI failed: exit 1' }), { status: 502 });
+  });
+
+  show();
+  await act(async () => fireEvent.click(button(/Polish Top 3/)));
+  expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(0);
+  expect(screen.queryByRole('button', { name: 'Use Paid Gemini API' })).not.toBeInTheDocument();
+  expect(notify).toHaveBeenLastCalledWith('Antigravity CLI failed: exit 1');
+
+  // Now simulate bridge offline: should ask before billing, then call Gemini API only after explicit click
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('generativelanguage.googleapis.com')) {
+      const body = JSON.parse(String(init?.body)) as { input: string };
+      const match = /"id":"([^"]+)"/.exec(body.input);
+      return Response.json({ output_text: JSON.stringify({ cards: [{ id: match?.[1] ?? '', title: 'Explicit Paid Polish' }] }) });
+    }
+    throw new TypeError('Failed to fetch');
+  });
+
+  await act(async () => fireEvent.click(button(/Polish Top 3/)));
+  expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(0);
+  expect(screen.getByRole('alert')).toHaveTextContent(/Paid Gemini API confirmation/);
+
+  await act(async () => fireEvent.click(button('Use Paid Gemini API')));
+  expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(1);
+  expect(screen.getByRole('heading', { name: 'Explicit Paid Polish' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Use Paid Gemini API' })).not.toBeInTheDocument();
+});
