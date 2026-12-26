@@ -3,11 +3,14 @@ Tests for the parts of the Colab scripts that need no GPU, ffmpeg or extra packa
 Run: python -m unittest discover -s scripts/colab
 """
 
+import contextlib
+import io
 import json
 import re
 import struct
 import sys
 import tempfile
+import types
 import unittest
 import wave
 from pathlib import Path
@@ -148,6 +151,120 @@ class VoiceChecks(unittest.TestCase):
         self.assertIn("Could not check broken.mp3", broken["error"])
         self.assertIn("gates", fine)
         self.assertIn("Could not check broken.mp3", (out / "voice_qa_scorecard.md").read_text(encoding="utf-8"))
+
+
+class ColabAutoUnassign(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def fake_colab(self, side_effect=None) -> tuple[dict[str, types.ModuleType], mock.MagicMock]:
+        unassign = mock.MagicMock(side_effect=side_effect)
+        google_mod = types.ModuleType("google")
+        colab_mod = types.ModuleType("google.colab")
+        runtime_mod = types.ModuleType("google.colab.runtime")
+        runtime_mod.unassign = unassign
+        colab_mod.runtime = runtime_mod
+        google_mod.colab = colab_mod
+        return {
+            "google": google_mod,
+            "google.colab": colab_mod,
+            "google.colab.runtime": runtime_mod,
+        }, unassign
+
+    def test_voice_unassigns_on_invalid_manifest_json(self) -> None:
+        manifest = self.dir / "bad.json"
+        manifest.write_text("{not valid json", encoding="utf-8")
+        modules, unassign = self.fake_colab()
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(json.JSONDecodeError):
+                voice.main(["--manifest", str(manifest), "--outdir", str(self.dir / "out"), "--no-whisper", "--auto-unassign"])
+        unassign.assert_called_once_with()
+
+    def test_voice_unassigns_on_empty_clip_list(self) -> None:
+        manifest = self.dir / "empty.json"
+        manifest.write_text("[]", encoding="utf-8")
+        modules, unassign = self.fake_colab()
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(io.StringIO()):
+            rc = voice.main(["--manifest", str(manifest), "--outdir", str(self.dir / "out"), "--no-whisper", "--auto-unassign"])
+        self.assertEqual(rc, 2)
+        unassign.assert_called_once_with()
+
+    def test_voice_unassigns_on_whisper_init_error(self) -> None:
+        manifest = self.dir / "clips.json"
+        manifest.write_text(json.dumps([{"path": "a.wav", "text": "aloha"}]), encoding="utf-8")
+        modules, unassign = self.fake_colab()
+        fw_mod = types.ModuleType("faster_whisper")
+        fw_mod.WhisperModel = mock.MagicMock(side_effect=RuntimeError("CUDA out of memory"))
+        modules["faster_whisper"] = fw_mod
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "CUDA out of memory"):
+                voice.main(["--manifest", str(manifest), "--outdir", str(self.dir / "out"), "--auto-unassign"])
+        unassign.assert_called_once_with()
+
+    def test_voice_unassigns_on_outdir_mkdir_error(self) -> None:
+        blocker = self.dir / "not_a_dir"
+        blocker.write_text("file", encoding="utf-8")
+        manifest = self.dir / "empty.json"
+        manifest.write_text("[]", encoding="utf-8")
+        modules, unassign = self.fake_colab()
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(OSError):
+                voice.main(["--manifest", str(manifest), "--outdir", str(blocker), "--no-whisper", "--auto-unassign"])
+        unassign.assert_called_once_with()
+
+    def test_video_unassigns_on_outdir_mkdir_error_and_missing_input(self) -> None:
+        blocker = self.dir / "not_a_dir"
+        blocker.write_text("file", encoding="utf-8")
+        modules, unassign = self.fake_colab()
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(OSError):
+                video.main(["--input", str(self.dir / "missing.mp4"), "--outdir", str(blocker), "--auto-unassign"])
+        unassign.assert_called_once_with()
+
+        modules2, unassign2 = self.fake_colab()
+        with mock.patch.dict(sys.modules, modules2), contextlib.redirect_stderr(io.StringIO()):
+            rc = video.main(["--input", str(self.dir / "missing.mp4"), "--outdir", str(self.dir / "out"), "--auto-unassign"])
+        self.assertEqual(rc, 2)
+        unassign2.assert_called_once_with()
+
+    def test_opt_in_stays_off_without_auto_unassign_flag(self) -> None:
+        manifest = self.dir / "empty.json"
+        manifest.write_text("[]", encoding="utf-8")
+        modules, unassign = self.fake_colab()
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(voice.main(["--manifest", str(manifest), "--outdir", str(self.dir / "vout"), "--no-whisper"]), 2)
+            self.assertEqual(video.main(["--input", str(self.dir / "missing.mp4"), "--outdir", str(self.dir / "vidout")]), 2)
+        unassign.assert_not_called()
+
+    def test_warns_on_non_import_error_and_stays_silent_on_import_error(self) -> None:
+        for mod in (voice, video):
+            modules, _ = self.fake_colab(side_effect=RuntimeError("Colab runtime RPC timeout"))
+            err_buf = io.StringIO()
+            with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(err_buf):
+                self.assertFalse(mod.maybe_unassign_colab(True))
+            self.assertIn("WARN:", err_buf.getvalue())
+            self.assertIn("Colab runtime RPC timeout", err_buf.getvalue())
+
+            silent_buf = io.StringIO()
+            with (
+                mock.patch.dict(sys.modules, {"google": None, "google.colab": None, "google.colab.runtime": None}),
+                contextlib.redirect_stderr(silent_buf),
+            ):
+                self.assertFalse(mod.maybe_unassign_colab(True))
+            self.assertEqual(silent_buf.getvalue(), "")
+
+    def test_unassign_failure_warning_does_not_mask_original_init_error(self) -> None:
+        manifest = self.dir / "bad.json"
+        manifest.write_text("{broken", encoding="utf-8")
+        modules, unassign = self.fake_colab(side_effect=RuntimeError("RPC 503"))
+        err_buf = io.StringIO()
+        with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(err_buf):
+            with self.assertRaises(json.JSONDecodeError):
+                voice.main(["--manifest", str(manifest), "--outdir", str(self.dir / "out"), "--no-whisper", "--auto-unassign"])
+        unassign.assert_called_once_with()
+        self.assertIn("RPC 503", err_buf.getvalue())
 
 
 if __name__ == "__main__":
