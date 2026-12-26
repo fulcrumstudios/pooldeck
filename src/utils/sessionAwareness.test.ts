@@ -12,6 +12,8 @@ import {
 import { buildSessionBrief } from '../../scripts/lib/sessionBrief.mjs';
 // @ts-expect-error ESM script module without TS declaration
 import { installSessionAwareness, inspectSessionAwareness, uninstallSessionAwareness } from '../../scripts/lib/sessionAwarenessInstaller.mjs';
+// @ts-expect-error ESM script module without TS declaration
+import { getMergedPool, routeTaskForMcp } from '../../scripts/lib/mcpRouter.mjs';
 
 function runHookProcess(
   args: string[],
@@ -106,6 +108,32 @@ describe('buildSessionBrief (tier-accurate capability brief)', () => {
     expect(brief.text).toContain('Codex GPT-6.3-Astra (100% 5h / 65% wk)');
     expect(brief.text).toContain('Claude Pro ($42 7d activity)');
     expect(brief.text).toContain('pooldeck_route_task');
+  });
+
+  it('omits enabled-but-hidden external providers from the session brief (W2-PD-10)', () => {
+    const brief = buildSessionBrief(
+      {
+        schemaVersion: 2,
+        updatedAt: '2026-12-15T10:00:00Z',
+        tierConfigured: true,
+        selectedTier: 'ai_ultra_20x',
+        externalSubscriptions: {
+          codexEnabled: true,
+          codexTier: 'pro',
+          claudeEnabled: true,
+          claudeTier: 'pro',
+        },
+        pools: {
+          'openai-codex': { primaryRemainingPct: 95, weeklyRemainingPct: 90, visible: false },
+          'claude-code': { primaryRemainingPct: 100, weeklyRemainingPct: 100, visible: false },
+        },
+        creditVault: { activeBalanceUsd: 100, unclaimedUsd: 0, expiringSoonUsd: 0 },
+        poolFlags: {},
+      },
+      { detectedTools: { hasColabMcp: false, hasGeminiApiPlugin: false } }
+    );
+    expect(brief.text).not.toContain('Codex');
+    expect(brief.text).not.toContain('Claude Pro');
   });
 
   it('keeps agent-written depletion notes to one short line, since every new session reads them', () => {
@@ -386,6 +414,80 @@ describe('sessionAwarenessInstaller (atomic, idempotent, reversible across all 5
     await uninstallSessionAwareness({ homeDir: fakeHome, stateFile, envPath: '' });
     await expect(fs.access(path.join(fakeHome, '.cursor'))).rejects.toThrow();
   });
+
+  it('clears stale browser-synced visible: false on fresh external provider opt-in while preserving intentional hides (W2-PD-10)', async () => {
+    await fs.mkdir(path.dirname(stateFile), { recursive: true });
+    // Simulate a Google-only browser sync that wrote visible: false on both disabled external pools
+    await fs.writeFile(
+      stateFile,
+      JSON.stringify({
+        schemaVersion: 2,
+        updatedAt: '2026-12-15T10:00:00.000Z',
+        tierConfigured: true,
+        selectedTier: 'ai_pro',
+        billingDayOfMonth: 15,
+        externalSubscriptions: { codexEnabled: false, codexTier: 'plus', claudeEnabled: false, claudeTier: 'pro' },
+        pools: {
+          antigravity: { primaryRemainingPct: 0, weeklyRemainingPct: 0, visible: true },
+          'antigravity-partner': { primaryRemainingPct: 0, weeklyRemainingPct: 0, visible: true },
+          'openai-codex': { primaryRemainingPct: 95, weeklyRemainingPct: 90, visible: false },
+          'claude-code': { primaryRemainingPct: 100, weeklyRemainingPct: 100, visible: false },
+        },
+        creditVault: { activeBalanceUsd: 0, unclaimedUsd: 0, expiringSoonUsd: 0 },
+        poolFlags: {},
+        agentLogs: [],
+      }),
+      'utf8'
+    );
+
+    // 1. Fresh CLI opt-in for Codex clears stale visible: false on openai-codex immediately without touching claude-code
+    const codexOptIn = await installSessionAwareness({
+      homeDir: fakeHome,
+      stateFile,
+      clients: ['codex'],
+      externalSubscriptions: { codexEnabled: true, codexTier: 'pro' },
+      envPath: '',
+    });
+    expect(codexOptIn.ok).toBe(true);
+    expect(codexOptIn.status.briefPreview).toContain('Codex Pro');
+    expect(codexOptIn.status.briefPreview).not.toContain('Claude Pro');
+
+    const afterCodex = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    expect(afterCodex.externalSubscriptions.codexEnabled).toBe(true);
+    expect(afterCodex.pools['openai-codex'].visible).toBe(true);
+    expect(afterCodex.pools['claude-code'].visible).toBe(false);
+    expect(getMergedPool(afterCodex, 'openai-codex').visible).toBe(true);
+    expect(routeTaskForMcp('refactor architecture and code review', afterCodex).best.poolId).toBe('openai-codex');
+
+    // 2. Fresh CLI opt-in for Claude likewise clears stale visible: false on claude-code
+    const claudeOptIn = await installSessionAwareness({
+      homeDir: fakeHome,
+      stateFile,
+      clients: ['claude'],
+      externalSubscriptions: { claudeEnabled: true, claudeTier: 'max_5x' },
+      envPath: '',
+    });
+    expect(claudeOptIn.ok).toBe(true);
+    expect(claudeOptIn.status.briefPreview).toContain('Claude Max 5x');
+    const afterClaude = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    expect(afterClaude.pools['claude-code'].visible).toBe(true);
+    expect(getMergedPool(afterClaude, 'claude-code').visible).toBe(true);
+
+    // 3. If an already-enabled provider is explicitly hidden by the user, re-running install keeps it hidden
+    afterClaude.pools['openai-codex'].visible = false;
+    await fs.writeFile(stateFile, JSON.stringify(afterClaude), 'utf8');
+    const reinstall = await installSessionAwareness({
+      homeDir: fakeHome,
+      stateFile,
+      clients: ['codex'],
+      externalSubscriptions: { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x' },
+      envPath: '',
+    });
+    expect(reinstall.status.briefPreview).not.toContain('Codex');
+    const afterReinstall = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    expect(afterReinstall.pools['openai-codex'].visible).toBe(false);
+    expect(getMergedPool(afterReinstall, 'openai-codex').visible).toBe(false);
+  });
 });
 
 describe('client-side one-line command & brief preview helpers', () => {
@@ -417,5 +519,13 @@ describe('client-side one-line command & brief preview helpers', () => {
     const ultraPreview = buildClientSideSessionBriefPreview(ultraDemo);
     expect(ultraPreview.text).toContain('Google AI Ultra (20x)');
     expect(ultraPreview.tokensEstimate).toBeGreaterThan(30);
+
+    // Enabled-but-hidden external provider stays excluded from client-side preview too
+    ultraDemo.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'pro' };
+    ultraDemo.pools['openai-codex'].visible = false;
+    ultraDemo.pools['claude-code'].visible = false;
+    const hiddenPreview = buildClientSideSessionBriefPreview(ultraDemo);
+    expect(hiddenPreview.text).not.toContain('Codex');
+    expect(hiddenPreview.text).not.toContain('Claude Pro');
   });
 });

@@ -366,3 +366,13 @@ it('allows toggling eligible seats and automatically drops a seat if its pool be
     expect.objectContaining({ seats: ['gemini_neon', 'claude_opus'] }),
   );
 });
+
+it('shows unavailable badges instead of hidden pools on Living Workflows when every pool is hidden', () => {
+  for (const poolId of Object.keys(store().pools)) {
+    store().updatePoolOverrides(poolId, { visible: false });
+  }
+  show();
+  fireEvent.click(button(/Living Workflows/));
+  expect(screen.getAllByText(/No eligible pool/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/\d+ unavailable/).length).toBeGreaterThan(0);
+});

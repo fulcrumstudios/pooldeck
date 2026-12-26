@@ -5,6 +5,10 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+// @ts-expect-error ESM script module without TS declaration
+import { getMergedPool, resolveRecipeForMcp, routeTaskForMcp } from '../../scripts/lib/mcpRouter.mjs';
+// @ts-expect-error ESM script module without TS declaration
+import { evaluateCouncilPoolEligibility } from '../../scripts/lib/metaCouncilRunner.mjs';
 
 class StdioMcpHarness {
   private child;
@@ -456,5 +460,137 @@ describe('pooldeck-mcp under real agent traffic', () => {
     const card = { cardId: 'c1', fingerprint: 'f1', projectId: 'demo', event: 'completed', targetAgent: 'codex_astra', targetPoolId: 'openai-codex' };
     const { json } = await mcp.callTool('pooldeck_record_card_outcome', { ...card, archetype: 'ux_finishing_touches' });
     expect(json.event).toMatchObject({ event: 'completed', archetype: 'finishing_touches' });
+  });
+
+  it('excludes enabled-but-hidden external provider pools across MCP status, routing, Next Moves, and council parity (W2-PD-10)', async () => {
+    const repo = path.join(tmpDir, 'hidden-ext-repo');
+    await fs.mkdir(path.join(repo, 'src'), { recursive: true });
+    await Promise.all(['a.ts', 'b.ts', 'c.ts'].map((name) => fs.writeFile(path.join(repo, 'src', name), 'export const x = 1;\n')));
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { stdio: 'ignore' });
+    git('init');
+    git('add', '.');
+    git('commit', '-m', 'feat: core');
+    await fs.writeFile(path.join(tmpDir, 'projects.json'), JSON.stringify({ roots: [repo] }));
+
+    const hiddenExternalState = {
+      externalSubscriptions: {
+        codexEnabled: true,
+        codexTier: 'pro',
+        claudeEnabled: true,
+        claudeTier: 'pro',
+      },
+      pools: {
+        antigravity: { primaryRemainingPct: 0, weeklyRemainingPct: 0 },
+        'antigravity-partner': { primaryRemainingPct: 0, weeklyRemainingPct: 0 },
+        'openai-codex': { primaryRemainingPct: 100, weeklyRemainingPct: 90, visible: false },
+        'claude-code': { primaryRemainingPct: 100, weeklyRemainingPct: 95, visible: false },
+      },
+      poolFlags: {},
+    };
+
+    // Shared parity: MCP getMergedPool and council eligibility both respect explicit visible: false
+    expect(getMergedPool(hiddenExternalState, 'openai-codex').visible).toBe(false);
+    expect(getMergedPool(hiddenExternalState, 'claude-code').visible).toBe(false);
+    expect(evaluateCouncilPoolEligibility('openai-codex', hiddenExternalState).eligible).toBe(false);
+    expect(evaluateCouncilPoolEligibility('claude-code', hiddenExternalState).eligible).toBe(false);
+
+    await start(hiddenExternalState);
+
+    const status = await mcp.callTool('pooldeck_status', { refreshAgy: false });
+    expect(status.json.pools['openai-codex']).toBeUndefined();
+    expect(status.json.pools['claude-code']).toBeUndefined();
+    expect(status.json.sessionBrief).not.toContain('Codex');
+    expect(status.json.sessionBrief).not.toContain('Claude Pro');
+
+    const routed = await mcp.callTool('pooldeck_route_task', { task: 'refactor architecture and code review' });
+    expect(routed.json.best.poolId).toBe('gemini-cli');
+    expect([routed.json.best, ...routed.json.alternatives].map((c: { poolId: string }) => c.poolId)).not.toContain('openai-codex');
+    expect([routed.json.best, ...routed.json.alternatives].map((c: { poolId: string }) => c.poolId)).not.toContain('claude-code');
+
+    const nextMoves = await mcp.callTool('pooldeck_next_moves', { limit: 8 });
+    expect(nextMoves.json.poolSurplus.codexWk).toBeNull();
+    expect(nextMoves.json.nextMoves.map((m: { targetPoolId: string }) => m.targetPoolId)).not.toContain('openai-codex');
+  });
+
+  it('blocks workflow recipe failover when fallback is depleted/hidden and emits fallback-specific actions when open (W2-PD-11)', async () => {
+    const flag = { depleted: true, note: '402 exhausted', flaggedAt: new Date().toISOString(), source: 'mcp_agent' };
+    await start({
+      selectedTier: 'ai_ultra_20x',
+      creditVault: { activeBalanceUsd: 85, unclaimedUsd: 0, expiringSoonUsd: 0 },
+      poolFlags: { 'google-colab': flag },
+    });
+
+    // 1. Primary (google-colab) depleted, fallback (cloud-credits) active -> reroute with fallback-specific action
+    const rerouted = await mcp.callTool('pooldeck_workflow_recipe', { recipeId: 'colab_gpu_offload', projectName: 'StudioReel' });
+    expect(rerouted.json.unavailableCount).toBe(0);
+    expect(rerouted.json.steps[0]).toMatchObject({
+      poolId: 'cloud-credits',
+      unavailable: false,
+      reroutedFrom: { poolId: 'google-colab' },
+    });
+    expect(rerouted.json.steps[0].action).toContain('Vertex AI / Gemini API');
+    expect(rerouted.json.steps[0].action).not.toContain('Open Colab MCP bridge');
+    expect(rerouted.json.steps[1].action).not.toContain('stage large inputs via Google Drive');
+
+    // 2. Flag cloud-credits depleted too -> steps 1 & 2 must be explicitly unavailable (never recommend depleted cloud-credits)
+    await mcp.callTool('pooldeck_log_usage', { poolId: 'cloud-credits', label: '402 prepay depleted', flagDepleted: true });
+    const blocked = await mcp.callTool('pooldeck_workflow_recipe', { recipeId: 'colab_gpu_offload', projectName: 'StudioReel' });
+    expect(blocked.json.unavailableCount).toBe(2);
+    expect(blocked.json.steps[0]).toMatchObject({
+      poolId: null,
+      tool: null,
+      liveStatus: 'Unavailable',
+      unavailable: true,
+      reroutedFrom: { poolId: 'google-colab' },
+    });
+    expect(blocked.json.steps[0].unavailableReason).toContain('Google Colab');
+    expect(blocked.json.steps[0].unavailableReason).toContain('Cloud / AI Studio Credits');
+    expect(blocked.json.steps[0].action).toContain('Blocked:');
+    expect(blocked.json.steps[1].unavailable).toBe(true);
+    expect(blocked.json.steps[1].poolId).toBeNull();
+    // Step 3 falls back to visible, usable antigravity
+    expect(blocked.json.steps[2]).toMatchObject({ poolId: 'antigravity', unavailable: false });
+
+    // 3. Hidden primary + hidden fallback -> explicit unavailable; warm usable primary + depleted fallback -> keeps usable primary
+    const hiddenRecipe = resolveRecipeForMcp(
+      'feature_ship',
+      {
+        selectedTier: 'ai_ultra_20x',
+        pools: {
+          antigravity: { visible: false, primaryRemainingPct: 100, weeklyRemainingPct: 100 },
+          'antigravity-partner': { visible: false, primaryRemainingPct: 100, weeklyRemainingPct: 100 },
+        },
+        poolFlags: {},
+      },
+      'PoolDeck'
+    );
+    expect(hiddenRecipe.steps[1]).toMatchObject({ poolId: null, unavailable: true });
+    expect(hiddenRecipe.steps[1].unavailableReason).toContain('Hidden in PoolDeck');
+
+    const warmPrimaryRecipe = resolveRecipeForMcp(
+      'feature_ship',
+      {
+        selectedTier: 'ai_ultra_20x',
+        pools: {
+          antigravity: { visible: true, primaryRemainingPct: 15, weeklyRemainingPct: 80 },
+        },
+        poolFlags: { 'antigravity-partner': flag },
+      },
+      'PoolDeck'
+    );
+    expect(warmPrimaryRecipe.steps[1]).toMatchObject({ poolId: 'antigravity', unavailable: false, reroutedFrom: null });
+
+    // 4. Positive control: routeTaskForMcp still selects visible enabled Codex
+    const openCodex = routeTaskForMcp('refactor architecture and code review', {
+      selectedTier: 'ai_pro',
+      externalSubscriptions: { codexEnabled: true, codexTier: 'pro', claudeEnabled: false, claudeTier: 'pro' },
+      pools: {
+        antigravity: { primaryRemainingPct: 0, weeklyRemainingPct: 0 },
+        'antigravity-partner': { primaryRemainingPct: 0, weeklyRemainingPct: 0 },
+        'openai-codex': { primaryRemainingPct: 95, weeklyRemainingPct: 90, visible: true },
+      },
+      poolFlags: {},
+    });
+    expect(openCodex.best.poolId).toBe('openai-codex');
   });
 });

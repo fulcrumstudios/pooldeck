@@ -42,11 +42,14 @@ export function buildClientSideSessionBriefPreview(
   const pools = state.pools;
   const flags = state.poolFlags ?? {};
 
+  const codexActive = Boolean(ext?.codexEnabled) && pools['openai-codex']?.visible !== false;
+  const claudeActive = Boolean(ext?.claudeEnabled) && pools['claude-code']?.visible !== false;
+
   const extras: string[] = [];
-  if (ext?.codexEnabled) {
+  if (codexActive) {
     extras.push(ext.codexTier === 'pro' ? 'Codex Pro' : 'Codex Plus');
   }
-  if (ext?.claudeEnabled) {
+  if (claudeActive) {
     extras.push(
       ext.claudeTier === 'max_20x'
         ? 'Claude Max 20x'
@@ -117,13 +120,13 @@ export function buildClientSideSessionBriefPreview(
       `AGY Claude/GPT (${partner?.primaryRemainingPct ?? 100}% 5h / ${partner?.weeklyRemainingPct ?? 100}% wk)`
     );
   }
-  if (ext?.codexEnabled) {
+  if (codexActive) {
     const codex = pools['openai-codex'];
     codingParts.push(
       `Codex GPT-6.3-Astra (${codex?.primaryRemainingPct ?? 100}% 5h / ${codex?.weeklyRemainingPct ?? 100}% wk)`
     );
   }
-  if (ext?.claudeEnabled) {
+  if (claudeActive) {
     const claudeLabel =
       ext.claudeTier === 'max_20x'
         ? 'Claude Max 20x'

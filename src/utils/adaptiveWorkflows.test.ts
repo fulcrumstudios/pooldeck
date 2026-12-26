@@ -8,6 +8,10 @@ import {
   resolveLivingWorkflowForSubscriptions,
   shouldNudgeCouncil,
 } from './adaptiveWorkflows';
+// @ts-expect-error ESM script module without TS declaration
+import { getMergedPool } from '../../scripts/lib/mcpRouter.mjs';
+// @ts-expect-error ESM script module without TS declaration
+import { evaluateCouncilPoolEligibility } from '../../scripts/lib/metaCouncilRunner.mjs';
 
 describe('adaptiveWorkflows & High-Effort Multi-Lab Council (PoolDeck v4.0)', () => {
   const now = new Date('2026-12-12T04:00:00Z');
@@ -134,5 +138,78 @@ describe('adaptiveWorkflows & High-Effort Multi-Lab Council (PoolDeck v4.0)', ()
     const nudge = shouldNudgeCouncil(state, now);
     expect(nudge.nudge).toBe(true);
     expect(nudge.reason).toContain('5 new card outcomes');
+  });
+
+  it('returns an explicit unavailable state instead of an ineligible preferred agent when all workflow pools are hidden or depleted (W2-PD-11)', () => {
+    const state = buildDemoUltraState(now);
+    const workflows = createDefaultLivingWorkflows(now.toISOString());
+    const shipWf = workflows.find((w) => w.id === 'wf-cross-lab-ship')!;
+
+    for (const pool of Object.values(state.pools)) {
+      pool.visible = false;
+    }
+
+    const allHidden = resolveLivingWorkflowForSubscriptions(shipWf, state, now);
+    expect(allHidden.reroutedCount).toBe(0);
+    expect(allHidden.unavailableCount).toBe(shipWf.steps.length);
+    for (const step of allHidden.steps) {
+      expect(step.unavailable).toBe(true);
+      expect(step.rerouted).toBe(false);
+      expect(step.activeAgent).toBeNull();
+      expect(step.activePoolId).toBeNull();
+      expect(step.poolStatusBadge).toBe('Unavailable');
+      expect(step.unavailableReason).toContain('no fallback pool is currently eligible');
+    }
+
+    // Re-enabling a single fallback pool (gemini-app) resolves cleanly to that eligible agent
+    state.pools['gemini-app'].visible = true;
+    const singleFallback = resolveLivingWorkflowForSubscriptions(shipWf, state, now);
+    expect(singleFallback.unavailableCount).toBe(0);
+    expect(singleFallback.reroutedCount).toBe(shipWf.steps.length);
+    for (const step of singleFallback.steps) {
+      expect(step.unavailable).toBe(false);
+      expect(step.rerouted).toBe(true);
+      expect(step.activeAgent).toBe('gemini_app');
+      expect(step.activePoolId).toBe('gemini-app');
+    }
+
+    // Keeping a still-eligible <30% weekly preferred agent when every fallback is unavailable does NOT mark it unavailable
+    state.pools['gemini-app'].visible = false;
+    state.pools['antigravity'].visible = true;
+    state.pools['antigravity'].weeklyRemainingPct = 21;
+    const warmOnly = resolveLivingWorkflowForSubscriptions(shipWf, state, now);
+    expect(warmOnly.unavailableCount).toBe(0);
+    expect(warmOnly.steps[0]).toMatchObject({
+      activeAgent: 'antigravity_gemini',
+      activePoolId: 'antigravity',
+      rerouted: false,
+      unavailable: false,
+    });
+    expect(warmOnly.steps[1]).toMatchObject({
+      activeAgent: 'antigravity_gemini',
+      rerouted: true,
+      unavailable: false,
+    });
+  });
+
+  it('keeps enabled-but-hidden external providers excluded consistently across council preview, runner, and MCP router (W2-PD-10)', () => {
+    const state = buildDemoUltraState(now);
+    state.externalSubscriptions = {
+      codexEnabled: true,
+      codexTier: 'pro',
+      claudeEnabled: true,
+      claudeTier: 'pro',
+    };
+    state.pools['openai-codex'].visible = false;
+    state.pools['claude-code'].visible = false;
+    state.pools['antigravity-partner'].visible = false;
+
+    const preview = buildCouncilQuotaPreview(state, now);
+    expect(preview.find((s) => s.seatId === 'codex_astra')?.eligible).toBe(false);
+    expect(preview.find((s) => s.seatId === 'claude_opus')?.eligible).toBe(false);
+    expect(evaluateCouncilPoolEligibility('openai-codex', state, now).eligible).toBe(false);
+    expect(evaluateCouncilPoolEligibility('claude-code', state, now).eligible).toBe(false);
+    expect(getMergedPool(state, 'openai-codex').visible).toBe(false);
+    expect(getMergedPool(state, 'claude-code').visible).toBe(false);
   });
 });

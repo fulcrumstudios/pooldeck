@@ -60,7 +60,7 @@ function buildStatusSummary(state, agyStatus) {
   const pools = {};
   for (const id of TRACKED_IDS) {
     const p = getMergedPool(state, id);
-    if (!p) continue;
+    if (!p || p.visible === false) continue;
     const flag = state.poolFlags?.[id];
     pools[id] = {
       name: p.name,

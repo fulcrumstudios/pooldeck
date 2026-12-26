@@ -13,37 +13,50 @@ import { EXECUTION_TARGETS, evaluatePoolForPromptRouting } from './nextMovesEngi
 import { buildMergedProjectSignalBundles } from './projectsContext';
 
 export interface ResolvedLivingStep extends LivingWorkflowStep {
-  activeAgent: ExecutionTargetId;
+  activeAgent: ExecutionTargetId | null;
   activeAgentLabel: string;
-  activePoolId: string;
+  activePoolId: string | null;
   poolStatusBadge: string;
   rerouted: boolean;
   rerouteReason?: string;
+  unavailable: boolean;
+  unavailableReason?: string;
 }
 
 export function resolveLivingWorkflowForSubscriptions(
   wf: LivingWorkflowBlueprint,
   state: DashboardState,
   now: Date = new Date()
-): { workflow: LivingWorkflowBlueprint; steps: ResolvedLivingStep[]; reroutedCount: number } {
+): { workflow: LivingWorkflowBlueprint; steps: ResolvedLivingStep[]; reroutedCount: number; unavailableCount: number } {
   let reroutedCount = 0;
+  let unavailableCount = 0;
   const steps: ResolvedLivingStep[] = wf.steps.map((step) => {
     const prefHealth = evaluatePoolForPromptRouting(step.preferredAgent, state, now);
     const prefSpec = EXECUTION_TARGETS[step.preferredAgent];
     const shouldInvertWeekly = prefHealth.eligible && step.preferredAgent === 'antigravity_gemini' && prefHealth.weeklyPct < 30;
 
     if (prefHealth.eligible && !shouldInvertWeekly) {
-      return { ...step, activeAgent: step.preferredAgent, activeAgentLabel: prefSpec.label, activePoolId: prefSpec.poolId, poolStatusBadge: prefHealth.statusBadge, rerouted: false };
+      return {
+        ...step,
+        activeAgent: step.preferredAgent,
+        activeAgentLabel: prefSpec.label,
+        activePoolId: prefSpec.poolId,
+        poolStatusBadge: prefHealth.statusBadge,
+        rerouted: false,
+        unavailable: false,
+      };
     }
 
     const fallbackOrder: ExecutionTargetId[] = [
-      ...(step.fallbackAgent ? [step.fallbackAgent] : []),
-      'antigravity_claude',
-      'codex_astra',
-      'claude_code',
-      'antigravity_gemini',
-      'gemini_app',
-    ].filter((id): id is ExecutionTargetId => id !== step.preferredAgent);
+      ...new Set<ExecutionTargetId>([
+        ...(step.fallbackAgent ? [step.fallbackAgent] : []),
+        'antigravity_claude',
+        'codex_astra',
+        'claude_code',
+        'antigravity_gemini',
+        'gemini_app',
+      ]),
+    ].filter((id) => id !== step.preferredAgent);
 
     for (const fb of fallbackOrder) {
       const h = evaluatePoolForPromptRouting(fb, state, now);
@@ -60,13 +73,38 @@ export function resolveLivingWorkflowForSubscriptions(
           rerouteReason: shouldInvertWeekly
             ? `${prefSpec.label} is under 30% weekly (${prefHealth.weeklyPct}%) — inverted to ${spec.label}.`
             : `${prefSpec.label} unavailable (${prefHealth.reasonIfIneligible ?? 'low'}) — rerouted to ${spec.label}.`,
+          unavailable: false,
         };
       }
     }
-    return { ...step, activeAgent: step.preferredAgent, activeAgentLabel: prefSpec.label, activePoolId: prefSpec.poolId, poolStatusBadge: prefHealth.statusBadge, rerouted: false };
+
+    // Preferred agent is still eligible (only triggered the <30% weekly inversion preference) and no fallback is open.
+    if (prefHealth.eligible) {
+      return {
+        ...step,
+        activeAgent: step.preferredAgent,
+        activeAgentLabel: prefSpec.label,
+        activePoolId: prefSpec.poolId,
+        poolStatusBadge: prefHealth.statusBadge,
+        rerouted: false,
+        unavailable: false,
+      };
+    }
+
+    unavailableCount += 1;
+    return {
+      ...step,
+      activeAgent: null,
+      activeAgentLabel: 'No eligible pool',
+      activePoolId: null,
+      poolStatusBadge: 'Unavailable',
+      rerouted: false,
+      unavailable: true,
+      unavailableReason: `${prefSpec.label} unavailable (${prefHealth.reasonIfIneligible ?? 'ineligible'}) and no fallback pool is currently eligible.`,
+    };
   });
 
-  return { workflow: wf, steps, reroutedCount };
+  return { workflow: wf, steps, reroutedCount, unavailableCount };
 }
 
 export interface CouncilSeatPreview {

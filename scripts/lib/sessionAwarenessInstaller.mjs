@@ -417,19 +417,42 @@ export async function installSessionAwareness({
   }
 
   // Sync plan tier / external subscriptions before building brief so sessions immediately reflect the user's actual plan
-  const telemetryPatch = {};
-  if (VALID_TIER_IDS.includes(selectedTier)) {
-    telemetryPatch.selectedTier = selectedTier;
-    telemetryPatch.tierConfigured = true;
-  }
-  if (typeof billingDayOfMonth === 'number' && Number.isFinite(billingDayOfMonth)) {
-    telemetryPatch.billingDayOfMonth = Math.min(31, Math.max(1, Math.round(billingDayOfMonth)));
-  }
-  if (externalSubscriptions && typeof externalSubscriptions === 'object') {
-    telemetryPatch.externalSubscriptions = externalSubscriptions;
-  }
-  if (Object.keys(telemetryPatch).length > 0) {
-    await mergeTelemetryPatch(telemetryPatch, stateFile);
+  const hasTierUpdate = VALID_TIER_IDS.includes(selectedTier);
+  const hasBillingUpdate = typeof billingDayOfMonth === 'number' && Number.isFinite(billingDayOfMonth);
+  const hasExternalUpdate = Boolean(externalSubscriptions && typeof externalSubscriptions === 'object');
+  if (hasTierUpdate || hasBillingUpdate || hasExternalUpdate) {
+    await mergeTelemetryPatch((current) => {
+      const telemetryPatch = {};
+      if (hasTierUpdate) {
+        telemetryPatch.selectedTier = selectedTier;
+        telemetryPatch.tierConfigured = true;
+      }
+      if (hasBillingUpdate) {
+        telemetryPatch.billingDayOfMonth = Math.min(31, Math.max(1, Math.round(billingDayOfMonth)));
+      }
+      if (hasExternalUpdate) {
+        telemetryPatch.externalSubscriptions = externalSubscriptions;
+        const unhiddenPools = {};
+        for (const [poolId, enabledKey] of [
+          ['openai-codex', 'codexEnabled'],
+          ['claude-code', 'claudeEnabled'],
+        ]) {
+          // Freshly enabling an external provider via setup clears stale browser-synced `visible: false`
+          // without overriding an already-enabled provider that the user intentionally hid.
+          if (
+            externalSubscriptions[enabledKey] === true &&
+            !current.externalSubscriptions?.[enabledKey] &&
+            current.pools?.[poolId]?.visible === false
+          ) {
+            unhiddenPools[poolId] = { visible: true };
+          }
+        }
+        if (Object.keys(unhiddenPools).length > 0) {
+          telemetryPatch.pools = unhiddenPools;
+        }
+      }
+      return telemetryPatch;
+    }, stateFile);
   }
 
   const before = await inspectSessionAwareness({ homeDir, repoRoot, stateFile, envPath });

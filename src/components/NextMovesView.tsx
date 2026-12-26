@@ -302,22 +302,26 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
               </button>
             )}
           </div>
-          {workflows.map(({ workflow, steps, reroutedCount }) => (
+          {workflows.map(({ workflow, steps, reroutedCount, unavailableCount }) => (
             <section key={workflow.id} className="surface-card rounded-2xl p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-ink">{workflow.title} <span className="font-mono-tabular text-[11px] text-ink-muted">v{workflow.version}</span></h3>
                   <p className="text-ink-secondary">{workflow.goal}</p>
                 </div>
-                {reroutedCount > 0 && <span className="rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-300 shrink-0">{reroutedCount} auto-rerouted</span>}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {reroutedCount > 0 && <span className="rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-300">{reroutedCount} auto-rerouted</span>}
+                  {unavailableCount > 0 && <span className="rounded-full bg-rose-500/12 px-2 py-0.5 text-[11px] font-bold text-rose-600 dark:text-rose-300">{unavailableCount} unavailable</span>}
+                </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                 {steps.map((step) => (
-                  <div key={step.id} className="rounded-xl surface-elevated p-2.5 space-y-1">
+                  <div key={step.id} className={`rounded-xl surface-elevated p-2.5 space-y-1 ${step.unavailable ? 'opacity-75 border border-rose-500/30' : ''}`}>
                     <div className="font-bold text-ink">{step.phase}</div>
-                    <div className="text-[11px] font-semibold text-blue-500">{step.activeAgentLabel} · <span className="font-mono-tabular text-ink-muted">{step.poolStatusBadge}</span></div>
+                    <div className={`text-[11px] font-semibold ${step.unavailable ? 'text-rose-600 dark:text-rose-300' : 'text-blue-500'}`}>{step.activeAgentLabel} · <span className="font-mono-tabular text-ink-muted">{step.poolStatusBadge}</span></div>
                     <p className="text-[11px] text-ink-secondary">{step.action}</p>
                     {step.rerouted && step.rerouteReason && <div className="text-[10px] text-amber-500">{step.rerouteReason}</div>}
+                    {step.unavailable && step.unavailableReason && <div className="text-[10px] text-rose-600 dark:text-rose-300">{step.unavailableReason}</div>}
                   </div>
                 ))}
               </div>

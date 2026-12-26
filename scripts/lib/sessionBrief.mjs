@@ -123,14 +123,16 @@ function resolveOptionalSubscriptionSummary(state) {
   const claudePool = state?.pools?.['claude-code'];
 
   const codexActive =
-    typeof ext?.codexEnabled === 'boolean'
+    (typeof ext?.codexEnabled === 'boolean'
       ? ext.codexEnabled
-      : Boolean(codexPool?.visible === true || codexPool?.verifiedSource === 'codex_local_live');
+      : Boolean(codexPool?.visible === true || codexPool?.verifiedSource === 'codex_local_live')) &&
+    codexPool?.visible !== false;
 
   const claudeActive =
-    typeof ext?.claudeEnabled === 'boolean'
+    (typeof ext?.claudeEnabled === 'boolean'
       ? ext.claudeEnabled
-      : Boolean(claudePool?.visible === true || claudePool?.verifiedSource === 'claude_local_activity');
+      : Boolean(claudePool?.visible === true || claudePool?.verifiedSource === 'claude_local_activity')) &&
+    claudePool?.visible !== false;
 
   const codexLabel =
     ext?.codexTier === 'pro'

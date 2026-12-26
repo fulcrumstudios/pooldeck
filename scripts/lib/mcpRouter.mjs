@@ -1,7 +1,10 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { daysUntilBillingDay, getTierCapabilitySpec } from './planState.mjs';
 
-const ROUTING_CONFIG = JSON.parse(fs.readFileSync(new URL('../../src/data/routingRules.json', import.meta.url), 'utf8'));
+const ROUTING_CONFIG_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'data', 'routingRules.json');
+const ROUTING_CONFIG = JSON.parse(fs.readFileSync(ROUTING_CONFIG_PATH, 'utf8'));
 const JULES_SUNSET_ISO = '2026-12-31T23:59:59Z';
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -59,7 +62,12 @@ export function getMergedPool(state, poolId) {
     ...(base || {}),
     ...(tierPatch || {}),
     ...(stored || {}),
-    visible: poolId === 'openai-codex' || poolId === 'claude-code' ? defaultVisible : stored?.visible !== undefined ? stored.visible : defaultVisible,
+    visible:
+      poolId === 'openai-codex' || poolId === 'claude-code'
+        ? defaultVisible && stored?.visible !== false
+        : stored?.visible !== undefined
+          ? stored.visible
+          : defaultVisible,
   };
 }
 
@@ -204,74 +212,146 @@ export function computeClaimRemindersForMcp(state, now = new Date()) {
 
 const RECIPE_ROWS = [
   ['launch_video', 'Ship a 60s Product Launch Video ($0 Extra Spend)', [
-    [1, 'Script & Shot List', 'gemini-app', 'Gemini App (1M Context)', 'antigravity', 'Antigravity · Gemini 4 Hydrogen', 'Draft a 60s voiceover script + 6 visual beats for {{project}}.'],
-    [2, 'Cinematic B-Roll Clips', 'google-flow', 'Google Flow · Veo 3.1', 'notebooklm', 'NotebookLM Video Overview', 'Generate 1080p hero and feature clips for {{project}} on monthly Flow credits.'],
-    [3, 'Voiceover & Background Music', 'cloud-credits', 'Gemini TTS + Lyria API', 'gemini-app', 'AI Studio Speech + Gemini Lyria ($0)', 'Synthesize narration & instrumental stem for {{project}}.'],
-    [4, 'Final Edit, Auto-Blur & 4K Render', 'google-colab', 'Google Colab L4 GPU via colab-mcp', 'antigravity', 'Antigravity (Remotion / FFmpeg)', 'Offload 4K NVENC render, -14 LUFS loudness, auto-blur, and shorts for {{project}} to Colab L4.'],
+    [1, 'Script & Shot List', 'gemini-app', 'Gemini App (1M Context)', 'antigravity', 'Antigravity · Gemini 4 Hydrogen', 'Draft a 60s voiceover script + 6 visual beats for {{project}}.', 'Draft a 60s voiceover script + 6 visual beats for {{project}} directly inside Antigravity (Gemini 4 Hydrogen).'],
+    [2, 'Cinematic B-Roll Clips', 'google-flow', 'Google Flow · Veo 3.1', 'notebooklm', 'NotebookLM Video Overview', 'Generate 1080p hero and feature clips for {{project}} on monthly Flow credits.', 'Generate a narrated Video Overview for {{project}} in NotebookLM using your project brief and screenshots.'],
+    [3, 'Voiceover & Background Music', 'cloud-credits', 'Gemini TTS + Lyria API', 'gemini-app', 'AI Studio Speech + Gemini Lyria ($0)', 'Synthesize narration & instrumental stem for {{project}}.', 'Synthesize narration in AI Studio Speech and an instrumental stem in Gemini App Lyria for {{project}} at $0 extra spend.'],
+    [4, 'Final Edit, Auto-Blur & 4K Render', 'google-colab', 'Google Colab L4 GPU via colab-mcp', 'antigravity', 'Antigravity (Remotion / FFmpeg)', 'Offload 4K NVENC render, -14 LUFS loudness, auto-blur, and shorts for {{project}} to Colab L4.', 'Assemble the edit, -14 LUFS loudness pass, and local FFmpeg/Remotion export for {{project}} in Antigravity.'],
   ]],
   ['feature_ship', 'Ship a Feature / Large Refactor (Zero 5h Walls)', [
-    [1, 'Architecture & Spec', 'gemini-app', 'Gemini App (1M Context)', 'notebooklm', 'NotebookLM Grounded Docs', 'Map module boundaries, edge cases, and test strategy for {{project}}.'],
-    [2, 'Multi-File Implementation', 'antigravity', 'Antigravity · Gemini 4 Neon / Hydrogen', 'antigravity-partner', 'Antigravity · Claude Sonnet 5.5', 'Implement core feature files and browser verification in {{project}}.'],
-    [3, 'Independent Diff & Security Audit', 'antigravity-partner', 'Antigravity · Claude Opus / Sonnet 5.5', 'gemini-cli', 'Gemini CLI Code Assist', 'Audit edge cases and regressions on a separate partner quota.'],
-    [4, 'Async Unit Tests & Polish PRs', 'jules', 'Jules Autonomous GitHub Agent', 'gemini-cli', 'Gemini CLI Daily Pool', 'Queue background test coverage and cleanup PRs on {{project}}.'],
+    [1, 'Architecture & Spec', 'gemini-app', 'Gemini App (1M Context)', 'notebooklm', 'NotebookLM Grounded Docs', 'Map module boundaries, edge cases, and test strategy for {{project}}.', 'Upload specs and source docs for {{project}} to NotebookLM to map module boundaries, edge cases, and test strategy.'],
+    [2, 'Multi-File Implementation', 'antigravity', 'Antigravity · Gemini 4 Neon / Hydrogen', 'antigravity-partner', 'Antigravity · Claude Sonnet 5.5', 'Implement core feature files and browser verification in {{project}}.', 'Implement core feature files and browser verification in {{project}} using Antigravity Claude Sonnet 5.5.'],
+    [3, 'Independent Diff & Security Audit', 'antigravity-partner', 'Antigravity · Claude Opus / Sonnet 5.5', 'gemini-cli', 'Gemini CLI Code Assist', 'Audit edge cases and regressions on a separate partner quota.', 'Run a diff and edge-case audit for {{project}} in Gemini CLI on its separate daily quota.'],
+    [4, 'Async Unit Tests & Polish PRs', 'jules', 'Jules Autonomous GitHub Agent', 'gemini-cli', 'Gemini CLI Daily Pool', 'Queue background test coverage and cleanup PRs on {{project}}.', 'Generate unit tests and scoped cleanup commits for {{project}} via Gemini CLI on the daily pool.'],
   ]],
   ['game_assets', 'Game Art, UI Icons & Soundtrack Pack', [
-    [1, 'Art Direction & Prompt Bible', 'gemini-app', 'Gemini App', 'antigravity', 'Antigravity', 'Lock consistent palette, lighting, and silhouette tokens for {{project}}.'],
-    [2, 'Icons, Sprites & Key Art', 'google-flow', 'Google Flow · Nano Banana 3 & Whisk', 'cloud-credits', 'Gemini Image API', 'Batch-generate icons and sprite plates from monthly Flow credits.'],
-    [3, 'Ambient Loop & Stingers', 'gemini-app', 'Gemini App · Lyria Music', 'cloud-credits', 'Cloud Audio API', 'Produce seamless loopable background stems for {{project}}.'],
-    [4, 'Atlas Packing & Asset Wiring', 'antigravity', 'Antigravity', 'gemini-cli', 'Gemini CLI', 'Optimize WebP/PNG assets and wire loaders into {{project}}.'],
+    [1, 'Art Direction & Prompt Bible', 'gemini-app', 'Gemini App', 'antigravity', 'Antigravity', 'Lock consistent palette, lighting, and silhouette tokens for {{project}}.', 'Lock consistent palette, lighting, and silhouette tokens for {{project}} directly inside Antigravity.'],
+    [2, 'Icons, Sprites & Key Art', 'google-flow', 'Google Flow · Nano Banana 3 & Whisk', 'cloud-credits', 'Gemini Image API', 'Batch-generate icons and sprite plates from monthly Flow credits.', 'Generate icons and sprite plates for {{project}} via Gemini Image API (`gemini-nano-banana-3`) on stacked Cloud credits with explicit approval.'],
+    [3, 'Ambient Loop & Stingers', 'gemini-app', 'Gemini App · Lyria Music', 'cloud-credits', 'Cloud Audio API', 'Produce seamless loopable background stems for {{project}}.', 'Produce seamless loopable background stems for {{project}} using Lyria via Cloud Audio API credits.'],
+    [4, 'Atlas Packing & Asset Wiring', 'antigravity', 'Antigravity', 'gemini-cli', 'Gemini CLI', 'Optimize WebP/PNG assets and wire loaders into {{project}}.', 'Optimize WebP/PNG assets and wire loaders into {{project}} from the terminal with Gemini CLI.'],
   ]],
   ['research_hub', 'Deep Research to Executive Brief & Audio Podcast', [
-    [1, 'Recursive Web Discovery', 'gemini-app', 'Gemini App · Deep Research', 'antigravity', 'Antigravity Research', 'Run Deep Research across competitors, API docs, and benchmarks for {{project}}.'],
-    [2, 'Grounded Synthesis & Podcast', 'notebooklm', 'NotebookLM Audio / Video Overview', 'gemini-app', 'Gemini App Summary', 'Ingest sources into NotebookLM and generate an Audio Overview.'],
-    [3, 'Visual Diagrams & Slides', 'google-flow', 'Google Flow', 'gemini-app', 'Gemini App Nano Banana 3', 'Create clean presentation diagrams for {{project}}.'],
-    [4, 'Docs & Action Tracking', 'gemini-cli', 'Gemini CLI', 'antigravity', 'Antigravity', 'Commit structured markdown briefs into {{project}}.'],
+    [1, 'Recursive Web Discovery', 'gemini-app', 'Gemini App · Deep Research', 'antigravity', 'Antigravity Research', 'Run Deep Research across competitors, API docs, and benchmarks for {{project}}.', 'Run structured web and docs research across competitors, APIs, and benchmarks for {{project}} in Antigravity.'],
+    [2, 'Grounded Synthesis & Podcast', 'notebooklm', 'NotebookLM Audio / Video Overview', 'gemini-app', 'Gemini App Summary', 'Ingest sources into NotebookLM and generate an Audio Overview.', 'Synthesize collected sources for {{project}} into an executive brief in Gemini App.'],
+    [3, 'Visual Diagrams & Slides', 'google-flow', 'Google Flow', 'gemini-app', 'Gemini App Nano Banana 3', 'Create clean presentation diagrams for {{project}}.', 'Create presentation diagrams for {{project}} directly in Gemini App using Nano Banana 3.'],
+    [4, 'Docs & Action Tracking', 'gemini-cli', 'Gemini CLI', 'antigravity', 'Antigravity', 'Commit structured markdown briefs into {{project}}.', 'Write and commit structured markdown briefs into {{project}} via Antigravity.'],
   ]],
   ['colab_gpu_offload', 'Cloud GPU Offload via colab-mcp (4K Video, Voice QA, 3D & OCR)', [
-    [1, 'Connect Colab Runtime & Verify Auto-Shutdown', 'google-colab', 'colab-mcp (T4 / L4 / A100)', 'cloud-credits', 'Vertex AI / Gemini API', 'Open Colab MCP bridge for {{project}}, select T4/L4/A100, and verify auto-shutdown.'],
-    [2, 'Run Heavy CUDA / Audio / 3D Pipeline', 'google-colab', 'Colab CUDA (Whisper, Demucs, NVENC, Blender)', 'cloud-credits', 'Gemini API Multimodal', 'Execute GPU pipeline for {{project}} (stage large inputs via Google Drive).'],
-    [3, 'Pull Artifacts, Disconnect & Log CUs', 'google-colab', 'pooldeck_log_usage + local QC', 'antigravity', 'Antigravity local verification', 'Inspect outputs for {{project}}, disconnect runtime, and log exact CUs spent.'],
+    [1, 'Connect Colab Runtime & Verify Auto-Shutdown', 'google-colab', 'colab-mcp (T4 / L4 / A100)', 'cloud-credits', 'Vertex AI / Gemini API', 'Open Colab MCP bridge for {{project}}, select T4/L4/A100, and verify auto-shutdown.', 'Configure a managed Vertex AI / Gemini API job for {{project}} on stacked Cloud credits instead of provisioning a Colab runtime.'],
+    [2, 'Run Heavy CUDA / Audio / 3D Pipeline', 'google-colab', 'Colab CUDA (Whisper, Demucs, NVENC, Blender)', 'cloud-credits', 'Gemini API Multimodal', 'Execute GPU pipeline for {{project}} (stage large inputs via Google Drive).', 'Run managed audio, transcription, or multimodal processing for {{project}} through Vertex AI / Gemini API credits.'],
+    [3, 'Pull Artifacts, Disconnect & Log CUs', 'google-colab', 'pooldeck_log_usage + local QC', 'antigravity', 'Antigravity local verification', 'Inspect outputs for {{project}}, disconnect runtime, and log exact CUs spent.', 'Inspect generated artifacts for {{project}} locally in Antigravity and log actual Cloud credit spend.'],
   ]],
   ['emergency_failover', 'Emergency 5-Hour Cap Survival Mode', [
-    [1, 'Immediate Coding Continuation', 'antigravity-partner', 'Antigravity · Claude & GPT Pool', 'gemini-cli', 'Gemini CLI (Daily UTC)', 'Shift coding/review immediately off exhausted AGY Gemini 5h window.'],
-    [2, 'Parallel Background PR Queue', 'jules', 'Jules GitHub Agent', 'gemini-cli', 'Gemini CLI', 'Hand off unit tests and scoped bugfixes asynchronously in {{project}}.'],
-    [3, 'Docs & Planning Prep', 'notebooklm', 'NotebookLM', 'gemini-app', 'Gemini App', 'Prep architecture notes and research while the 5h window resets.'],
-    [4, 'Visual / Asset Unblocking', 'google-flow', 'Google Flow', 'cloud-credits', 'Cloud API Credits', 'Knock out icons, banners, or demo clips on your independent Flow pool.'],
+    [1, 'Immediate Coding Continuation', 'antigravity-partner', 'Antigravity · Claude & GPT Pool', 'gemini-cli', 'Gemini CLI (Daily UTC)', 'Shift coding/review immediately off exhausted AGY Gemini 5h window.', 'Continue coding and review for {{project}} in Gemini CLI using its independent daily UTC pool.'],
+    [2, 'Parallel Background PR Queue', 'jules', 'Jules GitHub Agent', 'gemini-cli', 'Gemini CLI', 'Hand off unit tests and scoped bugfixes asynchronously in {{project}}.', 'Run targeted unit tests and scoped bugfixes for {{project}} in Gemini CLI.'],
+    [3, 'Docs & Planning Prep', 'notebooklm', 'NotebookLM', 'gemini-app', 'Gemini App', 'Prep architecture notes and research while the 5h window resets.', 'Draft architecture notes and research for {{project}} in Gemini App while the 5h window resets.'],
+    [4, 'Visual / Asset Unblocking', 'google-flow', 'Google Flow', 'cloud-credits', 'Cloud API Credits', 'Knock out icons, banners, or demo clips on your independent Flow pool.', 'Generate required assets for {{project}} on stacked Cloud API credits with explicit approval for paid media.'],
   ]],
 ];
 
 const MCP_RECIPES = Object.fromEntries(
   RECIPE_ROWS.map(([id, title, steps]) => [
     id,
-    { id, title, steps: steps.map(([step, phase, primaryPoolId, tool, fallbackPoolId, fallbackTool, action]) => ({ step, phase, primaryPoolId, tool, fallbackPoolId, fallbackTool, action })) },
+    { id, title, steps: steps.map(([step, phase, primaryPoolId, tool, fallbackPoolId, fallbackTool, action, fallbackAction]) => ({ step, phase, primaryPoolId, tool, fallbackPoolId, fallbackTool, action, fallbackAction })) },
   ])
 );
+
+function evaluateRecipeCandidate(poolId, state, now) {
+  const pool = getMergedPool(state, poolId);
+  if (!pool) return { pool: null, visible: false, usable: false, statusText: 'Unavailable' };
+  if (pool.visible === false) return { pool, visible: false, usable: false, statusText: 'Hidden in PoolDeck' };
+  const score = scorePoolForMcp(pool, state, now);
+  return { pool, visible: true, usable: Boolean(score.usable), statusText: score.statusText };
+}
 
 export function resolveRecipeForMcp(recipeId, state, projectName = 'your project', now = new Date()) {
   const recipe = Object.hasOwn(MCP_RECIPES, recipeId) ? MCP_RECIPES[recipeId] : MCP_RECIPES.feature_ship;
   const cleanProject = String(projectName || 'your project').trim() || 'your project';
+  const steps = recipe.steps.map((s) => {
+    const primary = evaluateRecipeCandidate(s.primaryPoolId, state, now);
+    const pPool = primary.pool;
+    const pWarm =
+      primary.usable &&
+      pPool?.metering === 'dual_percent' &&
+      Math.min(pPool.primaryRemainingPct ?? 100, pPool.weeklyRemainingPct ?? 100) < 20;
+    const primaryAction = s.action.replaceAll('{{project}}', cleanProject);
+    const fallbackAction = (s.fallbackAction || s.action).replaceAll('{{project}}', cleanProject);
+
+    if (primary.usable && !pWarm && pPool) {
+      return {
+        step: s.step,
+        phase: s.phase,
+        poolId: pPool.id,
+        poolName: pPool.name,
+        tool: s.tool,
+        liveStatus: primary.statusText,
+        openUrl: pPool.officialUrl,
+        reroutedFrom: null,
+        unavailable: false,
+        action: primaryAction,
+      };
+    }
+
+    const fallback = evaluateRecipeCandidate(s.fallbackPoolId, state, now);
+    const fbPool = fallback.pool;
+    if (fallback.usable && fbPool) {
+      return {
+        step: s.step,
+        phase: s.phase,
+        poolId: fbPool.id,
+        poolName: fbPool.name,
+        tool: s.fallbackTool,
+        liveStatus: fallback.statusText,
+        openUrl: fbPool.officialUrl || 'https://gemini.google.com/',
+        reroutedFrom: { poolId: s.primaryPoolId, poolName: pPool?.name || s.primaryPoolId, reason: primary.statusText },
+        unavailable: false,
+        action: fallbackAction,
+      };
+    }
+
+    // If the primary pool is merely below the 20% soft threshold (still usable) and fallback is unusable, keep primary.
+    if (primary.usable && pPool) {
+      return {
+        step: s.step,
+        phase: s.phase,
+        poolId: pPool.id,
+        poolName: pPool.name,
+        tool: s.tool,
+        liveStatus: primary.statusText,
+        openUrl: pPool.officialUrl,
+        reroutedFrom: null,
+        unavailable: false,
+        action: primaryAction,
+      };
+    }
+
+    const primaryName = pPool?.name || s.primaryPoolId;
+    const fallbackName = fbPool?.name || s.fallbackPoolId;
+    return {
+      step: s.step,
+      phase: s.phase,
+      poolId: null,
+      poolName: 'No available pool',
+      tool: null,
+      liveStatus: 'Unavailable',
+      openUrl: null,
+      reroutedFrom: { poolId: s.primaryPoolId, poolName: primaryName, reason: primary.statusText },
+      unavailable: true,
+      unavailableReason: `${primaryName} (${primary.statusText}) and fallback ${fallbackName} (${fallback.statusText}) are both unavailable.`,
+      triedPools: [
+        { poolId: s.primaryPoolId, poolName: primaryName, reason: primary.statusText },
+        { poolId: s.fallbackPoolId, poolName: fallbackName, reason: fallback.statusText },
+      ],
+      action: `Blocked: neither ${primaryName} nor ${fallbackName} is currently available for ${cleanProject}. Wait for quota reset, unhide a pool, or clear a resolved depletion flag before running this step.`,
+    };
+  });
+
   return {
     id: recipe.id,
     title: recipe.title,
     projectName: cleanProject,
     availableRecipeIds: Object.keys(MCP_RECIPES),
-    steps: recipe.steps.map((s) => {
-      const pPool = getMergedPool(state, s.primaryPoolId);
-      const pScore = pPool ? scorePoolForMcp(pPool, state, now) : { usable: false, statusText: 'Unavailable' };
-      const hot = !pScore.usable || (pPool?.metering === 'dual_percent' && Math.min(pPool.primaryRemainingPct ?? 100, pPool.weeklyRemainingPct ?? 100) < 20);
-      const action = s.action.replaceAll('{{project}}', cleanProject);
-      if (!hot && pPool) {
-        return { step: s.step, phase: s.phase, poolId: pPool.id, poolName: pPool.name, tool: s.tool, liveStatus: pScore.statusText, openUrl: pPool.officialUrl, reroutedFrom: null, action };
-      }
-      const fbPool = getMergedPool(state, s.fallbackPoolId);
-      const fbScore = fbPool ? scorePoolForMcp(fbPool, state, now) : { statusText: 'Available' };
-      return {
-        step: s.step, phase: s.phase, poolId: fbPool?.id || s.fallbackPoolId, poolName: fbPool?.name || s.fallbackPoolId,
-        tool: s.fallbackTool, liveStatus: fbScore.statusText, openUrl: fbPool?.officialUrl || 'https://gemini.google.com/',
-        reroutedFrom: { poolId: s.primaryPoolId, poolName: pPool?.name || s.primaryPoolId, reason: pScore.statusText },
-        action,
-      };
-    }),
+    unavailableCount: steps.filter((step) => step.unavailable).length,
+    steps,
   };
 }
 
