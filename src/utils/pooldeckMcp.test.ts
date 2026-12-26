@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 class StdioMcpHarness {
@@ -10,16 +11,21 @@ class StdioMcpHarness {
   private pending = new Map<number, (msg: Record<string, unknown>) => void>();
   private nextId = 1;
 
-  constructor(stateFile: string) {
-    this.child = spawn(process.execPath, [path.resolve('scripts/pooldeck-mcp.mjs')], {
-      env: {
-        ...process.env,
-        POOLDECK_STATE_FILE: stateFile,
-        POOLDECK_HOME: path.dirname(stateFile),
-        POOLDECK_PROJECTS_CONFIG: path.join(path.dirname(stateFile), 'projects.json'),
-        POOLDECK_DISABLE_LIVE_AGY: '1',
-        POOLDECK_DISABLE_LOCAL_PROVIDERS: '1',
-      },
+  constructor(stateFile: string, options: { env?: Record<string, string | undefined>; nodeArgs?: string[] } = {}) {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      POOLDECK_STATE_FILE: stateFile,
+      POOLDECK_HOME: path.dirname(stateFile),
+      POOLDECK_PROJECTS_CONFIG: path.join(path.dirname(stateFile), 'projects.json'),
+      POOLDECK_DISABLE_LIVE_AGY: '1',
+      POOLDECK_DISABLE_LOCAL_PROVIDERS: '1',
+      ...options.env,
+    };
+    for (const [key, value] of Object.entries(options.env ?? {})) {
+      if (value === undefined) delete env[key];
+    }
+    this.child = spawn(process.execPath, [...(options.nodeArgs ?? []), path.resolve('scripts/pooldeck-mcp.mjs')], {
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -340,6 +346,109 @@ describe('pooldeck-mcp under real agent traffic', () => {
     await start({ selectedTier, creditVault: { currentMonthClaimed: false } });
     const { json } = await mcp.callTool('pooldeck_claim_reminders');
     expect(json.reminders.filter((r: { poolId: string }) => r.poolId === 'cloud-credits')).toHaveLength(times);
+  });
+
+  it('computes aged claim reminders without scanning Codex/Claude logs or writing live-state.json', async () => {
+    const now = new Date();
+    const fakeHome = path.join(tmpDir, 'fake-home');
+    const codexDir = path.join(
+      fakeHome,
+      '.codex',
+      'sessions',
+      String(now.getUTCFullYear()),
+      String(now.getUTCMonth() + 1).padStart(2, '0'),
+      String(now.getUTCDate()).padStart(2, '0')
+    );
+    const claudeDir = path.join(fakeHome, '.claude', 'projects', 'demo-project');
+    await fs.mkdir(codexDir, { recursive: true });
+    await fs.mkdir(claudeDir, { recursive: true });
+    await fs.writeFile(
+      path.join(codexDir, 'rollout-a.jsonl'),
+      `${JSON.stringify({
+        timestamp: now.toISOString(),
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          rate_limits: {
+            plan_type: 'plus',
+            primary: { used_percent: 25, window_minutes: 300, resets_at: Math.floor(now.getTime() / 1000) + 3600 },
+            secondary: { used_percent: 10, window_minutes: 10080, resets_at: Math.floor(now.getTime() / 1000) + 86400 },
+          },
+        },
+      })}\n`
+    );
+    await fs.writeFile(
+      path.join(claudeDir, 'sess-1.jsonl'),
+      `${JSON.stringify({ type: 'cost-state', sessionId: 'sess-1', totalCostUSD: 4.5, startTime: now.getTime() - 60_000 })}\n`
+    );
+
+    const stateFile = path.join(tmpDir, 'live-state.json');
+    const initialState = JSON.stringify({
+      schemaVersion: 2,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      tierConfigured: true,
+      selectedTier: 'ai_pro',
+      billingDayOfMonth: 15,
+      creditVault: { activeBalanceUsd: 10, unclaimedUsd: 10, expiringSoonUsd: 0, currentMonthClaimed: false },
+      pools: {
+        // Stale monthly usage must still be aged to 0 by readTelemetryState()
+        'google-colab': { used: 95, limit: 100, lastUpdatedAt: '2020-01-01T00:00:00.000Z' },
+      },
+      poolFlags: {},
+      agentLogs: [],
+    });
+    await fs.writeFile(stateFile, initialState, 'utf8');
+
+    const spyLogFile = path.join(tmpDir, 'fs-ops.jsonl');
+    const spyPreload = path.join(tmpDir, 'fs-spy.mjs');
+    await fs.writeFile(
+      spyPreload,
+      [
+        "import fs from 'node:fs/promises';",
+        "import { appendFileSync } from 'node:fs';",
+        'const logPath = process.env.POOLDECK_FS_SPY_LOG;',
+        "for (const op of ['readdir', 'stat', 'open', 'mkdir', 'writeFile', 'rename', 'rmdir']) {",
+        '  const orig = fs[op].bind(fs);',
+        '  fs[op] = (target, ...rest) => {',
+        "    if (logPath) appendFileSync(logPath, `${JSON.stringify({ op, target: String(target) })}\\n`);",
+        '    return orig(target, ...rest);',
+        '  };',
+        '}',
+      ].join('\n'),
+      'utf8'
+    );
+
+    mcp = new StdioMcpHarness(stateFile, {
+      nodeArgs: ['--import', pathToFileURL(spyPreload).href],
+      env: {
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        POOLDECK_DISABLE_LOCAL_PROVIDERS: undefined,
+        POOLDECK_FS_SPY_LOG: spyLogFile,
+      },
+    });
+
+    const { isError, json } = await mcp.callTool('pooldeck_claim_reminders');
+    expect(isError).toBe(false);
+    expect(json.reminders.some((r: { poolId: string }) => r.poolId === 'cloud-credits')).toBe(true);
+    expect(json.reminders.some((r: { poolId: string }) => r.poolId === 'google-colab')).toBe(true);
+
+    // State file must remain completely untouched (no lock, no write, no provider pool merge)
+    expect(await fs.readFile(stateFile, 'utf8')).toBe(initialState);
+
+    // Neither Codex/Claude scanning nor state persistence fs ops may have run
+    const loggedOps = await fs.readFile(spyLogFile, 'utf8').catch(() => '');
+    expect(loggedOps).toBe('');
+
+    // Positive control: a tool backed by loadState(false) in the same harness DOES scan providers & persist state
+    await mcp.callTool('pooldeck_status', { refreshAgy: false });
+    const afterStatusOps = await fs.readFile(spyLogFile, 'utf8');
+    expect(afterStatusOps).toContain('.codex');
+    expect(afterStatusOps).toContain('.claude');
+    expect(afterStatusOps).toContain('"op":"writeFile"');
+    const persisted = JSON.parse(await fs.readFile(stateFile, 'utf8')) as { pools?: Record<string, unknown> };
+    expect(persisted.pools?.['openai-codex']).toBeDefined();
+    expect(persisted.pools?.['claude-code']).toBeDefined();
   });
 
   it('learns from finishing-touches cards under the old name of the playbook too', async () => {
