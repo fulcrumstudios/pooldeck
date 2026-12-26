@@ -4,7 +4,7 @@
  */
 import { extractAgyUsageGroups } from '../../src/shared/agyUsageCore.mjs';
 import { AGY_BIN, spawnStaticCli } from '../lib/subprocess.mjs';
-import { mergeTelemetryPatch, readTelemetryState } from '../lib/telemetryStore.mjs';
+import { isStalePoolPatch, mergeTelemetryPatch, readTelemetryState, sanitizePoolPatch } from '../lib/telemetryStore.mjs';
 import { readCodexTelemetry } from './codex.mjs';
 import { readClaudeTelemetry } from './claude.mjs';
 
@@ -72,6 +72,93 @@ export async function tryFetchLiveAgyPools({ force = false } = {}) {
   return { ...agyCache.res, cached: true, revalidating: true };
 }
 
+const PROVIDER_METADATA_FIELDS = ['name', 'shortName', 'metering'];
+
+function hasMetadataDiff(existing, clean) {
+  return PROVIDER_METADATA_FIELDS.some((field) => clean[field] !== undefined && existing[field] !== clean[field]);
+}
+
+function isCachedAgyPoolPersisted(poolId, existing, patch) {
+  if (!existing || typeof existing !== 'object') return false;
+  const clean = sanitizePoolPatch(poolId, patch);
+  if (!clean) return true;
+  if (isStalePoolPatch(existing, clean)) return true;
+  return (
+    existing.verifiedSource === clean.verifiedSource &&
+    existing.lastVerifiedAt === clean.lastVerifiedAt &&
+    Boolean(existing.quotaObservedAt)
+  );
+}
+
+function isCodexPoolUnchanged(existing, patch) {
+  if (!existing || typeof existing !== 'object') return false;
+  const clean = sanitizePoolPatch('openai-codex', patch);
+  if (!clean) return true;
+  if (isStalePoolPatch(existing, clean)) return !hasMetadataDiff(existing, clean);
+  return (
+    !hasMetadataDiff(existing, clean) &&
+    existing.primaryRemainingPct === clean.primaryRemainingPct &&
+    existing.weeklyRemainingPct === clean.weeklyRemainingPct &&
+    (existing.exactPrimaryResetAt ?? null) === (clean.exactPrimaryResetAt ?? null) &&
+    (existing.exactWeeklyResetAt ?? null) === (clean.exactWeeklyResetAt ?? null) &&
+    existing.verifiedSource === clean.verifiedSource &&
+    (existing.freshnessState ?? null) === (clean.freshnessState ?? null) &&
+    (existing.subscriptionLabel ?? null) === (clean.subscriptionLabel ?? null) &&
+    (existing.lastVerifiedAt ?? null) === (clean.lastVerifiedAt ?? null) &&
+    Boolean(existing.quotaObservedAt)
+  );
+}
+
+function isClaudePoolUnchanged(existing, patch) {
+  if (!existing || typeof existing !== 'object') return false;
+  const clean = sanitizePoolPatch('claude-code', patch);
+  if (!clean) return true;
+  if (hasMetadataDiff(existing, clean)) return false;
+  if (
+    existing.observedApiActivityUsd5h !== clean.observedApiActivityUsd5h ||
+    existing.observedApiActivityUsd7d !== clean.observedApiActivityUsd7d ||
+    existing.recentSessions24h !== clean.recentSessions24h ||
+    (existing.estimatedPrimaryResetAt ?? null) !== (clean.estimatedPrimaryResetAt ?? null) ||
+    (existing.estimatedWeeklyResetAt ?? null) !== (clean.estimatedWeeklyResetAt ?? null)
+  ) {
+    return false;
+  }
+  if ('verifiedSource' in clean && (existing.verifiedSource ?? null) !== (clean.verifiedSource ?? null)) return false;
+  if ('lastVerifiedAt' in clean && (existing.lastVerifiedAt ?? null) !== (clean.lastVerifiedAt ?? null)) return false;
+  return true;
+}
+
+/**
+ * Filters out pools whose stored readings already match the incoming patch so cached polls skip the lock+read+write
+ * cycle. Always persists first-time state creation (`!existingState.updatedAt`) and fresh live `agy` probes
+ * (`!agyCached`) so `quotaObservedAt` keeps advancing past lapsed depletion flags (`planState.mjs`).
+ */
+function selectPoolsToPersist(poolsPatch, existingState, { agyPoolIds, agyCached }) {
+  const entries = Object.entries(poolsPatch);
+  if (entries.length === 0) return {};
+  if (!existingState?.updatedAt) return poolsPatch;
+
+  const existingPools = existingState.pools ?? {};
+  const toPersist = {};
+  for (const [poolId, patch] of entries) {
+    const existing = existingPools[poolId];
+    if (agyPoolIds.has(poolId)) {
+      if (!agyCached || !isCachedAgyPoolPersisted(poolId, existing, patch)) toPersist[poolId] = patch;
+      continue;
+    }
+    if (poolId === 'openai-codex') {
+      if (!isCodexPoolUnchanged(existing, patch)) toPersist[poolId] = patch;
+      continue;
+    }
+    if (poolId === 'claude-code') {
+      if (!isClaudePoolUnchanged(existing, patch)) toPersist[poolId] = patch;
+      continue;
+    }
+    toPersist[poolId] = patch;
+  }
+  return toPersist;
+}
+
 export async function collectMultiProviderTelemetry({
   refreshAgy = true,
   forceAgy = false,
@@ -87,7 +174,9 @@ export async function collectMultiProviderTelemetry({
     readTelemetryState(),
   ]);
 
-  const poolsPatch = { ...agyRes.poolsPatch };
+  const agyPoolsPatch = agyRes.poolsPatch && typeof agyRes.poolsPatch === 'object' ? agyRes.poolsPatch : null;
+  const agyPoolIds = new Set(agyPoolsPatch ? Object.keys(agyPoolsPatch) : []);
+  const poolsPatch = { ...agyPoolsPatch };
   const nowIso = new Date().toISOString();
 
   if (codex?.available) {
@@ -124,6 +213,9 @@ export async function collectMultiProviderTelemetry({
     };
   }
 
-  const state = persist && Object.keys(poolsPatch).length > 0 ? await mergeTelemetryPatch({ pools: poolsPatch }) : existingState;
+  const poolsToPersist = persist
+    ? selectPoolsToPersist(poolsPatch, existingState, { agyPoolIds, agyCached: Boolean(agyRes.cached) })
+    : {};
+  const state = Object.keys(poolsToPersist).length > 0 ? await mergeTelemetryPatch({ pools: poolsToPersist }) : existingState;
   return { collectedAt: nowIso, agyStatus: agyRes.live ? 'live_agy_cli' : agyRes.note, agyRawJson: agyRes.rawJson, codex, claude, poolsPatch, state };
 }
