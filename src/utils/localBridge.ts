@@ -75,6 +75,11 @@ export interface BatchedBridgeSyncResponse {
   projects: ProjectSignalBundle[];
 }
 
+export interface ProjectSignalsBridgeResponse {
+  configuredCount: number;
+  projects: ProjectSignalBundle[];
+}
+
 export function isAllowedLocalBridgeUrl(rawUrl?: string | null): boolean {
   const trimmed = (rawUrl ?? '').trim();
   if (!trimmed) return false;
@@ -168,6 +173,24 @@ export async function syncAllFromLocalBridge(bridgeUrl?: string, force = false):
 
 export async function fetchMultiProviderUsageFromBridge(bridgeUrl?: string, refreshAgy = true): Promise<MultiProviderBridgeResponse | null> {
   return bridgeFetch<MultiProviderBridgeResponse>(bridgeUrl, `/multi-provider-usage?refreshAgy=${refreshAgy ? '1' : '0'}`, undefined, 14_000);
+}
+
+export async function fetchProjectSignalsFromBridge(
+  bridgeUrl?: string,
+  options?: { force?: boolean }
+): Promise<ProjectSignalsBridgeResponse | null> {
+  const query = options?.force ? '?force=1' : '';
+  const res = await bridgeFetch<Partial<ProjectSignalsBridgeResponse>>(
+    bridgeUrl,
+    `/project-signals${query}`,
+    undefined,
+    LIVE_READ_TIMEOUT_MS
+  );
+  if (!res || !Array.isArray(res.projects)) return null;
+  return {
+    configuredCount: typeof res.configuredCount === 'number' ? res.configuredCount : res.projects.length,
+    projects: res.projects,
+  };
 }
 
 const locallyClearedFlags = new Map<string, number>();
