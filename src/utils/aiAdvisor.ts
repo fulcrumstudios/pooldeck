@@ -245,13 +245,225 @@ function readScreenshotUpdate(raw: Record<string, unknown> | null): ScreenshotPo
   };
 }
 
-export async function extractUsageFromScreenshot(options: { apiKey: string; file: File; model?: AdvisorModelId }): Promise<ScreenshotSyncResult> {
-  const base64 = await new Promise<string>((resolve, reject) => {
+export const SCREENSHOT_MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const SCREENSHOT_OPTIMIZE_THRESHOLD_BYTES = 2 * 1024 * 1024;
+export const SCREENSHOT_MAX_EDGE_PX = 2560;
+
+const SCREENSHOT_IMAGE_EXTENSIONS: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+};
+
+export interface PreparedScreenshot {
+  blob: Blob;
+  mimeType: string;
+  originalBytes: number;
+  encodedBytes: number;
+  wasResized: boolean;
+  wasReencoded: boolean;
+  width?: number;
+  height?: number;
+}
+
+interface ScreenshotCanvas {
+  draw: (bitmap: ImageBitmap, width: number, height: number) => void;
+  toBlob: (mimeType: string, quality?: number) => Promise<Blob | null>;
+}
+
+function resolveScreenshotMimeType(file: File): string | null {
+  const rawType = (file.type || '').trim().toLowerCase().split(';')[0];
+  if (rawType) {
+    if (!rawType.startsWith('image/') || rawType === 'image/svg+xml') return null;
+    return rawType;
+  }
+  const ext = file.name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
+  return ext ? (SCREENSHOT_IMAGE_EXTENSIONS[ext] ?? null) : null;
+}
+
+function createScreenshotCanvas(width: number, height: number): ScreenshotCanvas | null {
+  if (typeof OffscreenCanvas === 'function') {
+    try {
+      const canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        return {
+          draw: (bitmap, w, h) => {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(bitmap, 0, 0, w, h);
+          },
+          toBlob: async (mimeType, quality) => {
+            try {
+              return await canvas.convertToBlob({ type: mimeType, quality });
+            } catch {
+              return null;
+            }
+          },
+        };
+      }
+    } catch {
+      // Fall through to HTMLCanvasElement
+    }
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        return {
+          draw: (bitmap, w, h) => {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(bitmap, 0, 0, w, h);
+          },
+          toBlob: (mimeType, quality) =>
+            new Promise<Blob | null>((resolve) => {
+              try {
+                canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+              } catch {
+                resolve(null);
+              }
+            }),
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Validates MIME/size before upload and downscales only oversized screenshots while keeping tabular digits sharp. */
+export async function prepareScreenshotPayload(file: File, options?: { preserveOriginal?: boolean }): Promise<PreparedScreenshot> {
+  const mimeType = resolveScreenshotMimeType(file);
+  if (!mimeType) {
+    throw new Error('Please upload an image screenshot (PNG, JPEG, or WebP). Non-image files cannot be read.');
+  }
+  if (file.size <= 0) {
+    throw new Error('Screenshot file is empty.');
+  }
+  if (file.size > SCREENSHOT_MAX_FILE_BYTES) {
+    const sizeMiB = (file.size / (1024 * 1024)).toFixed(1);
+    throw new Error(`Screenshot is too large (${sizeMiB} MiB). Please upload an image under 20 MiB.`);
+  }
+
+  const fallback: PreparedScreenshot = {
+    blob: file,
+    mimeType,
+    originalBytes: file.size,
+    encodedBytes: file.size,
+    wasResized: false,
+    wasReencoded: false,
+  };
+  if (options?.preserveOriginal || typeof createImageBitmap !== 'function') {
+    return fallback;
+  }
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return fallback;
+  }
+
+  try {
+    const { width, height } = bitmap;
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return fallback;
+    }
+    const maxDim = Math.max(width, height);
+    const needsResize = maxDim > SCREENSHOT_MAX_EDGE_PX;
+    const needsOptimize = file.size > SCREENSHOT_OPTIMIZE_THRESHOLD_BYTES;
+    if (!needsResize && !needsOptimize) {
+      return { ...fallback, width, height };
+    }
+
+    const scale = needsResize ? SCREENSHOT_MAX_EDGE_PX / maxDim : 1;
+    const targetWidth = Math.max(1, Math.round(width * scale));
+    const targetHeight = Math.max(1, Math.round(height * scale));
+    const canvas = createScreenshotCanvas(targetWidth, targetHeight);
+    if (!canvas) {
+      return { ...fallback, width, height };
+    }
+
+    canvas.draw(bitmap, targetWidth, targetHeight);
+
+    const isLosslessInput = mimeType === 'image/png' || mimeType === 'image/bmp' || mimeType === 'image/gif';
+    const candidates: Blob[] = [];
+
+    // Keep downscaled lossless UI screenshots as PNG when compact enough so tiny 10-12px digits stay razor-sharp.
+    if (needsResize && isLosslessInput) {
+      const pngBlob = await canvas.toBlob('image/png');
+      if (pngBlob && pngBlob.size > 0) {
+        if (pngBlob.size <= SCREENSHOT_OPTIMIZE_THRESHOLD_BYTES && pngBlob.size <= file.size) {
+          return {
+            blob: pngBlob,
+            mimeType: pngBlob.type || 'image/png',
+            originalBytes: file.size,
+            encodedBytes: pngBlob.size,
+            wasResized: true,
+            wasReencoded: true,
+            width: targetWidth,
+            height: targetHeight,
+          };
+        }
+        candidates.push(pngBlob);
+      }
+    }
+
+    const webpBlob = await canvas.toBlob('image/webp', 0.92);
+    if (webpBlob && webpBlob.size > 0) candidates.push(webpBlob);
+
+    const webpSufficient = Boolean(
+      webpBlob && webpBlob.type === 'image/webp' && webpBlob.size > 0 && webpBlob.size <= SCREENSHOT_OPTIMIZE_THRESHOLD_BYTES,
+    );
+    if (!webpSufficient) {
+      const jpegBlob = await canvas.toBlob('image/jpeg', 0.92);
+      if (jpegBlob && jpegBlob.size > 0) candidates.push(jpegBlob);
+    }
+
+    const best = candidates.reduce<Blob | null>((smallest, item) => (!smallest || item.size < smallest.size ? item : smallest), null);
+    if (best && (best.size < file.size || (needsResize && best.size <= SCREENSHOT_OPTIMIZE_THRESHOLD_BYTES))) {
+      return {
+        blob: best,
+        mimeType: best.type || mimeType,
+        originalBytes: file.size,
+        encodedBytes: best.size,
+        wasResized: needsResize,
+        wasReencoded: true,
+        width: targetWidth,
+        height: targetHeight,
+      };
+    }
+    return { ...fallback, width, height };
+  } catch {
+    return fallback;
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+function readBlobAsBase64(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || '').split(',')[1] ?? '');
     reader.onerror = () => reject(new Error('Failed to read screenshot.'));
-    reader.readAsDataURL(options.file);
+    reader.readAsDataURL(blob);
   });
+}
+
+export async function extractUsageFromScreenshot(options: { apiKey: string; file: File; model?: AdvisorModelId; preserveOriginal?: boolean }): Promise<ScreenshotSyncResult> {
+  const prepared = await prepareScreenshotPayload(options.file, { preserveOriginal: options.preserveOriginal });
+  const base64 = await readBlobAsBase64(prepared.blob);
   const schema = {
     type: 'object',
     properties: {
@@ -266,7 +478,7 @@ export async function extractUsageFromScreenshot(options: { apiKey: string; file
     model: options.model ?? 'gemini-4-hydrogen',
     input: [
       { type: 'text', text: 'Extract exact Google AI subscription remaining % or credit balances from this screenshot. Map Antigravity Gemini -> antigravity, Antigravity Claude/GPT -> antigravity-partner, Gemini App -> gemini-app, Flow -> google-flow, Storage -> google-one-storage (GB). Return strictly JSON.' },
-      { type: 'image', data: base64, mime_type: options.file.type || 'image/png' },
+      { type: 'image', data: base64, mime_type: prepared.mimeType },
     ],
     jsonSchema: schema,
   });
