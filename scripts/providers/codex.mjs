@@ -30,11 +30,12 @@ export function isDateFolderBeforeCutoff(relSegments, cutoffMs) {
   return Number.isFinite(endMs) && endMs + ONE_DAY_MS < cutoffMs;
 }
 
-async function collectRecentJsonlFiles(dir, cutoffMs, relSegments = []) {
+async function collectRecentJsonlFiles(dir, cutoffMs, relSegments = [], onReadError) {
   let entries;
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    if (err?.code !== 'ENOENT') onReadError?.(err);
     return [];
   }
   const results = await Promise.all(
@@ -42,13 +43,14 @@ async function collectRecentJsonlFiles(dir, cutoffMs, relSegments = []) {
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
         const child = [...relSegments, ent.name];
-        return isDateFolderBeforeCutoff(child, cutoffMs) ? [] : collectRecentJsonlFiles(full, cutoffMs, child);
+        return isDateFolderBeforeCutoff(child, cutoffMs) ? [] : collectRecentJsonlFiles(full, cutoffMs, child, onReadError);
       }
       if (ent.isFile() && ent.name.endsWith('.jsonl')) {
         try {
           const st = await fs.stat(full);
           return st.mtimeMs >= cutoffMs ? [{ full, mtimeMs: st.mtimeMs, size: st.size }] : [];
-        } catch {
+        } catch (err) {
+          if (err?.code !== 'ENOENT') onReadError?.(err);
           return [];
         }
       }
@@ -127,8 +129,8 @@ export function normalizeCodexObservation(rawObs, nowMs = Date.now()) {
   };
 }
 
-export async function readCodexTelemetry({ codexHome = path.join(os.homedir(), '.codex'), nowMs = Date.now() } = {}) {
-  const files = await collectRecentJsonlFiles(path.join(codexHome, 'sessions'), nowMs - MAX_AGE_MS);
+export async function readCodexTelemetry({ codexHome = path.join(os.homedir(), '.codex'), nowMs = Date.now(), onReadError } = {}) {
+  const files = await collectRecentJsonlFiles(path.join(codexHome, 'sessions'), nowMs - MAX_AGE_MS, [], onReadError);
   if (files.length === 0) return { available: false, reason: 'No recent ~/.codex/sessions rollout logs found.' };
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
@@ -136,7 +138,7 @@ export async function readCodexTelemetry({ codexHome = path.join(os.homedir(), '
   for (const f of files.slice(0, MAX_FILES_TO_SCAN)) {
     // The most recently written log need not hold the newest reading, but no reading is newer than its file.
     if (best && f.mtimeMs <= best.observedAtMs) break;
-    const obs = await rolloutParseCache.parse(f, (tail) => extractLatestCodexRateLimitsFromText(tail, f.mtimeMs));
+    const obs = await rolloutParseCache.parse(f, (tail) => extractLatestCodexRateLimitsFromText(tail, f.mtimeMs), onReadError);
     if (obs && (!best || obs.observedAtMs > best.observedAtMs)) best = obs;
   }
   return (best && normalizeCodexObservation(best, nowMs)) || { available: false, reason: 'No rate_limits events found in recent Codex sessions.' };

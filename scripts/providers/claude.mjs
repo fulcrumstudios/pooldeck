@@ -98,12 +98,13 @@ export function aggregateClaudeSessions(sessionRecords, nowMs = Date.now()) {
   };
 }
 
-export async function readClaudeTelemetry({ claudeHome = path.join(os.homedir(), '.claude'), nowMs = Date.now() } = {}) {
+export async function readClaudeTelemetry({ claudeHome = path.join(os.homedir(), '.claude'), nowMs = Date.now(), onReadError } = {}) {
   const projectsDir = path.join(claudeHome, 'projects');
   let projectDirs;
   try {
     projectDirs = await fs.readdir(projectsDir, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    if (err?.code !== 'ENOENT') onReadError?.(err);
     return { available: false, provider: 'anthropic', poolId: 'claude-code', subscriptionQuotaKnown: false, reason: 'No ~/.claude/projects directory found.' };
   }
 
@@ -119,13 +120,15 @@ export async function readClaudeTelemetry({ claudeHome = path.join(os.homedir(),
             try {
               const st = await fs.stat(full);
               return st.mtimeMs >= cutoffMs ? { full, mtimeMs: st.mtimeMs, size: st.size, fallbackSid: e.name.slice(0, -6) } : null;
-            } catch {
+            } catch (err) {
+              if (err?.code !== 'ENOENT') onReadError?.(err);
               return null;
             }
           })
         );
         return stats.filter(Boolean);
-      } catch {
+      } catch (err) {
+        if (err?.code !== 'ENOENT') onReadError?.(err);
         return [];
       }
     })
@@ -136,7 +139,7 @@ export async function readClaudeTelemetry({ claudeHome = path.join(os.homedir(),
 
   const parsedList = await Promise.all(
     files.slice(0, MAX_FILES_TO_SCAN).map((f) =>
-      sessionParseCache.parse(f, (tail) => extractClaudeCostStatesFromText(tail, f.fallbackSid, f.mtimeMs))
+      sessionParseCache.parse(f, (tail) => extractClaudeCostStatesFromText(tail, f.fallbackSid, f.mtimeMs), onReadError)
     )
   );
 

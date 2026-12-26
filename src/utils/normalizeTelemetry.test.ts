@@ -489,3 +489,437 @@ describe('collectMultiProviderTelemetry persistence deduplication (PD-04)', () =
     expect(second.updatedAt).not.toBe(first.updatedAt);
   });
 });
+
+interface ProviderFsOps {
+  codexRootReaddir: number;
+  claudeRootReaddir: number;
+  codexReaddir: number;
+  claudeReaddir: number;
+  codexStat: number;
+  claudeStat: number;
+  reset: () => void;
+}
+
+function spyOnProviderFsOps(codexHome: string, claudeHome: string): ProviderFsOps {
+  const codexRoot = path.resolve(codexHome).toLowerCase();
+  const claudeRoot = path.resolve(claudeHome).toLowerCase();
+  const codexSessions = path.resolve(codexHome, 'sessions').toLowerCase();
+  const claudeProjects = path.resolve(claudeHome, 'projects').toLowerCase();
+
+  const ops: ProviderFsOps = {
+    codexRootReaddir: 0,
+    claudeRootReaddir: 0,
+    codexReaddir: 0,
+    claudeReaddir: 0,
+    codexStat: 0,
+    claudeStat: 0,
+    reset() {
+      ops.codexRootReaddir = 0;
+      ops.claudeRootReaddir = 0;
+      ops.codexReaddir = 0;
+      ops.claudeReaddir = 0;
+      ops.codexStat = 0;
+      ops.claudeStat = 0;
+    },
+  };
+
+  const isInside = (target: string, root: string) => target === root || target.startsWith(`${root}${path.sep}`);
+  const origReaddir = fs.readdir.bind(fs);
+  const origStat = fs.stat.bind(fs);
+
+  vi.spyOn(fs, 'readdir').mockImplementation(((p: Parameters<typeof fs.readdir>[0], ...rest: unknown[]) => {
+    const norm = path.resolve(String(p)).toLowerCase();
+    if (norm === codexSessions) ops.codexRootReaddir += 1;
+    if (norm === claudeProjects) ops.claudeRootReaddir += 1;
+    if (isInside(norm, codexRoot)) ops.codexReaddir += 1;
+    if (isInside(norm, claudeRoot)) ops.claudeReaddir += 1;
+    return (origReaddir as (...args: unknown[]) => ReturnType<typeof fs.readdir>)(p, ...rest);
+  }) as typeof fs.readdir);
+
+  vi.spyOn(fs, 'stat').mockImplementation(((p: Parameters<typeof fs.stat>[0], ...rest: unknown[]) => {
+    const norm = path.resolve(String(p)).toLowerCase();
+    if (isInside(norm, codexRoot)) ops.codexStat += 1;
+    if (isInside(norm, claudeRoot)) ops.claudeStat += 1;
+    return (origStat as (...args: unknown[]) => ReturnType<typeof fs.stat>)(p, ...rest);
+  }) as typeof fs.stat);
+
+  return ops;
+}
+
+describe('collectMultiProviderTelemetry local provider cache & deduplication (PD-03)', () => {
+  let tmpDir: string;
+  let stateFile: string;
+  let codexHome: string;
+  let claudeHome: string;
+  let prevStateFile: string | undefined;
+  let prevDisableAgy: string | undefined;
+  let prevDisableLocal: string | undefined;
+
+  const BASE_MS = Date.parse('2026-12-20T12:00:00.000Z');
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: BASE_MS });
+    spawnStaticCliMock.mockReset();
+
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-pd03-'));
+    stateFile = path.join(tmpDir, 'live-state.json');
+    codexHome = path.join(tmpDir, 'codex');
+    claudeHome = path.join(tmpDir, 'claude');
+
+    prevStateFile = process.env.POOLDECK_STATE_FILE;
+    prevDisableAgy = process.env.POOLDECK_DISABLE_LIVE_AGY;
+    prevDisableLocal = process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS;
+    process.env.POOLDECK_STATE_FILE = stateFile;
+    process.env.POOLDECK_DISABLE_LIVE_AGY = '1';
+    delete process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS;
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    if (prevStateFile === undefined) delete process.env.POOLDECK_STATE_FILE;
+    else process.env.POOLDECK_STATE_FILE = prevStateFile;
+    if (prevDisableAgy === undefined) delete process.env.POOLDECK_DISABLE_LIVE_AGY;
+    else process.env.POOLDECK_DISABLE_LIVE_AGY = prevDisableAgy;
+    if (prevDisableLocal === undefined) delete process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS;
+    else process.env.POOLDECK_DISABLE_LOCAL_PROVIDERS = prevDisableLocal;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function seedCodex(
+    home: string,
+    usedPct: number,
+    observedAtMs: number,
+    fileName = 'rollout-a.jsonl',
+    primaryResetOffsetMs = 10 * 3600_000
+  ) {
+    const dayDir = path.join(home, 'sessions', ...dateSegments(new Date(observedAtMs)));
+    await fs.mkdir(dayDir, { recursive: true });
+    const file = path.join(dayDir, fileName);
+    const primaryReset = Math.floor((observedAtMs + primaryResetOffsetMs) / 1000);
+    const weeklyReset = Math.floor((observedAtMs + 5 * 86400_000) / 1000);
+    await fs.writeFile(file, `${codexLine(usedPct, new Date(observedAtMs).toISOString(), primaryReset, weeklyReset)}\n`, 'utf8');
+    await fs.utimes(file, new Date(observedAtMs), new Date(observedAtMs));
+    return file;
+  }
+
+  async function seedClaude(home: string, usd: number, startMs: number, sessionId = 'sess-1', fileName = `${sessionId}.jsonl`) {
+    const projDir = path.join(home, 'projects', 'demo-project');
+    await fs.mkdir(projDir, { recursive: true });
+    const file = path.join(projDir, fileName);
+    const line = JSON.stringify({
+      type: 'cost-state',
+      sessionId,
+      totalCostUSD: usd,
+      startTime: startMs,
+      totalDuration: 60_000,
+      modelUsage: { 'claude-opus-5-5': { inputTokens: 200 } },
+    });
+    await fs.writeFile(file, `${line}\n`, 'utf8');
+    await fs.utimes(file, new Date(startMs + 60_000), new Date(startMs + 60_000));
+    return file;
+  }
+
+  it('performs only 1 Codex and 1 Claude scan across 10 sequential calls within TTL, then refreshes after expiry', async () => {
+    const codexFile = await seedCodex(codexHome, 30, BASE_MS - 60_000);
+    const claudeFile = await seedClaude(claudeHome, 2.0, BASE_MS - 120_000);
+
+    const { collectMultiProviderTelemetry, LOCAL_PROVIDER_TTL_MS } = await loadNormalize();
+    const ops = spyOnProviderFsOps(codexHome, claudeHome);
+
+    for (let i = 0; i < 10; i += 1) {
+      vi.setSystemTime(BASE_MS + i * 500);
+      const res = await collectMultiProviderTelemetry({ refreshAgy: false, persist: true, codexHome, claudeHome });
+      expect(res.codex?.primaryRemainingPct).toBe(70);
+      expect(res.claude?.observedApiActivityUsd7d).toBe(2.0);
+    }
+
+    expect(ops.codexRootReaddir).toBe(1);
+    expect(ops.claudeRootReaddir).toBe(1);
+    expect(ops.codexStat).toBe(1);
+    expect(ops.claudeStat).toBe(1);
+
+    // Append newer readings while still inside TTL -> still served from cache.
+    const withinTtlMs = BASE_MS + LOCAL_PROVIDER_TTL_MS - 1_000;
+    vi.setSystemTime(withinTtlMs);
+    await fs.appendFile(
+      codexFile,
+      `${codexLine(60, new Date(withinTtlMs).toISOString(), Math.floor((withinTtlMs + 10 * 3600_000) / 1000), Math.floor((withinTtlMs + 5 * 86400_000) / 1000))}\n`,
+      'utf8'
+    );
+    await fs.utimes(codexFile, new Date(withinTtlMs), new Date(withinTtlMs));
+    await fs.appendFile(
+      claudeFile,
+      `${JSON.stringify({ type: 'cost-state', sessionId: 'sess-1', totalCostUSD: 4.5, startTime: BASE_MS - 120_000, totalDuration: 150_000 })}\n`,
+      'utf8'
+    );
+    await fs.utimes(claudeFile, new Date(withinTtlMs), new Date(withinTtlMs));
+
+    const stillCached = await collectMultiProviderTelemetry({ refreshAgy: false, persist: true, codexHome, claudeHome });
+    expect(stillCached.codex?.primaryRemainingPct).toBe(70);
+    expect(stillCached.claude?.observedApiActivityUsd7d).toBe(2.0);
+    expect(ops.codexRootReaddir).toBe(1);
+    expect(ops.claudeRootReaddir).toBe(1);
+
+    // Once TTL expires, the next call rescans once and picks up the newly appended readings.
+    vi.setSystemTime(BASE_MS + LOCAL_PROVIDER_TTL_MS);
+    const refreshed = await collectMultiProviderTelemetry({ refreshAgy: false, persist: true, codexHome, claudeHome });
+    expect(refreshed.codex?.primaryRemainingPct).toBe(40);
+    expect(refreshed.claude?.observedApiActivityUsd7d).toBe(4.5);
+    expect(ops.codexRootReaddir).toBe(2);
+    expect(ops.claudeRootReaddir).toBe(2);
+  });
+
+  it('deduplicates concurrent Promise.all calls to 1 in-flight scan per provider and isolates cached objects', async () => {
+    await seedCodex(codexHome, 25, BASE_MS - 60_000);
+    await seedClaude(claudeHome, 3.5, BASE_MS - 120_000);
+
+    const { collectMultiProviderTelemetry } = await loadNormalize();
+    const codexSessions = path.resolve(codexHome, 'sessions').toLowerCase();
+    const claudeProjects = path.resolve(claudeHome, 'projects').toLowerCase();
+    const origReaddir = fs.readdir.bind(fs);
+
+    let codexScans = 0;
+    let claudeScans = 0;
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+
+    vi.spyOn(fs, 'readdir').mockImplementation((async (p: Parameters<typeof fs.readdir>[0], ...rest: unknown[]) => {
+      const norm = path.resolve(String(p)).toLowerCase();
+      if (norm === codexSessions) {
+        codexScans += 1;
+        await gate;
+      } else if (norm === claudeProjects) {
+        claudeScans += 1;
+        await gate;
+      }
+      return (origReaddir as (...args: unknown[]) => ReturnType<typeof fs.readdir>)(p, ...rest);
+    }) as typeof fs.readdir);
+
+    const callsPromise = Promise.all(
+      Array.from({ length: 8 }, () => collectMultiProviderTelemetry({ refreshAgy: false, persist: true, codexHome, claudeHome }))
+    );
+
+    // Yield microtasks so all 8 calls enter collectMultiProviderTelemetry before the first scan completes.
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseGate();
+
+    const results = await callsPromise;
+    expect(codexScans).toBe(1);
+    expect(claudeScans).toBe(1);
+    for (const r of results) {
+      expect(r.codex?.primaryRemainingPct).toBe(75);
+      expect(r.claude?.observedApiActivityUsd7d).toBe(3.5);
+    }
+
+    // Mutating one caller's returned object/array must not corrupt the cached entry.
+    results[0].codex.primaryRemainingPct = 0;
+    results[0].claude.modelsObserved.push('mutated-model');
+    const next = await collectMultiProviderTelemetry({ refreshAgy: false, persist: false, codexHome, claudeHome });
+    expect(next.codex?.primaryRemainingPct).toBe(75);
+    expect(next.claude?.modelsObserved).not.toContain('mutated-model');
+    expect(codexScans).toBe(1);
+    expect(claudeScans).toBe(1);
+  });
+
+  it('bypasses local provider caches on forceLocal, force, and resetLocalProviderCaches', async () => {
+    const codexFile = await seedCodex(codexHome, 20, BASE_MS - 60_000);
+    const claudeFile = await seedClaude(claudeHome, 1.0, BASE_MS - 120_000);
+
+    const { collectMultiProviderTelemetry, resetLocalProviderCaches } = await loadNormalize();
+    const ops = spyOnProviderFsOps(codexHome, claudeHome);
+
+    const initial = await collectMultiProviderTelemetry({ refreshAgy: false, persist: true, codexHome, claudeHome });
+    expect(initial.codex?.primaryRemainingPct).toBe(80);
+    expect(initial.claude?.observedApiActivityUsd7d).toBe(1.0);
+    expect(ops.codexRootReaddir).toBe(1);
+    expect(ops.claudeRootReaddir).toBe(1);
+
+    // Append within TTL and bypass via forceLocal: true
+    const t1 = BASE_MS + 1_000;
+    vi.setSystemTime(t1);
+    await fs.appendFile(
+      codexFile,
+      `${codexLine(50, new Date(t1).toISOString(), Math.floor((t1 + 10 * 3600_000) / 1000), Math.floor((t1 + 5 * 86400_000) / 1000))}\n`,
+      'utf8'
+    );
+    await fs.utimes(codexFile, new Date(t1), new Date(t1));
+    await fs.appendFile(
+      claudeFile,
+      `${JSON.stringify({ type: 'cost-state', sessionId: 'sess-1', totalCostUSD: 3.25, startTime: BASE_MS - 120_000, totalDuration: 150_000 })}\n`,
+      'utf8'
+    );
+    await fs.utimes(claudeFile, new Date(t1), new Date(t1));
+
+    const forcedLocal = await collectMultiProviderTelemetry({
+      refreshAgy: false,
+      forceLocal: true,
+      persist: true,
+      codexHome,
+      claudeHome,
+    });
+    expect(forcedLocal.codex?.primaryRemainingPct).toBe(50);
+    expect(forcedLocal.claude?.observedApiActivityUsd7d).toBe(3.25);
+    expect(ops.codexRootReaddir).toBe(2);
+    expect(ops.claudeRootReaddir).toBe(2);
+
+    // Append again within TTL and bypass via force: true
+    const t2 = BASE_MS + 2_000;
+    vi.setSystemTime(t2);
+    await fs.appendFile(
+      codexFile,
+      `${codexLine(75, new Date(t2).toISOString(), Math.floor((t2 + 10 * 3600_000) / 1000), Math.floor((t2 + 5 * 86400_000) / 1000))}\n`,
+      'utf8'
+    );
+    await fs.utimes(codexFile, new Date(t2), new Date(t2));
+    await fs.appendFile(
+      claudeFile,
+      `${JSON.stringify({ type: 'cost-state', sessionId: 'sess-1', totalCostUSD: 6.0, startTime: BASE_MS - 120_000, totalDuration: 160_000 })}\n`,
+      'utf8'
+    );
+    await fs.utimes(claudeFile, new Date(t2), new Date(t2));
+
+    const forcedAll = await collectMultiProviderTelemetry({
+      refreshAgy: false,
+      force: true,
+      persist: true,
+      codexHome,
+      claudeHome,
+    });
+    expect(forcedAll.codex?.primaryRemainingPct).toBe(25);
+    expect(forcedAll.claude?.observedApiActivityUsd7d).toBe(6.0);
+    expect(ops.codexRootReaddir).toBe(3);
+    expect(ops.claudeRootReaddir).toBe(3);
+
+    // resetLocalProviderCaches clears entries so the next normal call rescans.
+    resetLocalProviderCaches();
+    await collectMultiProviderTelemetry({ refreshAgy: false, persist: false, codexHome, claudeHome });
+    expect(ops.codexRootReaddir).toBe(4);
+    expect(ops.claudeRootReaddir).toBe(4);
+  });
+
+  it('never caches transient EBUSY errors on open or readdir, including degraded partial reads', async () => {
+    const olderCodex = await seedCodex(codexHome, 60, BASE_MS - 120_000, 'rollout-older.jsonl');
+    const newerCodex = await seedCodex(codexHome, 10, BASE_MS - 30_000, 'rollout-newer.jsonl');
+    const claude1 = await seedClaude(claudeHome, 1.5, BASE_MS - 120_000, 'sess-1');
+    const claude2 = await seedClaude(claudeHome, 2.5, BASE_MS - 90_000, 'sess-2');
+    expect(olderCodex).toBeTruthy();
+    expect(claude1).toBeTruthy();
+
+    const { collectMultiProviderTelemetry, resetLocalProviderCaches } = await loadNormalize();
+
+    // 1. Degraded partial reads: EBUSY on the newer Codex file & one of two Claude files.
+    const origOpen = fs.open.bind(fs);
+    const newerNorm = path.resolve(newerCodex).toLowerCase();
+    const claude2Norm = path.resolve(claude2).toLowerCase();
+    let failedNewerCodex = false;
+    let failedClaude2 = false;
+
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(((p: Parameters<typeof fs.open>[0], ...rest: unknown[]) => {
+      const norm = path.resolve(String(p)).toLowerCase();
+      if (norm === newerNorm && !failedNewerCodex) {
+        failedNewerCodex = true;
+        return Promise.reject(Object.assign(new Error('locked'), { code: 'EBUSY' }));
+      }
+      if (norm === claude2Norm && !failedClaude2) {
+        failedClaude2 = true;
+        return Promise.reject(Object.assign(new Error('locked'), { code: 'EBUSY' }));
+      }
+      return (origOpen as (...args: unknown[]) => ReturnType<typeof fs.open>)(p, ...rest);
+    }) as typeof fs.open);
+
+    const degraded = await collectMultiProviderTelemetry({ refreshAgy: false, persist: false, codexHome, claudeHome });
+    expect(degraded.codex?.available).toBe(true);
+    expect(degraded.codex?.primaryRemainingPct).toBe(40); // fell back to older file
+    expect(degraded.claude?.available).toBe(true);
+    expect(degraded.claude?.observedApiActivityUsd7d).toBe(1.5); // missed locked second file
+
+    // Immediate retry (+0 ms) MUST NOT serve the cached degraded values.
+    const recovered = await collectMultiProviderTelemetry({ refreshAgy: false, persist: false, codexHome, claudeHome });
+    expect(recovered.codex?.primaryRemainingPct).toBe(90);
+    expect(recovered.claude?.observedApiActivityUsd7d).toBe(4.0);
+    openSpy.mockRestore();
+
+    // 2. Single-file Codex EBUSY (available: false) & Claude readdir EBUSY (available: false) are also never cached.
+    resetLocalProviderCaches();
+    const codexSingleHome = path.join(tmpDir, 'codex-single');
+    const singleFile = await seedCodex(codexSingleHome, 30, BASE_MS - 30_000, 'rollout-only.jsonl');
+    const singleNorm = path.resolve(singleFile).toLowerCase();
+    let failedSingle = false;
+    vi.spyOn(fs, 'open').mockImplementation(((p: Parameters<typeof fs.open>[0], ...rest: unknown[]) => {
+      if (path.resolve(String(p)).toLowerCase() === singleNorm && !failedSingle) {
+        failedSingle = true;
+        return Promise.reject(Object.assign(new Error('locked'), { code: 'EBUSY' }));
+      }
+      return (origOpen as (...args: unknown[]) => ReturnType<typeof fs.open>)(p, ...rest);
+    }) as typeof fs.open);
+
+    const origReaddir = fs.readdir.bind(fs);
+    const claudeProjectsNorm = path.resolve(claudeHome, 'projects').toLowerCase();
+    let failedClaudeDir = false;
+    vi.spyOn(fs, 'readdir').mockImplementation(((p: Parameters<typeof fs.readdir>[0], ...rest: unknown[]) => {
+      if (path.resolve(String(p)).toLowerCase() === claudeProjectsNorm && !failedClaudeDir) {
+        failedClaudeDir = true;
+        return Promise.reject(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+      }
+      return (origReaddir as (...args: unknown[]) => ReturnType<typeof fs.readdir>)(p, ...rest);
+    }) as typeof fs.readdir);
+
+    const unavailable = await collectMultiProviderTelemetry({
+      refreshAgy: false,
+      persist: false,
+      codexHome: codexSingleHome,
+      claudeHome,
+    });
+    expect(unavailable.codex?.available).toBe(false);
+    expect(unavailable.claude?.available).toBe(false);
+
+    const immediateRetry = await collectMultiProviderTelemetry({
+      refreshAgy: false,
+      persist: false,
+      codexHome: codexSingleHome,
+      claudeHome,
+    });
+    expect(immediateRetry.codex?.available).toBe(true);
+    expect(immediateRetry.codex?.primaryRemainingPct).toBe(70);
+    expect(immediateRetry.claude?.available).toBe(true);
+    expect(immediateRetry.claude?.observedApiActivityUsd7d).toBe(4.0);
+  });
+
+  it('keys caches per home directory and invalidates early when a quota reset boundary passes', async () => {
+    const codexHomeB = path.join(tmpDir, 'codex-b');
+    const claudeHomeB = path.join(tmpDir, 'claude-b');
+    // Primary reset 4s after BASE_MS (inside the 10s TTL).
+    await seedCodex(codexHome, 60, BASE_MS - 1_000, 'rollout-a.jsonl', 5_000);
+    await seedCodex(codexHomeB, 15, BASE_MS - 1_000, 'rollout-b.jsonl', 10 * 3600_000);
+    await seedClaude(claudeHome, 1.25, BASE_MS - 120_000, 'sess-a');
+    await seedClaude(claudeHomeB, 7.75, BASE_MS - 120_000, 'sess-b');
+
+    const { collectMultiProviderTelemetry } = await loadNormalize();
+
+    const firstA = await collectMultiProviderTelemetry({ refreshAgy: false, persist: false, codexHome, claudeHome });
+    const firstB = await collectMultiProviderTelemetry({
+      refreshAgy: false,
+      persist: false,
+      codexHome: codexHomeB,
+      claudeHome: claudeHomeB,
+    });
+
+    expect(firstA.codex?.primaryRemainingPct).toBe(40);
+    expect(firstA.codex?.freshnessState).toBe('live');
+    expect(firstA.claude?.observedApiActivityUsd7d).toBe(1.25);
+
+    expect(firstB.codex?.primaryRemainingPct).toBe(85);
+    expect(firstB.claude?.observedApiActivityUsd7d).toBe(7.75);
+
+    // Advance 5s (within 10s TTL, but past codexHome's exactPrimaryResetAt at BASE_MS + 4_000).
+    vi.setSystemTime(BASE_MS + 5_000);
+    const afterReset = await collectMultiProviderTelemetry({ refreshAgy: false, persist: false, codexHome, claudeHome });
+    expect(afterReset.codex?.primaryRemainingPct).toBe(100);
+    expect(afterReset.codex?.freshnessState).toBe('reset_expected');
+    expect(afterReset.codex?.exactPrimaryResetAt).toBeNull();
+  });
+});
