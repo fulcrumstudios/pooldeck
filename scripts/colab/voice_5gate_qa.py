@@ -428,7 +428,10 @@ def maybe_unassign_colab(enabled: bool) -> bool:
 
         runtime.unassign()
         return True
-    except Exception:
+    except ImportError:
+        return False
+    except Exception as err:
+        print(f"WARN: [colab] Failed to auto-unassign runtime: {err}", file=sys.stderr)
         return False
 
 
@@ -446,34 +449,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--auto-unassign", action="store_true", help="Disconnect Colab runtime on exit")
     args = parser.parse_args(argv)
 
-    outdir = Path(args.outdir).expanduser()
-    outdir.mkdir(parents=True, exist_ok=True)
-    gpu_tier, gpu_name = detect_gpu_tier()
-
-    clips = load_clips_from_args(
-        Path(args.manifest).expanduser() if args.manifest else None,
-        Path(args.audio_dir).expanduser() if args.audio_dir else None,
-        args.variant,
-    )
-    if args.limit > 0:
-        clips = clips[: args.limit]
-    if not clips:
-        print("ERROR: No audio clips found from --manifest or --audio-dir.", file=sys.stderr)
-        return 2
-
-    t0 = time.perf_counter()
-    whisper = None
-    if not args.no_whisper:
-        try:
-            from faster_whisper import WhisperModel  # type: ignore
-
-            device = "cuda" if gpu_tier != "CPU" else "cpu"
-            whisper = WhisperModel(args.whisper_model, device=device, compute_type="float16" if device == "cuda" else "int8")
-        except ImportError:
-            print("WARN: faster-whisper not installed; running Gates 1, 4, 5 only (pass --no-whisper to silence).", file=sys.stderr)
-
-    results: list[dict[str, Any]] = []
     try:
+        outdir = Path(args.outdir).expanduser()
+        outdir.mkdir(parents=True, exist_ok=True)
+        gpu_tier, gpu_name = detect_gpu_tier()
+
+        clips = load_clips_from_args(
+            Path(args.manifest).expanduser() if args.manifest else None,
+            Path(args.audio_dir).expanduser() if args.audio_dir else None,
+            args.variant,
+        )
+        if args.limit > 0:
+            clips = clips[: args.limit]
+        if not clips:
+            print("ERROR: No audio clips found from --manifest or --audio-dir.", file=sys.stderr)
+            return 2
+
+        t0 = time.perf_counter()
+        whisper = None
+        if not args.no_whisper:
+            try:
+                from faster_whisper import WhisperModel  # type: ignore
+
+                device = "cuda" if gpu_tier != "CPU" else "cpu"
+                whisper = WhisperModel(args.whisper_model, device=device, compute_type="float16" if device == "cuda" else "int8")
+            except ImportError:
+                print("WARN: faster-whisper not installed; running Gates 1, 4, 5 only (pass --no-whisper to silence).", file=sys.stderr)
+
+        results: list[dict[str, Any]] = []
         for clip in clips:
             apath = Path(clip["audioPath"])
             if not apath.exists():
