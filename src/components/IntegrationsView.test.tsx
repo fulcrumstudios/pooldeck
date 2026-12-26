@@ -4,6 +4,7 @@ import { buildFreshState } from '../data/plans';
 import type { SessionAwareness } from '../hooks/useSessionAwareness';
 import { useDashboardStore } from '../store/useDashboardStore';
 import { computeCreditSummary } from '../utils/creditLedger';
+import { setSessionGeminiApiKey } from '../utils/geminiClient';
 import { signOutGoogleSession } from '../utils/googleOAuth';
 import { exportDashboardJson } from '../utils/importers';
 import { DEFAULT_AGY_BRIDGE_URL } from '../utils/localBridge';
@@ -34,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  setSessionGeminiApiKey('');
   act(signOutGoogleSession);
   delete window.google;
 });
@@ -92,6 +94,70 @@ describe('files', () => {
     pick('Restore Backup', '{"hello":"world"}');
     await nextMessage(/missing required PoolDeck schema fields/);
     expect(store().pools).toBe(before);
+  });
+
+  it('disables Screenshot OCR while in flight and blocks overlapping Vision API calls', async () => {
+    setSessionGeminiApiKey('test-gemini-key');
+    let resolveVision!: (resp: Response) => void;
+    const visionFetch = vi.fn(() => new Promise<Response>((resolve) => { resolveVision = resolve; }));
+    vi.stubGlobal('fetch', visionFetch);
+
+    show();
+    const firstFile = new File(['png-1'], 'usage-1.png', { type: 'image/png' });
+    const secondFile = new File(['png-2'], 'usage-2.png', { type: 'image/png' });
+
+    const initialInput = screen.getByLabelText('Screenshot OCR');
+    expect(initialInput).not.toBeDisabled();
+
+    // First upload + immediate same-tick duplicate before React flushes disabled state.
+    fireEvent.change(initialInput, { target: { files: [firstFile] } });
+    fireEvent.change(initialInput, { target: { files: [secondFile] } });
+
+    const readingInput = await screen.findByLabelText('Reading...');
+    expect(readingInput).toBeDisabled();
+    await waitFor(() => expect(visionFetch).toHaveBeenCalledTimes(1));
+
+    // Another upload attempt while the button says "Reading..." must also be ignored.
+    fireEvent.change(readingInput, { target: { files: [secondFile] } });
+    await act(async () => {});
+    expect(visionFetch).toHaveBeenCalledTimes(1);
+
+    resolveVision(
+      Response.json({
+        output_text: JSON.stringify({
+          detectedScreen: 'Antigravity Quota',
+          summary: 'Antigravity 72% remaining',
+          updates: [{ poolId: 'antigravity', primaryRemainingPct: 72 }],
+        }),
+      }),
+    );
+
+    const undo = await nextMessage(/Screenshot synced: Antigravity 72% remaining/);
+    expect(screen.getByLabelText('Screenshot OCR')).not.toBeDisabled();
+    expect(store().pools.antigravity.primaryRemainingPct).toBe(72);
+    expect(visionFetch).toHaveBeenCalledTimes(1);
+
+    undo();
+    expect(store().pools.antigravity.primaryRemainingPct).not.toBe(72);
+  });
+
+  it('rejects non-image and >20 MiB screenshot uploads locally with zero Vision API calls', async () => {
+    setSessionGeminiApiKey('test-gemini-key');
+    const visionFetch = vi.fn();
+    vi.stubGlobal('fetch', visionFetch);
+    show();
+
+    const pdfFile = new File(['%PDF-1.7'], 'invoice.pdf', { type: 'application/pdf' });
+    fireEvent.change(screen.getByLabelText('Screenshot OCR'), { target: { files: [pdfFile] } });
+    await nextMessage(/upload an image screenshot/i);
+    expect(visionFetch).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Screenshot OCR')).not.toBeDisabled();
+
+    const hugeFile = new File([new Uint8Array(21 * 1024 * 1024)], 'huge.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText('Screenshot OCR'), { target: { files: [hugeFile] } });
+    await nextMessage(/too large.*20 MiB/i);
+    expect(visionFetch).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Screenshot OCR')).not.toBeDisabled();
   });
 });
 

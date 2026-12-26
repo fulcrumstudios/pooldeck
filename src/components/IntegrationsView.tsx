@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Cloud, Download, RefreshCw, Terminal, Upload } from 'lucide-react';
 import type { SessionAwareness } from '../hooks/useSessionAwareness';
 import { syncWithBridge } from '../store/bridgeSync';
@@ -32,18 +32,22 @@ const CLOUD_SYNC_NEWS: Record<CloudSyncResult['direction'], string> = {
 };
 
 /** Clears itself after each pick, so that choosing the same file again works too. */
-function FileButton({ label, accept, onPick }: { label: string; accept: string; onPick: (file: File) => void }) {
+function FileButton({ label, accept, disabled = false, onPick }: { label: string; accept: string; disabled?: boolean; onPick: (file: File) => void }) {
   return (
-    <label className={`${BUTTON} focus-within:border-blue-500`}>
+    <label
+      aria-disabled={disabled || undefined}
+      className={`${BUTTON} focus-within:border-blue-500 ${disabled ? 'opacity-50 pointer-events-none cursor-not-allowed' : ''}`}
+    >
       <Upload className="h-3.5 w-3.5" /> {label}
       <input
         type="file"
         accept={accept}
+        disabled={disabled}
         className="sr-only"
         onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
-          if (file) onPick(file);
+          if (!disabled && file) onPick(file);
         }}
       />
     </label>
@@ -66,16 +70,17 @@ export function IntegrationsView({ sessions, onOpenGeminiAudit, onOpenPhoneSync,
   const [oauthClient, setOauthClient] = useState(actions.googleLiveSync.oauthClientId);
   const [gcpProject, setGcpProject] = useState(actions.googleLiveSync.gcpProjectId);
   const [busy, setBusy] = useState<'bridge' | 'google' | 'screenshot' | null>(null);
+  const screenshotInFlightRef = useRef(false);
 
   /** Runs something that can fail, and tells the user why when it does. */
   const run = async (task: typeof busy, work: () => Promise<void> | void) => {
-    setBusy(task);
+    if (task) setBusy(task);
     try {
       await work();
     } catch (e) {
       onNotify(e instanceof Error ? e.message : 'That did not work. Please try again.');
     } finally {
-      setBusy(null);
+      if (task) setBusy((current) => (current === task ? null : current));
     }
   };
 
@@ -123,14 +128,24 @@ export function IntegrationsView({ sessions, onOpenGeminiAudit, onOpenPhoneSync,
       onNotify('Applied pasted Antigravity usage!', undo);
     });
 
-  const readScreenshot = (file: File) =>
-    run('screenshot', async () => {
-      const { extractUsageFromScreenshot } = await import('../utils/aiAdvisor');
-      const result = await extractUsageFromScreenshot({ apiKey: getSessionGeminiApiKey() || actions.advisorConfig.savedApiKey, file });
-      const undo = undoPoint();
-      actions.applyScreenshotSync(result);
-      onNotify(`Screenshot synced: ${result.summary}`, undo);
+  const readScreenshot = (file: File) => {
+    if (screenshotInFlightRef.current || busy === 'screenshot') return Promise.resolve();
+    screenshotInFlightRef.current = true;
+    return run('screenshot', async () => {
+      try {
+        const { extractUsageFromScreenshot } = await import('../utils/aiAdvisor');
+        const result = await extractUsageFromScreenshot({
+          apiKey: getSessionGeminiApiKey() || useDashboardStore.getState().advisorConfig.savedApiKey,
+          file,
+        });
+        const undo = undoPoint();
+        actions.applyScreenshotSync(result);
+        onNotify(`Screenshot synced: ${result.summary}`, undo);
+      } finally {
+        screenshotInFlightRef.current = false;
+      }
     });
+  };
 
   const importCsv = (file: File) =>
     run(null, async () => {
@@ -186,7 +201,7 @@ export function IntegrationsView({ sessions, onOpenGeminiAudit, onOpenPhoneSync,
         <div className="flex flex-wrap gap-2">
           <input value={agyPaste} onChange={(e) => setAgyPaste(e.target.value)} placeholder="Or paste `agy usage --json` output here..." className={`flex-1 min-w-52 ${FIELD}`} />
           <button type="button" disabled={!agyPaste.trim()} onClick={() => void applyPaste()} className={BUTTON}>Apply Paste</button>
-          <FileButton label={busy === 'screenshot' ? 'Reading...' : 'Screenshot OCR'} accept="image/*" onPick={(file) => void readScreenshot(file)} />
+          <FileButton label={busy === 'screenshot' ? 'Reading...' : 'Screenshot OCR'} accept="image/*" disabled={busy === 'screenshot'} onPick={(file) => void readScreenshot(file)} />
         </div>
       </section>
 

@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildDemoUltraState } from '../data/plans';
-import { extractUsageFromScreenshot, parseStructuredReportJson, polishTopNextMoveCards } from './aiAdvisor';
+import {
+  SCREENSHOT_MAX_EDGE_PX,
+  SCREENSHOT_MAX_FILE_BYTES,
+  extractUsageFromScreenshot,
+  parseStructuredReportJson,
+  polishTopNextMoveCards,
+  prepareScreenshotPayload,
+} from './aiAdvisor';
 import { streamGeminiInteraction } from './geminiClient';
 import { parseJsonReply } from './jsonReply';
 import { generateNextMoveCards } from './nextMovesEngine';
@@ -90,5 +97,111 @@ describe('what a model sends back about the dashboard', () => {
       expect.objectContaining({ poolId: 'google-flow', used: 250, limit: undefined }),
     ]);
     await expect(read([{ poolId: 'antigravity', primaryRemainingPct: null }])).rejects.toThrow(/No Google AI usage metrics/);
+  });
+
+  it('rejects non-image, empty, and >20 MiB screenshot files before calling the Vision API', async () => {
+    const cases = [
+      { file: new File(['hello'], 'notes.txt', { type: 'text/plain' }), error: /upload an image screenshot/i },
+      { file: new File(['%PDF-1.7'], 'bill.pdf', { type: 'application/pdf' }), error: /upload an image screenshot/i },
+      { file: new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' }), error: /upload an image screenshot/i },
+      { file: new File(['raw'], 'blob.bin', { type: '' }), error: /upload an image screenshot/i },
+      { file: new File([], 'empty.png', { type: 'image/png' }), error: /empty/i },
+      { file: new File([new Uint8Array(SCREENSHOT_MAX_FILE_BYTES + 1)], 'oversized.png', { type: 'image/png' }), error: /too large.*20 MiB/i },
+    ];
+    for (const { file, error } of cases) {
+      await expect(extractUsageFromScreenshot({ apiKey: 'k', file })).rejects.toThrow(error);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('downscales oversized screenshots to <=2560px with legibility-first encoding and leaves standard images untouched', async () => {
+    const closeSpy = vi.fn();
+    const drawImageSpy = vi.fn();
+    const bitmapDims = { width: 3840, height: 2160 };
+    let encodedSizes: Record<string, number> = { 'image/png': 900_000, 'image/webp': 350_000, 'image/jpeg': 420_000 };
+
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ ...bitmapDims, close: closeSpy })));
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class FakeOffscreenCanvas {
+        width: number;
+        height: number;
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+        }
+        getContext() {
+          return {
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: 'low',
+            drawImage: drawImageSpy,
+          };
+        }
+        async convertToBlob(opts?: { type?: string }) {
+          const type = opts?.type ?? 'image/png';
+          const size = encodedSizes[type] ?? 0;
+          return new Blob([new Uint8Array(size)], { type });
+        }
+      },
+    );
+
+    // 1. Standard 1080p <= 2 MiB screenshot stays completely untouched.
+    bitmapDims.width = 1920;
+    bitmapDims.height = 1080;
+    const normalFile = new File([new Uint8Array(400_000)], '1080p.png', { type: 'image/png' });
+    const normalPrepared = await prepareScreenshotPayload(normalFile);
+    expect(normalPrepared).toMatchObject({
+      blob: normalFile,
+      mimeType: 'image/png',
+      wasResized: false,
+      wasReencoded: false,
+      width: 1920,
+      height: 1080,
+    });
+    expect(drawImageSpy).not.toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    // 2. 4K lossless UI PNG whose downscaled 2560px PNG fits under 2 MiB stays lossless PNG.
+    bitmapDims.width = 3840;
+    bitmapDims.height = 2160;
+    const fourKFile = new File([new Uint8Array(4 * 1024 * 1024)], '4k-ui.png', { type: 'image/png' });
+    const losslessPrepared = await prepareScreenshotPayload(fourKFile);
+    expect(losslessPrepared).toMatchObject({
+      mimeType: 'image/png',
+      wasResized: true,
+      wasReencoded: true,
+      width: SCREENSHOT_MAX_EDGE_PX,
+      height: 1440,
+      encodedBytes: 900_000,
+    });
+    expect(drawImageSpy).toHaveBeenLastCalledWith(expect.anything(), 0, 0, SCREENSHOT_MAX_EDGE_PX, 1440);
+
+    // 3. Noisy 4K PNG whose downscaled PNG still exceeds 2 MiB switches to high-quality WebP and sends updated mime_type.
+    encodedSizes = { 'image/png': 3_500_000, 'image/webp': 420_000, 'image/jpeg': 510_000 };
+    const noisyFourK = new File([new Uint8Array(12 * 1024 * 1024)], 'noisy-4k.png', { type: 'image/png' });
+    vi.mocked(fetch).mockImplementation(async () =>
+      Response.json({
+        output_text: JSON.stringify({
+          detectedScreen: 'Flow Credits',
+          summary: '24,417 left',
+          updates: [{ poolId: 'google-flow', used: 583, limit: 25000 }],
+        }),
+      }),
+    );
+    const result = await extractUsageFromScreenshot({ apiKey: 'k', file: noisyFourK });
+    expect(result.updates).toEqual([expect.objectContaining({ poolId: 'google-flow', used: 583, limit: 25000 })]);
+    const sentBody = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body)) as { input: Array<{ type: string; mime_type?: string; data?: string }> };
+    const imagePart = sentBody.input.find((p) => p.type === 'image');
+    expect(imagePart?.mime_type).toBe('image/webp');
+    expect(imagePart?.data?.length).toBeLessThan(700_000);
+
+    // 4. preserveOriginal skips downscaling while keeping validation.
+    const originalPrepared = await prepareScreenshotPayload(noisyFourK, { preserveOriginal: true });
+    expect(originalPrepared).toMatchObject({ blob: noisyFourK, mimeType: 'image/png', wasResized: false, wasReencoded: false });
+
+    // 5. Decoding failures fall back gracefully to original bytes.
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => { throw new Error('decode failed'); }));
+    const fallbackPrepared = await prepareScreenshotPayload(fourKFile);
+    expect(fallbackPrepared).toMatchObject({ blob: fourKFile, mimeType: 'image/png', wasResized: false, wasReencoded: false });
   });
 });
