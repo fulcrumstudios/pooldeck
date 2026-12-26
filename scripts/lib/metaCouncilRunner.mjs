@@ -6,6 +6,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { readJsonForUpdate, readJsonOrNull, withFileLock, writeFileAtomicUnlocked } from './atomicJson.mjs';
+import { ageTelemetryState, isFlagActive } from './planState.mjs';
 import { AGY_BIN, spawnStaticCli } from './subprocess.mjs';
 import { readTelemetryState } from './telemetryStore.mjs';
 
@@ -13,9 +14,11 @@ const CODEX_BIN = process.platform === 'win32' ? 'codex.cmd' : 'codex';
 const CLAUDE_BIN = process.platform === 'win32' ? 'claude.cmd' : 'claude';
 const MAX_SNAPSHOTS = 10;
 const AVAIL_TTL_MS = 60_000;
+const MIN_COUNCIL_HEADROOM_PCT = 10;
+const SKIPPED_CLI = { installed: false, version: null, skipped: true };
 const VALID_AGENTS = new Set(['antigravity_gemini', 'antigravity_claude', 'claude_code', 'codex_astra', 'google_flow', 'google_colab', 'cloud_api', 'gemini_cli', 'notebooklm', 'gemini_app']);
 
-let availCache = null;
+const binVersionCache = new Map();
 
 export const getWorkflowsStorePath = () =>
   process.env.POOLDECK_WORKFLOWS_FILE?.trim() ? path.resolve(process.env.POOLDECK_WORKFLOWS_FILE.trim()) : path.join(os.homedir(), '.pooldeck', 'workflows.json');
@@ -69,35 +72,150 @@ export async function rollbackWorkflowsStore(filePath = getWorkflowsStorePath())
   return restored ? { ok: true, restoredSummary: restored.summary, store } : { ok: false, store };
 }
 
-const recordCouncilSession = (session) =>
-  updateWorkflowsStore(getWorkflowsStorePath(), (current) => ({ councilSessions: [session, ...current.councilSessions].slice(0, 5) }));
+const recordCouncilSession = (session, filePath = getWorkflowsStorePath()) =>
+  updateWorkflowsStore(filePath, (current) => ({ councilSessions: [session, ...current.councilSessions].slice(0, 5) }));
 
-async function checkBinVersion(bin) {
+const trimPeriod = (text) => String(text || '').replace(/\.+$/, '');
+
+async function checkBinVersion(bin, { force = false, spawnCli = spawnStaticCli } = {}) {
+  const useCache = !force && spawnCli === spawnStaticCli;
+  const cacheKey = `${bin}\0${process.env.PATH || ''}`;
+  const cached = useCache ? binVersionCache.get(cacheKey) : null;
+  if (cached && Date.now() - cached.at < AVAIL_TTL_MS) return cached.res;
   try {
-    const out = await spawnStaticCli(bin, ['--version'], { timeoutMs: 4500 });
-    return { installed: true, version: out.split(/\r?\n/)[0].trim().slice(0, 60) };
+    const out = await spawnCli(bin, ['--version'], { timeoutMs: 4500 });
+    const res = { installed: true, version: out.split(/\r?\n/)[0].trim().slice(0, 60) };
+    if (useCache) binVersionCache.set(cacheKey, { at: Date.now(), res });
+    return res;
   } catch {
-    return { installed: false, version: null };
+    const res = { installed: false, version: null };
+    if (useCache) binVersionCache.set(cacheKey, { at: Date.now(), res });
+    return res;
   }
 }
 
-export async function inspectCouncilAvailability({ force = false } = {}) {
-  if (!force && availCache && Date.now() - availCache.at < AVAIL_TTL_MS) return availCache.res;
-  const [agy, codex, claude, state] = await Promise.all([checkBinVersion(AGY_BIN), checkBinVersion(CODEX_BIN), checkBinVersion(CLAUDE_BIN), readTelemetryState()]);
-  const partner = state.pools['antigravity-partner'];
-  const partnerFlagged = Boolean(state.poolFlags['antigravity-partner']?.depleted);
-  const agy3pOpen = agy.installed && !partnerFlagged && (partner?.weeklyRemainingPct ?? 100) > 5 && (partner?.primaryRemainingPct ?? 100) > 5;
-  const res = {
-    checkedAt: new Date().toISOString(),
+export function evaluateCouncilPoolEligibility(poolId, state, now = new Date()) {
+  const agedState = ageTelemetryState(state ?? {}, now);
+  const ext = agedState.externalSubscriptions;
+  const stored = agedState.pools?.[poolId];
+
+  if (poolId === 'openai-codex') {
+    const enabled = typeof ext?.codexEnabled === 'boolean'
+      ? ext.codexEnabled
+      : Boolean(stored?.visible === true || (stored?.visible !== false && stored?.verifiedSource === 'codex_local_live'));
+    if (!enabled) {
+      return { eligible: false, reason: 'OpenAI Codex subscription is disabled in PoolDeck.' };
+    }
+  } else if (poolId === 'claude-code') {
+    const enabled = typeof ext?.claudeEnabled === 'boolean'
+      ? ext.claudeEnabled
+      : Boolean(stored?.visible === true || (stored?.visible !== false && stored?.verifiedSource === 'claude_local_activity'));
+    if (!enabled) {
+      return { eligible: false, reason: 'Claude Pro/Max subscription is disabled in PoolDeck.' };
+    }
+  }
+
+  if (stored?.visible === false) {
+    return { eligible: false, reason: `Pool "${poolId}" is hidden in PoolDeck.` };
+  }
+
+  const flag = agedState.poolFlags?.[poolId];
+  if (isFlagActive(poolId, flag, stored, agedState, now)) {
+    const note = flag?.note ? ` (${flag.note})` : '';
+    return { eligible: false, reason: `Pool "${poolId}" is flagged depleted${note}.` };
+  }
+
+  const primaryPct = typeof stored?.primaryRemainingPct === 'number' ? stored.primaryRemainingPct : 100;
+  const weeklyPct = typeof stored?.weeklyRemainingPct === 'number' ? stored.weeklyRemainingPct : 100;
+  if (Math.min(primaryPct, weeklyPct) < MIN_COUNCIL_HEADROOM_PCT) {
+    return {
+      eligible: false,
+      reason: `Pool "${poolId}" has low quota headroom (${primaryPct}% 5h · ${weeklyPct}% wk; minimum ${MIN_COUNCIL_HEADROOM_PCT}% required).`,
+    };
+  }
+
+  return { eligible: true, reason: null, primaryPct, weeklyPct };
+}
+
+export async function inspectCouncilAvailability({
+  force = false,
+  state: providedState,
+  now = new Date(),
+  requestedSeats = null,
+  spawnCli = spawnStaticCli,
+} = {}) {
+  const rawState = providedState ?? (await readTelemetryState());
+  const state = ageTelemetryState(rawState, now);
+  const wantSeat = (id) => !Array.isArray(requestedSeats) || requestedSeats.includes(id);
+
+  const agyGeminiPool = evaluateCouncilPoolEligibility('antigravity', state, now);
+  const agy3pPool = evaluateCouncilPoolEligibility('antigravity-partner', state, now);
+  const codexPool = evaluateCouncilPoolEligibility('openai-codex', state, now);
+  const claudeDirectPool = evaluateCouncilPoolEligibility('claude-code', state, now);
+
+  const needAgy = (wantSeat('gemini_neon') && agyGeminiPool.eligible) || (wantSeat('claude_opus') && agy3pPool.eligible);
+  const needCodex = wantSeat('codex_astra') && codexPool.eligible;
+
+  const [agy, codex] = await Promise.all([
+    needAgy ? checkBinVersion(AGY_BIN, { force, spawnCli }) : SKIPPED_CLI,
+    needCodex ? checkBinVersion(CODEX_BIN, { force, spawnCli }) : SKIPPED_CLI,
+  ]);
+
+  const agy3pOpen = agy.installed && agy3pPool.eligible;
+  const needClaude = wantSeat('claude_opus') && claudeDirectPool.eligible && (!agy3pOpen || !Array.isArray(requestedSeats));
+  const claude = needClaude ? await checkBinVersion(CLAUDE_BIN, { force, spawnCli }) : SKIPPED_CLI;
+  const claudeDirectOpen = claudeDirectPool.eligible && claude.installed;
+
+  const geminiAvailable = agyGeminiPool.eligible && agy.installed;
+  const geminiReason = !agyGeminiPool.eligible
+    ? agyGeminiPool.reason
+    : !agy.installed
+      ? 'Antigravity CLI (`agy`) not detected on PATH.'
+      : null;
+
+  const codexAvailable = codexPool.eligible && codex.installed;
+  const codexReason = !codexPool.eligible
+    ? codexPool.reason
+    : !codex.installed
+      ? 'OpenAI Codex CLI (`codex`) not detected on PATH.'
+      : null;
+
+  const claudeAvailable = agy3pOpen || claudeDirectOpen;
+  const claudeReason = claudeAvailable
+    ? null
+    : `Claude Opus seat unavailable: AGY 3P (${!agy3pPool.eligible ? trimPeriod(agy3pPool.reason) : 'Antigravity CLI (`agy`) not detected on PATH'}); direct fallback (${!claudeDirectPool.eligible ? trimPeriod(claudeDirectPool.reason) : 'Claude CLI (`claude`) not detected on PATH'}).`;
+
+  return {
+    checkedAt: now.toISOString(),
     clis: { agy, codex, claude },
     seats: {
-      gemini_neon: { available: agy.installed, modelName: 'Gemini 4 Neon High', route: agy.installed ? 'agy --model gemini-4-neon-high' : 'unavailable' },
-      codex_astra: { available: codex.installed, modelName: 'GPT-6.3-Astra (High)', route: codex.installed ? 'codex exec -m gpt-6.3-astra' : 'unavailable' },
-      claude_opus: { available: agy3pOpen || claude.installed, modelName: 'Claude Opus 5.5 (High)', route: agy3pOpen ? 'agy --model claude-opus-5-5-high (Google 3P bucket)' : claude.installed ? 'claude -p (Claude Pro/Max fallback)' : 'unavailable' },
+      gemini_neon: {
+        available: geminiAvailable,
+        eligible: agyGeminiPool.eligible,
+        reason: geminiReason,
+        modelName: 'Gemini 4 Neon High',
+        route: geminiAvailable ? 'agy --model gemini-4-neon-high' : 'unavailable',
+      },
+      codex_astra: {
+        available: codexAvailable,
+        eligible: codexPool.eligible,
+        reason: codexReason,
+        modelName: 'GPT-6.3-Astra (High)',
+        route: codexAvailable ? 'codex exec -m gpt-6.3-astra' : 'unavailable',
+      },
+      claude_opus: {
+        available: claudeAvailable,
+        eligible: agy3pPool.eligible || claudeDirectPool.eligible,
+        reason: claudeReason,
+        modelName: 'Claude Opus 5.5 (High)',
+        route: agy3pOpen
+          ? 'agy --model claude-opus-5-5-high (Google 3P bucket)'
+          : claudeDirectOpen
+            ? 'claude -p (Claude Pro/Max fallback)'
+            : 'unavailable',
+      },
     },
   };
-  availCache = { at: Date.now(), res };
-  return res;
 }
 
 function extractJsonObject(rawText) {
@@ -124,17 +242,17 @@ function buildSeatPrompt({ seatId, roleLabel, focusTopic, includeWebResearch, co
   ].join('\n');
 }
 
-async function runAgyModel(model, prompt, timeoutMs = 110_000) {
-  const stdout = await spawnStaticCli(AGY_BIN, ['--print', prompt, '--model', model, '--output-format', 'json', '--disable-slash-commands', '--sandbox', '--print-timeout', '100s'], { timeoutMs });
+async function runAgyModel(model, prompt, timeoutMs = 110_000, spawnCli = spawnStaticCli) {
+  const stdout = await spawnCli(AGY_BIN, ['--print', prompt, '--model', model, '--output-format', 'json', '--disable-slash-commands', '--sandbox', '--print-timeout', '100s'], { timeoutMs });
   try { const p = JSON.parse(stdout); return typeof p.response === 'string' ? p.response : stdout; } catch { return stdout; }
 }
 
-async function runCodexAstra(prompt, web, timeoutMs = 120_000) {
-  return spawnStaticCli(CODEX_BIN, ['exec', '-m', 'gpt-6.3-astra', '-s', 'read-only', '-c', 'approval_policy="never"', '-c', `web_search="${web ? 'live' : 'disabled'}"`, '--ephemeral', '--skip-git-repo-check', '-'], { stdinText: prompt, timeoutMs });
+async function runCodexAstra(prompt, web, timeoutMs = 120_000, spawnCli = spawnStaticCli) {
+  return spawnCli(CODEX_BIN, ['exec', '-m', 'gpt-6.3-astra', '-s', 'read-only', '-c', 'approval_policy="never"', '-c', `web_search="${web ? 'live' : 'disabled'}"`, '--ephemeral', '--skip-git-repo-check', '-'], { stdinText: prompt, timeoutMs });
 }
 
-async function runClaudeProFallback(prompt, timeoutMs = 110_000) {
-  const stdout = await spawnStaticCli(CLAUDE_BIN, ['-p', '--output-format', 'json'], { stdinText: prompt, timeoutMs });
+async function runClaudeProFallback(prompt, timeoutMs = 110_000, spawnCli = spawnStaticCli) {
+  const stdout = await spawnCli(CLAUDE_BIN, ['-p', '--output-format', 'json'], { stdinText: prompt, timeoutMs });
   try { const p = JSON.parse(stdout); return typeof p.result === 'string' ? p.result : stdout; } catch { return stdout; }
 }
 
@@ -209,39 +327,63 @@ const SEAT_SPECS = {
   gemini_neon: {
     meta: { seatId: 'gemini_neon', provider: 'google', modelName: 'Gemini 4 Neon High', roleLabel: 'Ecosystem, Multimodal & Momentum Architect' },
     missing: 'Antigravity CLI (`agy`) not detected on PATH.',
-    run: async (prompt) => ({ raw: await runAgyModel('gemini-4-neon-high', prompt), note: 'Google Antigravity (gemini-4-neon-high)' }),
+    run: async (prompt, _web, _avail, spawnCli) => ({ raw: await runAgyModel('gemini-4-neon-high', prompt, 110_000, spawnCli), note: 'Google Antigravity (gemini-4-neon-high)' }),
   },
   codex_astra: {
     meta: { seatId: 'codex_astra', provider: 'openai', modelName: 'GPT-6.3-Astra (High)', roleLabel: 'Systems Rigor, Edge Cases & Verification Architect' },
     missing: 'OpenAI Codex CLI (`codex`) not detected on PATH.',
-    run: async (prompt, web) => ({ raw: await runCodexAstra(prompt, web), note: 'OpenAI Codex CLI (gpt-6.3-astra)' }),
+    run: async (prompt, web, _avail, spawnCli) => ({ raw: await runCodexAstra(prompt, web, 120_000, spawnCli), note: 'OpenAI Codex CLI (gpt-6.3-astra)' }),
   },
   claude_opus: {
     meta: { seatId: 'claude_opus', provider: 'anthropic', modelName: 'Claude Opus 5.5 (High)', roleLabel: 'Product Clarity, Architecture & Decision Framing' },
     missing: 'Neither AGY 3P Claude nor Claude CLI is available.',
-    run: async (prompt, _web, avail) => {
+    run: async (prompt, _web, avail, spawnCli) => {
       const use3p = avail.seats.claude_opus.route.includes('Google 3P');
-      return { raw: use3p ? await runAgyModel('claude-opus-5-5-high', prompt) : await runClaudeProFallback(prompt), note: use3p ? 'Google Antigravity 3P (claude-opus-5-5-high)' : 'Claude Pro/Max CLI fallback (claude -p)' };
+      return {
+        raw: use3p ? await runAgyModel('claude-opus-5-5-high', prompt, 110_000, spawnCli) : await runClaudeProFallback(prompt, 110_000, spawnCli),
+        note: use3p ? 'Google Antigravity 3P (claude-opus-5-5-high)' : 'Claude Pro/Max CLI fallback (claude -p)',
+      };
     },
   },
 };
 
 /** Each seat spends real subscription quota, so every known seat runs at most once. */
 function resolveSeats(requested) {
-  const known = [...new Set(requested)].filter((id) => Object.hasOwn(SEAT_SPECS, id));
-  return requested.length === 0 ? ['gemini_neon'] : known;
+  if (!Array.isArray(requested)) return Object.keys(SEAT_SPECS);
+  return [...new Set(requested)].filter((id) => Object.hasOwn(SEAT_SPECS, id));
 }
 
-export async function runHighEffortCouncil({ focusTopic = '', includeWebResearch = false, seats = Object.keys(SEAT_SPECS), contextSummary = '' } = {}) {
-  const availability = await inspectCouncilAvailability({ force: true });
+export async function runHighEffortCouncil({
+  focusTopic = '',
+  includeWebResearch = false,
+  seats = Object.keys(SEAT_SPECS),
+  contextSummary = '',
+  state,
+  now = new Date(),
+  spawnCli = spawnStaticCli,
+  workflowsPath = getWorkflowsStorePath(),
+} = {}) {
+  const requestedSeats = resolveSeats(seats);
+  const availability = await inspectCouncilAvailability({ force: true, state, now, requestedSeats, spawnCli });
   const results = await Promise.all(
-    resolveSeats(seats).map(async (seatId) => {
+    requestedSeats.map(async (seatId) => {
       const spec = SEAT_SPECS[seatId];
+      const seatAvail = availability.seats[seatId];
       const startMs = Date.now();
-      if (!availability.seats[seatId]?.available) return { take: { ...spec.meta, status: 'skipped', headlineTake: spec.missing }, proposals: [] };
+      if (!seatAvail?.available) {
+        return {
+          take: {
+            ...spec.meta,
+            status: 'skipped',
+            quotaSourceNote: seatAvail?.eligible === false ? 'Skipped · ineligible pool' : 'Skipped · CLI unavailable',
+            headlineTake: seatAvail?.reason || spec.missing,
+          },
+          proposals: [],
+        };
+      }
       try {
         const prompt = buildSeatPrompt({ ...spec.meta, focusTopic, includeWebResearch, contextSummary });
-        const { raw, note } = await spec.run(prompt, includeWebResearch, availability);
+        const { raw, note } = await spec.run(prompt, includeWebResearch, availability, spawnCli);
         return normalizeSeatOutput(spec.meta, raw, Date.now() - startMs, note);
       } catch (err) {
         return { take: { ...spec.meta, status: 'error', durationMs: Date.now() - startMs, headlineTake: `${spec.meta.modelName} seat failed during run.`, errorMessage: err instanceof Error ? err.message : String(err) }, proposals: [] };
@@ -252,16 +394,21 @@ export async function runHighEffortCouncil({ focusTopic = '', includeWebResearch
   const seatsOut = results.map((r) => r.take);
   const proposalsOut = results.flatMap((r) => r.proposals).slice(0, 8);
   const okCount = seatsOut.filter((s) => s.status === 'ok').length;
+  const skippedCount = seatsOut.filter((s) => s.status === 'skipped').length;
   const session = {
     id: `council-${Date.now()}`,
-    ranAt: new Date().toISOString(),
+    ranAt: now.toISOString(),
     focusTopic: focusTopic || 'Cross-lab workflow optimization & emerging tool adoption',
     mode: 'live_bridge',
     includedWebResearch: Boolean(includeWebResearch),
     seats: seatsOut,
-    consensusSummary: okCount > 0 ? `${okCount} high-effort model(s) completed review and generated ${proposalsOut.length} proposal(s).` : 'No council seats succeeded — check CLI sign-in or quota.',
+    consensusSummary: okCount > 0
+      ? `${okCount} high-effort model(s) completed review${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''} and generated ${proposalsOut.length} proposal(s).`
+      : seatsOut.length === 0
+        ? 'No council seats were selected.'
+        : 'No eligible council seats ran — check subscription settings, pool quota, or CLI sign-in.',
     proposals: proposalsOut,
   };
-  await recordCouncilSession(session);
+  await recordCouncilSession(session, workflowsPath);
   return session;
 }
