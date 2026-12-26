@@ -645,7 +645,10 @@ def maybe_unassign_colab(enabled: bool) -> bool:
 
         runtime.unassign()
         return True
-    except Exception:
+    except ImportError:
+        return False
+    except Exception as err:
+        print(f"WARN: [colab] Failed to auto-unassign runtime: {err}", file=sys.stderr)
         return False
 
 
@@ -664,15 +667,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--auto-unassign", action="store_true", help="Disconnect Colab runtime on exit (prevents idle CU burn)")
     args = parser.parse_args(argv)
 
-    input_path = Path(args.input).expanduser()
-    outdir = Path(args.outdir).expanduser()
-    outdir.mkdir(parents=True, exist_ok=True)
-    extra_terms = [t.strip() for t in args.redact_terms.split(",") if t.strip()]
-    gpu_tier, gpu_name = detect_gpu_tier()
-
-    metrics: list[StageMetric] = []
-    artifacts: dict[str, Any] = {}
     try:
+        input_path = Path(args.input).expanduser()
+        outdir = Path(args.outdir).expanduser()
+        outdir.mkdir(parents=True, exist_ok=True)
+        extra_terms = [t.strip() for t in args.redact_terms.split(",") if t.strip()]
+        gpu_tier, gpu_name = detect_gpu_tier()
+
+        metrics: list[StageMetric] = []
+        artifacts: dict[str, Any] = {}
         if args.mode == "dry-run":
             meta = ffprobe_metadata(input_path) if input_path.exists() else {"duration": 180.0, "width": 1920, "height": 1080, "fps": 60.0}
             est_sec = max(45.0, meta["duration"] * 2.2)
