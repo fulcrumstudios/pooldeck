@@ -184,7 +184,7 @@ function rollCountedPool(poolId, pool, state, now) {
  * 5h/weekly pools need evidence, because a flag does not say which window ran out: after 5h, a healthy reading or real
  * usage from after the flag; otherwise 7 days. Billing states such as a 402 prepay gate only end with an explicit clear.
  */
-function isFlagActive(poolId, flag, pool, state, now) {
+export function isFlagActive(poolId, flag, pool, state, now = new Date()) {
   if (!flag?.depleted) return false;
   const flaggedMs = toMs(flag.flaggedAt);
   if (!Number.isFinite(flaggedMs)) return true;
