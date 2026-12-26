@@ -140,7 +140,7 @@ const HANDLERS = {
     return okText(resolveRecipeForMcp(typeof args.recipeId === 'string' ? args.recipeId.trim() : 'feature_ship', state, args.projectName));
   },
   async pooldeck_claim_reminders() {
-    const { state } = await loadState(false);
+    const state = await readTelemetryState();
     const reminders = computeClaimRemindersForMcp(state);
     return okText({ reminderCount: reminders.length, reminders });
   },

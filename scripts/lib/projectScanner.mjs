@@ -1,5 +1,5 @@
 /**
- * Read-only local git repository signal scanner with TTL + in-flight cache & concurrent git probes.
+ * Read-only local git repository signal scanner with TTL + in-flight cache & bounded concurrent git probes.
  * Security: strict allowlist (`~/.pooldeck/projects-config.json`), `realpath` confinement,
  * sensitive-filename exclusion, and opaque `prj_<sha256_8>` IDs (zero raw paths or secrets).
  */
@@ -7,12 +7,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { readJsonOrNull } from './atomicJson.mjs';
 
 const DAY_MS = 24 * 3600 * 1000;
 const SCAN_TTL_MS = 30_000;
 const MAX_REPOS = 16;
+export const MAX_CONCURRENT_REPOS = 4;
 const SENSITIVE_NAME_RE = /(^\.env($|\.)|secret|credential|id_rsa|\.pem$|\.key$|token\.json)/i;
 const TEST_FILE_RE = /(\.test\.|\.spec\.|__tests__|\/tests?\/)/i;
 const SOURCE_FILE_RE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|cs|svelte|vue)$/i;
@@ -58,21 +59,37 @@ const runGit = (cwd, args) =>
   new Promise((resolve) => {
     // Without this, a background `git status` may hold index.lock just as the user commits.
     const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
-    execFile('git', ['-C', cwd, '-c', 'core.quotepath=off', ...args], { timeout: 4000, windowsHide: true, maxBuffer: 512 * 1024, env }, (err, stdout) => {
+    childProcess.execFile('git', ['-C', cwd, '-c', 'core.quotepath=off', ...args], { timeout: 4000, windowsHide: true, maxBuffer: 512 * 1024, env }, (err, stdout) => {
       resolve(err ? null : stdout);
     });
   });
 
-/** Paths from `git status --porcelain -z`. A rename or copy lists its old path as an extra entry, which is skipped. */
-function parseStatusPaths(statusOut) {
+/**
+ * Parses `git status --porcelain -b -z`.
+ * Entry 0 (`## ...`) carries branch state (including 0-commit unborn branches);
+ * subsequent entries carry dirty paths (renames/copies emit an extra old-path entry, which is skipped).
+ */
+function parseStatusOutput(statusOut) {
+  if (statusOut === null) return { branch: '', paths: [], clean: false };
   const entries = statusOut.split('\0');
+  let startIdx = 0;
+  let branch = '';
+  if (entries[0]?.startsWith('## ')) {
+    const header = entries[0].slice(3);
+    startIdx = 1;
+    if (!header.startsWith('HEAD (')) {
+      const stripped = header.replace(/^(?:No commits yet on |Initial commit on )/, '');
+      // Git ref names forbid spaces and `..`, so splitting on `...` (upstream) then ` ` (`[ahead N]`) is exact.
+      branch = stripped.split('...')[0].split(' ')[0].trim();
+    }
+  }
   const paths = [];
-  for (let i = 0; i < entries.length; i += 1) {
+  for (let i = startIdx; i < entries.length; i += 1) {
     if (entries[i].length < 4) continue;
     paths.push(sanitizeRel(entries[i].slice(3)));
     if (/[RC]/.test(entries[i].slice(0, 2))) i += 1;
   }
-  return paths;
+  return { branch, paths, clean: paths.length === 0 };
 }
 
 async function readSafeDocHighlights(canonicalRoot) {
@@ -142,15 +159,25 @@ export async function scanSingleLocalRepo(rawRoot, nowMs = Date.now()) {
 
   const repoName = path.basename(canonicalRoot);
   const projectId = makeOpaqueProjectId(canonicalRoot);
-  const [pkgMeta, docHighlights, logOut, statusOut, branchNameOut, branchOut] = await Promise.all([
+  const [pkgMeta, docHighlights, logOut, statusOut, branchOut] = await Promise.all([
     readSafePackageMeta(canonicalRoot),
     readSafeDocHighlights(canonicalRoot),
     runGit(canonicalRoot, ['log', '-n', '10', '--date=iso-strict', '--pretty=format:__COMMIT__%H|%cI|%s', '--name-only']),
-    runGit(canonicalRoot, ['status', '--porcelain', '-z']),
-    runGit(canonicalRoot, ['branch', '--show-current']),
-    runGit(canonicalRoot, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)|%(committerdate:iso-strict)', 'refs/heads']),
+    runGit(canonicalRoot, ['status', '--porcelain', '-b', '--no-ahead-behind', '-z']),
+    runGit(canonicalRoot, ['for-each-ref', '--sort=-committerdate', '--format=%(HEAD)%09%(refname:short)%09%(committerdate:iso-strict)', 'refs/heads']),
   ]);
-  const activeBranch = branchNameOut?.trim() ?? '';
+  const status = parseStatusOutput(statusOut);
+  let activeBranchFromRefs = '';
+  const localBranches = [];
+  for (const line of (branchOut ?? '').split(/\r?\n/)) {
+    if (!line) continue;
+    const [headMark, bName, bIso] = line.split('\t');
+    if (headMark === '*' && bName) activeBranchFromRefs = bName;
+    if (!bName || !bIso) continue;
+    localBranches.push({ bName, bIso });
+  }
+  // Prefer `for-each-ref` %(HEAD) (survives corrupt .git/index) and fall back to status header (covers 0-commit unborn branches).
+  const activeBranch = activeBranchFromRefs || status.branch;
 
   const commits = [];
   let cur = null;
@@ -207,15 +234,14 @@ export async function scanSingleLocalRepo(rawRoot, nowMs = Date.now()) {
     signals.push({ kind: 'visual_flow_opportunity', summary: hasVisualAssets ? `UI & visual assets evolving (${recentUiFiles.length} files) — ready for a Flow Veo clip.` : `${recentUiFiles.length} UI files updated without refreshed demo media — strong Flow visuals match.`, confidence: recentUiFiles.length >= 2 ? 'high' : 'medium', files: recentUiFiles.slice(0, 4), metricValue: recentUiFiles.length });
   }
 
-  const dirtyFiles = parseStatusPaths(statusOut ?? '').filter((f) => !isSensitivePath(f));
+  const dirtyFiles = status.paths.filter((f) => !isSensitivePath(f));
   if (dirtyFiles.length >= 2) {
     signals.push({ kind: 'dirty_working_tree', summary: `${dirtyFiles.length} uncommitted local file changes waiting to be verified or committed.`, confidence: 'medium', files: dirtyFiles.slice(0, 5), metricValue: dirtyFiles.length });
   }
 
   let staleBranchEntry = null;
-  for (const line of (branchOut ?? '').split(/\r?\n/)) {
-    const [bName, bIso] = line.split('|');
-    if (!bName || !bIso || bName === 'main' || bName === 'master' || bName === activeBranch) continue;
+  for (const { bName, bIso } of localBranches) {
+    if (bName === 'main' || bName === 'master' || bName === activeBranch) continue;
     const ageDays = Math.floor((nowMs - Date.parse(bIso)) / DAY_MS);
     if (ageDays >= 10 && ageDays <= 180) {
       staleBranchEntry = { branch: bName.slice(0, 64), ageDays };
@@ -237,7 +263,7 @@ export async function scanSingleLocalRepo(rawRoot, nowMs = Date.now()) {
   const latestCommit = recentCommits[0];
   const treeLabel = dirtyFiles.length
     ? ` ${dirtyFiles.length} uncommitted file(s) in progress.`
-    : statusOut === '' ? ` Tree clean (${recentCommitCount7d} commit(s) in 7d).` : ` ${recentCommitCount7d} commit(s) in 7d.`;
+    : status.clean ? ` Tree clean (${recentCommitCount7d} commit(s) in 7d).` : ` ${recentCommitCount7d} commit(s) in 7d.`;
   const whereLeftOff = latestCommit
     ? `${activeBranch ? `On branch "${activeBranch}"` : 'No branch checked out'} — last commit ${latestCommit.ageLabel}: "${latestCommit.subject}".${treeLabel}`
     : dirtyFiles.length ? `Local workspace has ${dirtyFiles.length} uncommitted file(s).` : `Local ${language || 'project'} workspace scanned cleanly.`;
@@ -288,9 +314,25 @@ async function loadAllowlistedProjectRoots() {
   return Array.isArray(roots) ? roots.filter((r) => typeof r === 'string' && r.trim()).slice(0, MAX_REPOS) : [];
 }
 
+/** Runs `worker` over `items` with at most `limit` concurrent invocations, preserving input order. */
+export async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex++;
+        results[idx] = await worker(items[idx], idx);
+      }
+    })
+  );
+  return results;
+}
+
 async function scanAllRoots() {
   const roots = await loadAllowlistedProjectRoots();
-  const projects = (await Promise.all(roots.map((root) => scanSingleLocalRepo(root)))).filter(Boolean);
+  const projects = (await mapWithConcurrency(roots, MAX_CONCURRENT_REPOS, (root) => scanSingleLocalRepo(root))).filter(Boolean);
   projects.sort((a, b) => (Date.parse(b.lastCommitAt) || 0) - (Date.parse(a.lastCommitAt) || 0));
   return { configuredCount: roots.length, projects };
 }
