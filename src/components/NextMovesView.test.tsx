@@ -195,3 +195,133 @@ it('keeps existing local repos when the bridge is offline and reports when no al
   await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.stringMatching(/projects-config\.json/)));
   expect(store().localProjectSignals).toEqual([]);
 });
+
+it('selects only eligible defaultSelected council seats when Codex or Claude is disabled or depleted', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const body = init?.body ? (JSON.parse(String(init.body)) as { seats?: string[]; focusTopic?: string }) : {};
+    return Response.json({
+      id: `council-test-${Date.now()}`,
+      ranAt: new Date().toISOString(),
+      focusTopic: body.focusTopic || 'Cross-lab review',
+      mode: 'live_bridge',
+      includedWebResearch: false,
+      seats: (body.seats ?? []).map((seatId) => ({
+        seatId,
+        provider: seatId === 'codex_astra' ? 'openai' : seatId === 'claude_opus' ? 'anthropic' : 'google',
+        modelName: seatId,
+        roleLabel: 'Advisor',
+        status: 'ok',
+        headlineTake: `${seatId} ok`,
+      })),
+      consensusSummary: 'Council complete.',
+      proposals: [],
+    });
+  }));
+  show();
+  fireEvent.click(button(/Meta Coach & Council/));
+
+  // Demo Ultra state has Codex disabled (2 / 3 eligible seats: gemini_neon + claude_opus via AGY 3P)
+  const geminiBtn = button(/Gemini 4 Neon High/);
+  const codexBtn = button(/GPT-6\.3-Astra/);
+  const claudeBtn = button(/Claude Opus 5\.5/);
+
+  expect(geminiBtn).not.toBeDisabled();
+  expect(geminiBtn).toHaveAttribute('aria-pressed', 'true');
+  expect(codexBtn).toBeDisabled();
+  expect(codexBtn).toHaveAttribute('aria-pressed', 'false');
+  expect(claudeBtn).not.toBeDisabled();
+  expect(claudeBtn).toHaveAttribute('aria-pressed', 'true');
+
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(sentTo('/meta-council/run')).toEqual([
+    expect.objectContaining({ seats: ['gemini_neon', 'claude_opus'] }),
+  ]);
+
+  // Flagging AGY 3P depleted while Claude direct is off excludes claude_opus too -> only 1 / 3 seat
+  act(() => {
+    store().setPoolDepletionFlag('antigravity-partner', {
+      depleted: true,
+      note: '429 rate limit',
+      flaggedAt: new Date().toISOString(),
+      source: 'manual',
+    });
+  });
+
+  expect(claudeBtn).toBeDisabled();
+  expect(claudeBtn).toHaveAttribute('aria-pressed', 'false');
+
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(sentTo('/meta-council/run')[1]).toEqual(
+    expect.objectContaining({ seats: ['gemini_neon'] }),
+  );
+
+  // Flagging AGY Gemini depleted too leaves 0 eligible seats -> Convene Council is disabled
+  act(() => {
+    store().setPoolDepletionFlag('antigravity', {
+      depleted: true,
+      note: '5h cap hit',
+      flaggedAt: new Date().toISOString(),
+      source: 'manual',
+    });
+  });
+
+  expect(geminiBtn).toBeDisabled();
+  expect(button(/Convene Council/)).toBeDisabled();
+});
+
+it('allows toggling eligible seats and automatically drops a seat if its pool becomes depleted', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const body = init?.body ? (JSON.parse(String(init.body)) as { seats?: string[] }) : {};
+    return Response.json({
+      id: `council-toggle-${Date.now()}`,
+      ranAt: new Date().toISOString(),
+      focusTopic: 'Toggle check',
+      mode: 'live_bridge',
+      includedWebResearch: false,
+      seats: (body.seats ?? []).map((seatId) => ({
+        seatId,
+        provider: seatId === 'codex_astra' ? 'openai' : seatId === 'claude_opus' ? 'anthropic' : 'google',
+        modelName: seatId,
+        roleLabel: 'Advisor',
+        status: 'ok',
+        headlineTake: `${seatId} ok`,
+      })),
+      consensusSummary: 'Council complete.',
+      proposals: [],
+    });
+  }));
+  store().setExternalSubscriptions({ codexEnabled: true, claudeEnabled: true });
+  show();
+  fireEvent.click(button(/Meta Coach & Council/));
+
+  const codexBtn = button(/GPT-6\.3-Astra/);
+  expect(codexBtn).not.toBeDisabled();
+  expect(codexBtn).toHaveAttribute('aria-pressed', 'true');
+
+  // User manually deselects an eligible seat -> excluded from request
+  fireEvent.click(codexBtn);
+  expect(codexBtn).toHaveAttribute('aria-pressed', 'false');
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(sentTo('/meta-council/run')[0]).toEqual(
+    expect.objectContaining({ seats: ['gemini_neon', 'claude_opus'] }),
+  );
+
+  // Re-select Codex, then mark openai-codex depleted -> automatically excluded & disabled
+  fireEvent.click(codexBtn);
+  expect(codexBtn).toHaveAttribute('aria-pressed', 'true');
+  act(() => {
+    store().setPoolDepletionFlag('openai-codex', {
+      depleted: true,
+      note: 'Codex weekly cap',
+      flaggedAt: new Date().toISOString(),
+      source: 'manual',
+    });
+  });
+  expect(codexBtn).toBeDisabled();
+  expect(codexBtn).toHaveAttribute('aria-pressed', 'false');
+
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(sentTo('/meta-council/run')[1]).toEqual(
+    expect.objectContaining({ seats: ['gemini_neon', 'claude_opus'] }),
+  );
+});

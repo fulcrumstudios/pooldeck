@@ -79,6 +79,7 @@ export interface CouncilSeatPreview {
   defaultSelected: boolean;
   headroomSummary: string;
   quotaCostNote: string;
+  ineligibleReason?: string;
 }
 
 export function buildCouncilQuotaPreview(state: DashboardState, now: Date = new Date()): CouncilSeatPreview[] {
@@ -87,16 +88,21 @@ export function buildCouncilQuotaPreview(state: DashboardState, now: Date = new 
   const agy3p = evaluatePoolForPromptRouting('antigravity_claude', state, now);
   const claudeDir = evaluatePoolForPromptRouting('claude_code', state, now);
   const use3p = agy3p.eligible && agy3p.weeklyPct > 5;
+  const claudeEligible = use3p || claudeDir.eligible;
+  const claudeIneligibleReason = claudeEligible
+    ? undefined
+    : `AGY 3P (${agy3p.reasonIfIneligible ?? 'low headroom'}) & ${claudeDir.reasonIfIneligible ?? 'Claude unavailable'}`;
 
   return [
-    { seatId: 'gemini_neon', provider: 'google', modelName: 'Gemini 4 Neon High', roleLabel: 'Ecosystem & Multimodal', poolId: 'antigravity', eligible: agyG.eligible, defaultSelected: agyG.eligible, headroomSummary: agyG.statusBadge, quotaCostNote: 'Google Antigravity Gemini pool' },
-    { seatId: 'codex_astra', provider: 'openai', modelName: 'GPT-6.3-Astra (High)', roleLabel: 'Systems & Edge Cases', poolId: 'openai-codex', eligible: codex.eligible, defaultSelected: codex.eligible, headroomSummary: codex.statusBadge, quotaCostNote: 'OpenAI Codex subscription' },
+    { seatId: 'gemini_neon', provider: 'google', modelName: 'Gemini 4 Neon High', roleLabel: 'Ecosystem & Multimodal', poolId: 'antigravity', eligible: agyG.eligible, defaultSelected: agyG.eligible, headroomSummary: agyG.statusBadge, quotaCostNote: 'Google Antigravity Gemini pool', ineligibleReason: agyG.reasonIfIneligible },
+    { seatId: 'codex_astra', provider: 'openai', modelName: 'GPT-6.3-Astra (High)', roleLabel: 'Systems & Edge Cases', poolId: 'openai-codex', eligible: codex.eligible, defaultSelected: codex.eligible, headroomSummary: codex.statusBadge, quotaCostNote: 'OpenAI Codex subscription', ineligibleReason: codex.reasonIfIneligible },
     {
       seatId: 'claude_opus', provider: 'anthropic', modelName: 'Claude Opus 5.5 (High)', roleLabel: 'Product & Architecture',
       poolId: use3p ? 'antigravity-partner' : 'claude-code',
-      eligible: use3p || claudeDir.eligible, defaultSelected: use3p || claudeDir.eligible,
+      eligible: claudeEligible, defaultSelected: claudeEligible,
       headroomSummary: use3p ? agy3p.statusBadge : claudeDir.statusBadge,
       quotaCostNote: use3p ? 'Google Antigravity 3P bucket (priority)' : 'Claude Pro/Max direct fallback',
+      ineligibleReason: claudeIneligibleReason,
     },
   ];
 }

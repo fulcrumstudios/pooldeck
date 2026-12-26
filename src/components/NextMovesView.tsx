@@ -153,7 +153,7 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const [polishing, setPolishing] = useState(false);
   const [councilTopic, setCouncilTopic] = useState('');
   const [councilWeb, setCouncilWeb] = useState(false);
-  const [seats, setSeats] = useState<CouncilSeatId[]>(['gemini_neon', 'codex_astra', 'claude_opus']);
+  const [seatOverrides, setSeatOverrides] = useState<Partial<Record<CouncilSeatId, boolean>>>({});
   const [runningCouncil, setRunningCouncil] = useState(false);
   const [toolName, setToolName] = useState('');
   const [toolImpact, setToolImpact] = useState('');
@@ -161,6 +161,10 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const moves = useMemo(() => generateNextMoveCards(state, now), [state, now]);
   const report = useMemo(() => runBrowserMetaCoachAnalysis(state.promptOutcomes, state.playbookPolicy, now), [state.promptOutcomes, state.playbookPolicy, now]);
   const seatPreviews = useMemo(() => buildCouncilQuotaPreview(state, now), [state, now]);
+  const selectedSeats = useMemo(
+    () => seatPreviews.filter((seat) => seat.eligible && (seatOverrides[seat.seatId] ?? seat.defaultSelected)).map((seat) => seat.seatId),
+    [seatPreviews, seatOverrides]
+  );
   const nudge = useMemo(() => shouldNudgeCouncil(state, now), [state, now]);
   const workflows = useMemo(() => state.livingWorkflows.map((wf) => resolveLivingWorkflowForSubscriptions(wf, state, now)), [state, now]);
 
@@ -178,11 +182,12 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   };
 
   const runCouncil = async () => {
+    if (selectedSeats.length === 0) return;
     setRunningCouncil(true);
     try {
-      const question = { focusTopic: councilTopic, includeWebResearch: councilWeb, seats, contextSummary: buildCouncilContextSummary(state, now) };
+      const question = { focusTopic: councilTopic, includeWebResearch: councilWeb, seats: selectedSeats, contextSummary: buildCouncilContextSummary(state, now) };
       const live = await runHighEffortCouncilViaBridge(question, bridgeUrl());
-      state.recordCouncilSession(live ?? buildLocalSynthesisCouncilSession(state, councilTopic, seats, new Date()));
+      state.recordCouncilSession(live ?? buildLocalSynthesisCouncilSession(state, councilTopic, selectedSeats, new Date()));
       onNotify(live ? 'Live Multi-Lab Council completed.' : 'Local bridge offline — generated instant local council synthesis.');
     } finally {
       setRunningCouncil(false);
@@ -357,13 +362,33 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
           <section className="surface-card rounded-2xl p-4 space-y-3">
             <h3 className="text-sm font-bold text-ink">High-Effort Multi-Lab Council</h3>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-              {seatPreviews.map(({ seatId, modelName, headroomSummary, quotaCostNote }) => {
-                const isSeated = seats.includes(seatId);
+              {seatPreviews.map(({ seatId, modelName, eligible, headroomSummary, quotaCostNote, ineligibleReason }) => {
+                const isSeated = selectedSeats.includes(seatId);
                 return (
-                  <button key={seatId} type="button" aria-pressed={isSeated} onClick={() => setSeats(isSeated ? seats.filter((id) => id !== seatId) : [...seats, seatId])} className={`rounded-xl p-2.5 text-left border transition cursor-pointer ${isSeated ? 'border-blue-500 bg-blue-500/10' : 'border-hairline surface-elevated'}`}>
-                    <div className="font-bold text-ink">{modelName}</div>
+                  <button
+                    key={seatId}
+                    type="button"
+                    disabled={!eligible}
+                    aria-pressed={isSeated}
+                    onClick={() => setSeatOverrides((prev) => ({ ...prev, [seatId]: !isSeated }))}
+                    className={`rounded-xl p-2.5 text-left border transition ${
+                      !eligible
+                        ? 'border-hairline surface-elevated opacity-55 cursor-not-allowed'
+                        : isSeated
+                          ? 'border-blue-500 bg-blue-500/10 cursor-pointer'
+                          : 'border-hairline surface-elevated cursor-pointer'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-bold text-ink">{modelName}</span>
+                      {!eligible && (
+                        <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                          Unavailable
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] text-ink-muted font-mono-tabular">{headroomSummary}</div>
-                    <div className="text-[10px] text-ink-secondary">{quotaCostNote}</div>
+                    <div className="text-[10px] text-ink-secondary">{eligible ? quotaCostNote : ineligibleReason ?? quotaCostNote}</div>
                   </button>
                 );
               })}
@@ -373,7 +398,7 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
               <label className="inline-flex items-center gap-1.5 text-ink-secondary cursor-pointer">
                 <input type="checkbox" checked={councilWeb} onChange={(e) => setCouncilWeb(e.target.checked)} /> Web scouting
               </label>
-              <button type="button" disabled={runningCouncil || seats.length === 0} onClick={() => void runCouncil()} className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 font-bold text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer">
+              <button type="button" disabled={runningCouncil || selectedSeats.length === 0} onClick={() => void runCouncil()} className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 font-bold text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer">
                 <Wand2 className="h-3.5 w-3.5" /> {runningCouncil ? 'Running Council...' : 'Convene Council'}
               </button>
             </div>
