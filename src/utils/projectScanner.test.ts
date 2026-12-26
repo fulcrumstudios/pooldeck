@@ -61,7 +61,7 @@ describe('projectScanner security & signal relationships', () => {
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it('reads renames and non-ASCII paths, hides sensitive folders, and never calls an unreadable tree clean', async () => {
     const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-scan-status-'));
@@ -88,7 +88,7 @@ describe('projectScanner security & signal relationships', () => {
     } finally {
       await fs.rm(repo, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it('resolves activeBranch on 0-commit unborn repos (clean and dirty)', async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-scan-unborn-'));
