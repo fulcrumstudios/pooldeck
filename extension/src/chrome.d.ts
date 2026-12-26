@@ -23,8 +23,8 @@ declare namespace chrome {
 
   namespace alarms {
     const onAlarm: ChromeEvent<(alarm: { name: string }) => void>;
-    function get(name: string, done: (alarm?: { name: string }) => void): void;
-    function create(name: string, options: { periodInMinutes: number }): void;
+    function create(name: string, options: { when: number }): void;
+    function clear(name: string): void;
   }
 
   namespace action {
