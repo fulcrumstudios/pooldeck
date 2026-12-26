@@ -1,7 +1,9 @@
 import QRCode from 'qrcode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildDemoUltraState, buildExpiryIsoForMonth, buildFreshState } from '../data/plans';
+import { normalizeDashboardState } from '../store/normalizeState';
 import type { DashboardState } from '../types/dashboard';
+import { buildCouncilQuotaPreview } from './adaptiveWorkflows';
 import { sanitizeStateForCloudSync } from './googleOAuth';
 import {
   buildOAuthPhoneSetupUrl,
@@ -189,5 +191,88 @@ describe('phone links in real use', () => {
     expect(snapshot).toMatchObject({ selectedTier: 'ai_pro', billingDayOfMonth: 31 });
     expect(snapshot.pools['antigravity']).toMatchObject({ primaryRemainingPct: 100, weeklyRemainingPct: 0 });
     expect(Object.keys(snapshot.pools)).not.toContain('nonsense');
+  });
+
+  it('keeps hidden external providers and hidden Google pools hidden across snapshot roundtrip and normalization', async () => {
+    const pc = buildFreshState('ai_ultra_20x', 20, true, NOW);
+    pc.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x' };
+    pc.pools['openai-codex'].visible = false;
+    pc.pools['claude-code'] = {
+      ...pc.pools['claude-code'],
+      visible: false,
+      primaryRemainingPct: 60,
+      weeklyRemainingPct: 70,
+      quotaObservedAt: at(-5),
+    };
+    pc.pools['antigravity-partner'].visible = false;
+    pc.pools['google-flow'].visible = false;
+
+    const { snapshot } = await throughLink(pc);
+    expect(snapshot.externalSubscriptions).toEqual(pc.externalSubscriptions);
+    expect(snapshot.pools['openai-codex'].visible).toBe(false);
+    expect(snapshot.pools['claude-code']).toMatchObject({ visible: false, primaryRemainingPct: 60, weeklyRemainingPct: 70 });
+    expect(snapshot.pools['antigravity-partner'].visible).toBe(false);
+    expect(snapshot.pools['google-flow'].visible).toBe(false);
+    expect(snapshot.pools['antigravity'].visible).toBe(true);
+
+    const local = buildFreshState('ai_ultra_20x', 20, true, NOW);
+    local.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x' };
+    local.pools['openai-codex'] = { ...local.pools['openai-codex'], visible: true, primaryRemainingPct: 82, quotaObservedAt: at(-1) };
+    local.pools['claude-code'] = { ...local.pools['claude-code'], visible: true };
+
+    const merged = mergeSnapshotIntoLocalState(local, snapshot);
+    const normalized = normalizeDashboardState(merged);
+    for (const state of [merged, normalized]) {
+      expect(state.pools['openai-codex'].visible).toBe(false);
+      expect(state.pools['claude-code'].visible).toBe(false);
+      expect(state.pools['antigravity-partner'].visible).toBe(false);
+      expect(state.pools['google-flow'].visible).toBe(false);
+      expect(state.pools['antigravity'].visible).toBe(true);
+    }
+
+    const preview = buildCouncilQuotaPreview(normalized, NOW);
+    expect(preview.find((s) => s.seatId === 'codex_astra')).toMatchObject({ eligible: false, defaultSelected: false, ineligibleReason: 'Pool hidden' });
+    expect(preview.find((s) => s.seatId === 'claude_opus')).toMatchObject({ eligible: false, defaultSelected: false });
+    expect(preview.find((s) => s.seatId === 'gemini_neon')).toMatchObject({ eligible: true, defaultSelected: true });
+  });
+
+  it('keeps enabled visible external providers visible and stays within the QR budget with hidden pools', async () => {
+    const enabledVisible = buildFreshState('ai_ultra_20x', 20, true, NOW);
+    enabledVisible.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'pro' };
+    enabledVisible.pools['openai-codex'].visible = true;
+    enabledVisible.pools['claude-code'].visible = true;
+
+    const { snapshot: visibleSnapshot } = await throughLink(enabledVisible);
+    expect(visibleSnapshot.pools['openai-codex'].visible).toBe(true);
+    expect(visibleSnapshot.pools['claude-code'].visible).toBe(true);
+    const visiblePreview = buildCouncilQuotaPreview(normalizeDashboardState(visibleSnapshot), NOW);
+    expect(visiblePreview.find((s) => s.seatId === 'codex_astra')).toMatchObject({ eligible: true, defaultSelected: true });
+
+    const googleOnly = buildFreshState('ai_ultra_20x', 15, true, NOW);
+    const { url: googleUrl, snapshot: googleSnapshot } = await throughLink(googleOnly);
+    expect(googleSnapshot.pools['openai-codex'].visible).toBe(false);
+    expect(googleSnapshot.pools['claude-code'].visible).toBe(false);
+    // Unchanged Google-only dashboards omit all disabled external provider pools (0 extra bytes).
+    const packedPart = googleUrl.split('#snapshot=')[1];
+    expect(packedPart.startsWith('z.') || packedPart.startsWith('p.')).toBe(true);
+    const rawBytes = Uint8Array.from(
+      atob(packedPart.slice(2).replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (packedPart.slice(2).length % 4)) % 4)),
+      (c) => c.charCodeAt(0)
+    );
+    const decodedJson = packedPart.startsWith('z.')
+      ? await new Response(new Response(rawBytes).body!.pipeThrough(new DecompressionStream('deflate-raw'))).text()
+      : new TextDecoder().decode(rawBytes);
+    expect(JSON.parse(decodedJson).p).toEqual({});
+
+    const busyHidden = busyDashboard();
+    busyHidden.pools['openai-codex'].visible = false;
+    busyHidden.pools['claude-code'].visible = false;
+    busyHidden.pools['google-flow'].visible = false;
+    const { url: busyHiddenUrl, snapshot: busyHiddenSnapshot } = await throughLink(busyHidden);
+    const { modules } = QRCode.create(busyHiddenUrl, { errorCorrectionLevel: 'L' });
+    expect(modules.size).toBeLessThanOrEqual(101);
+    expect(busyHiddenSnapshot.pools['openai-codex'].visible).toBe(false);
+    expect(busyHiddenSnapshot.pools['claude-code'].visible).toBe(false);
+    expect(busyHiddenSnapshot.pools['google-flow'].visible).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { buildExpiryIsoForMonth, buildInitialPoolsForTier, getMonthString } from '../data/plans';
+import { buildExpiryIsoForMonth, buildInitialPoolsForTier, getMonthString, subscriptionOf } from '../data/plans';
 import { normalizeDashboardState } from '../store/normalizeState';
 import { leaveDemo } from '../store/planTransitions';
 import type { CreditTranche, DashboardState, PoolState } from '../types/dashboard';
@@ -39,7 +39,7 @@ const TIMES = { m: 'quotaObservedAt', b: 'windowStartedAt', r: 'exactPrimaryRese
 const SOURCES: ReadonlyArray<CreditTranche['source']> = ['monthly_grant', 'manual', 'gcp_bonus'];
 
 type LinkPool = Partial<Record<keyof typeof NUMBERS | keyof typeof TIMES, number>> & {
-  /** Shown (1) or hidden (0), when that differs from the plan. */
+  /** Shown (1) or hidden (0), when that differs from the plan or subscription default. */
   v?: 0 | 1;
   /** The source that confirmed the numbers. */
   f?: string;
@@ -66,7 +66,7 @@ const minuteOf = (time: string | number): number => Math.floor(new Date(time).ge
 
 const entriesOf = <T extends object>(names: T) => Object.entries(names) as Array<{ [K in keyof T]: [K, T[K]] }[keyof T]>;
 
-function packPool(pool: PoolState, plan: PoolState | undefined, now: number): LinkPool {
+function packPool(pool: PoolState, plan: PoolState | undefined, now: number, expectedVisible = plan?.visible): LinkPool {
   const packed: LinkPool = {};
   for (const [key, field] of entriesOf(NUMBERS)) {
     if (pool[field] !== plan?.[field]) packed[key] = pool[field];
@@ -75,7 +75,7 @@ function packPool(pool: PoolState, plan: PoolState | undefined, now: number): Li
     const time = pool[field];
     if (time) packed[key] = minuteOf(time) - now;
   }
-  if (pool.visible !== plan?.visible) packed.v = pool.visible ? 1 : 0;
+  if (pool.visible !== expectedVisible) packed.v = pool.visible ? 1 : 0;
   if (pool.verifiedSource) packed.f = pool.verifiedSource;
   return packed;
 }
@@ -94,7 +94,11 @@ function packState(state: DashboardState): LinkData {
   const { oauthClientId, gcpProjectId } = state.googleLiveSync;
   const pools = Object.entries(state.pools)
     .filter(([, pool]) => pool.metering !== 'entitlement')
-    .map(([id, pool]): [string, LinkPool] => [id, packPool(pool, plan[id], now)]);
+    .map(([id, pool]): [string, LinkPool] => {
+      const subscription = subscriptionOf(id);
+      const expectedVisible = subscription ? state.externalSubscriptions[subscription] : plan[id]?.visible;
+      return [id, packPool(pool, plan[id], now, expectedVisible)];
+    });
   return {
     v: 4,
     n: now,
