@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { AlertTriangle, Sparkles } from 'lucide-react';
 import { PLAN_TIERS, TIER_ORDER } from '../data/plans';
+import { hasOwnData } from '../store/normalizeState';
 import { undoPoint, useDashboardStore } from '../store/useDashboardStore';
 import { Modal } from './ui/Modal';
 import type { Notify } from './ui/Toast';
@@ -18,13 +19,16 @@ function readWholeNumber(text: string, min: number, max: number, fallback: numbe
 }
 
 export function OnboardingModal({ onSaved, onNotify, onClose }: Props) {
-  const store = useDashboardStore.getState();
-  const [tier, setTier] = useState(store.selectedTier);
-  const [day, setDay] = useState(String(store.billingDayOfMonth));
-  const [family, setFamily] = useState(store.familySharingEnabled);
-  const [members, setMembers] = useState(String(Math.max(2, store.familyMemberCount)));
+  const initial = useDashboardStore.getState();
+  const hasSavedData = useDashboardStore(hasOwnData);
+  const [tier, setTier] = useState(initial.selectedTier);
+  const [day, setDay] = useState(String(initial.billingDayOfMonth));
+  const [family, setFamily] = useState(initial.familySharingEnabled);
+  const [members, setMembers] = useState(String(Math.max(2, initial.familyMemberCount)));
+  const [confirmingDemo, setConfirmingDemo] = useState(false);
 
   const save = () => {
+    const store = useDashboardStore.getState();
     store.selectTier(tier, {
       billingDayOfMonth: readWholeNumber(day, 1, 31, store.billingDayOfMonth),
       familySharingEnabled: family,
@@ -37,11 +41,20 @@ export function OnboardingModal({ onSaved, onNotify, onClose }: Props) {
     onClose();
   };
 
-  const loadDemo = () => {
+  const applyDemo = () => {
     const undo = undoPoint();
-    store.loadDemoProfile();
+    useDashboardStore.getState().loadDemoProfile();
     onNotify('Loaded Ultra 20x demo profile.', undo);
     onClose();
+  };
+
+  const handleDemoClick = () => {
+    // Returning users with saved data must confirm before replacing persisted pools, history, and workflows.
+    if (hasOwnData(useDashboardStore.getState())) {
+      setConfirmingDemo(true);
+      return;
+    }
+    applyDemo();
   };
 
   return (
@@ -75,14 +88,59 @@ export function OnboardingModal({ onSaved, onNotify, onClose }: Props) {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-hairline">
-        <button type="button" onClick={loadDemo} className="inline-flex items-center gap-1 rounded-xl surface-elevated border border-hairline px-3 py-1.5 font-semibold text-amber-500 hover:border-amber-500 cursor-pointer">
-          <Sparkles className="h-3.5 w-3.5" /> Explore Ultra 20x Demo
-        </button>
-        <button type="button" onClick={save} className="rounded-xl bg-blue-600 px-4 py-1.5 font-bold text-white hover:bg-blue-500 cursor-pointer">
-          Save Plan
-        </button>
-      </div>
+      {hasSavedData && confirmingDemo ? (
+        <div role="alert" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2.5">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold text-ink">Replace your saved dashboard with Ultra 20x Demo?</p>
+              <p className="text-[11px] text-ink-secondary">
+                Your saved pools, usage logs, credit ledger, council sessions, and custom workflows will be replaced with synthetic placeholder data (API keys and sync connections stay). Export a JSON backup in Sync &amp; Setup first if you want to keep them.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmingDemo(false)}
+              className="rounded-xl surface-elevated border border-hairline px-3 py-1.5 font-semibold text-ink-secondary hover:text-ink cursor-pointer"
+            >
+              Keep My Data
+            </button>
+            <button
+              type="button"
+              onClick={applyDemo}
+              className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-3 py-1.5 font-bold text-white hover:bg-amber-500 cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Replace My Data with Ultra 20x Demo
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2 pt-2 border-t border-hairline">
+          {hasSavedData && (
+            <p className="text-[11px] text-ink-muted">
+              Saved dashboard data detected — switching plans keeps your numbers intact. Loading demo mode requires confirmation because it replaces saved data.
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleDemoClick}
+              className={`inline-flex items-center gap-1 rounded-xl surface-elevated border border-hairline px-3 py-1.5 font-semibold cursor-pointer ${
+                hasSavedData
+                  ? 'text-ink-secondary hover:border-amber-500/60 hover:text-amber-500'
+                  : 'text-amber-500 hover:border-amber-500'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" /> {hasSavedData ? 'Load Ultra 20x Demo…' : 'Explore Ultra 20x Demo'}
+            </button>
+            <button type="button" onClick={save} className="rounded-xl bg-blue-600 px-4 py-1.5 font-bold text-white hover:bg-blue-500 cursor-pointer">
+              Save Plan
+            </button>
+          </div>
+        </div>
+      )}
     </Modal>
   );
 }

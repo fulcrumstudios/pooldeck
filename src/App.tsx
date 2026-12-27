@@ -38,13 +38,32 @@ const ICON_BUTTON = 'rounded-xl border border-hairline surface-elevated p-1.5 te
 
 type DialogId = 'plan' | 'log' | 'phone' | 'audit';
 
+type LoadedSnapshot =
+  | { blocked: true; message: string }
+  | {
+      blocked: false;
+      isDemo: boolean;
+      accept: () => { applied: true; isDemo: boolean } | { applied: false; message: string };
+    };
+
 /** Unpacks a dashboard from a phone link. The result puts it into this browser once the user agrees. */
-async function loadSnapshot(packed: string): Promise<() => void> {
-  const { decodeSnapshotFromHashValue, mergeSnapshotIntoLocalState } = await import('./utils/syncLink');
+async function loadSnapshot(packed: string): Promise<LoadedSnapshot> {
+  const { DEMO_SNAPSHOT_BLOCKED_MESSAGE, applySnapshotToLocalState, decodeSnapshotFromHashValue } = await import('./utils/syncLink');
   const snapshot = await decodeSnapshotFromHashValue(packed);
-  return () => {
-    const store = useDashboardStore.getState();
-    store.importBackupState(mergeSnapshotIntoLocalState(store, snapshot));
+  const current = useDashboardStore.getState();
+  if (snapshot.isDemoData && !current.isDemoData && hasOwnData(current)) {
+    return { blocked: true, message: DEMO_SNAPSHOT_BLOCKED_MESSAGE };
+  }
+  return {
+    blocked: false,
+    isDemo: snapshot.isDemoData,
+    accept: () => {
+      const store = useDashboardStore.getState();
+      const outcome = applySnapshotToLocalState(store, snapshot);
+      if (!outcome.applied) return { applied: false, message: outcome.message };
+      store.importBackupState(outcome.state);
+      return { applied: true, isDemo: outcome.isDemo };
+    },
   };
 }
 
@@ -79,7 +98,7 @@ export default function App() {
   const [overview, setOverview] = useState<OverviewSettings>(DEFAULT_OVERVIEW);
   const [dialog, setDialog] = useState<DialogId | null>(null);
   const [toast, setToast] = useState<ToastContent | null>(null);
-  const [incoming, setIncoming] = useState<{ accept: () => void } | null>(null);
+  const [incoming, setIncoming] = useState<Extract<LoadedSnapshot, { blocked: false }> | null>(null);
 
   const notify = useCallback<Notify>((message, undo) => setToast({ message, undo }), []);
   const closeToast = useCallback(() => setToast(null), []);
@@ -108,12 +127,22 @@ export default function App() {
       openSetup();
       notify('Phone setup ready. Sign in with Google here to get your dashboard.');
     }
+    let cancelled = false;
     if (link.snapshot) {
       loadSnapshot(link.snapshot).then(
-        (accept) => setIncoming({ accept }),
-        (err: unknown) => notify(err instanceof Error ? err.message : 'Could not read the phone link.')
+        (loaded) => {
+          if (cancelled) return;
+          if (loaded.blocked) notify(loaded.message);
+          else setIncoming(loaded);
+        },
+        (err: unknown) => {
+          if (!cancelled) notify(err instanceof Error ? err.message : 'Could not read the phone link.');
+        }
       );
     }
+    return () => {
+      cancelled = true;
+    };
   }, [notify, openSetup]);
 
   /** Q opens and closes the quick log. */
@@ -134,10 +163,15 @@ export default function App() {
   };
 
   const handleAcceptSnapshot = () => {
+    if (!incoming) return;
     const undo = undoPoint();
-    incoming?.accept();
+    const outcome = incoming.accept();
     setIncoming(null);
-    notify('Imported snapshot!', undo);
+    if (!outcome.applied) {
+      notify(outcome.message);
+      return;
+    }
+    notify(outcome.isDemo ? 'Imported demo snapshot (placeholder data).' : 'Imported snapshot!', undo);
   };
 
   return (
@@ -193,15 +227,25 @@ export default function App() {
         <main className="flex-1 min-w-0 space-y-4">
           {incoming && (
             <Banner
-              tone="blue"
+              tone={incoming.isDemo ? 'amber' : 'blue'}
               actions={
                 <>
-                  <button type="button" onClick={handleAcceptSnapshot} className="rounded-lg bg-blue-600 px-3 py-1 font-bold text-white cursor-pointer">Import</button>
+                  <button
+                    type="button"
+                    onClick={handleAcceptSnapshot}
+                    className={`rounded-lg px-3 py-1 font-bold text-white cursor-pointer ${incoming.isDemo ? 'bg-amber-600 hover:bg-amber-500' : 'bg-blue-600'}`}
+                  >
+                    {incoming.isDemo ? 'Import Demo' : 'Import'}
+                  </button>
                   <button type="button" onClick={() => setIncoming(null)} className="rounded-lg surface-card px-3 py-1 cursor-pointer">Dismiss</button>
                 </>
               }
             >
-              <span className="font-semibold">Incoming PoolDeck phone snapshot detected in URL.</span>
+              <span className="font-semibold">
+                {incoming.isDemo
+                  ? 'Incoming PoolDeck demo snapshot detected in URL (placeholder numbers, not your live account).'
+                  : 'Incoming PoolDeck phone snapshot detected in URL.'}
+              </span>
             </Banner>
           )}
 

@@ -5,7 +5,10 @@ import { normalizeDashboardState } from '../store/normalizeState';
 import type { DashboardState } from '../types/dashboard';
 import { buildCouncilQuotaPreview } from './adaptiveWorkflows';
 import { sanitizeStateForCloudSync } from './googleOAuth';
+import { buildBridgePatch } from './localBridge';
 import {
+  DEMO_SNAPSHOT_BLOCKED_MESSAGE,
+  applySnapshotToLocalState,
   buildOAuthPhoneSetupUrl,
   buildZeroLoginSnapshotUrl,
   decodeSnapshotFromHashValue,
@@ -26,11 +29,28 @@ describe('syncLink & Drive cloud sanitization', () => {
   });
 
   it('roundtrips a live dashboard state through buildZeroLoginSnapshotUrl without leaking API keys', async () => {
-    const state = buildDemoUltraState(new Date('2026-12-10T10:00:00Z'));
-    state.pools['antigravity'].primaryRemainingPct = 78;
-    state.pools['antigravity'].weeklyRemainingPct = 71;
-    state.pools['antigravity-partner'].primaryRemainingPct = 100;
-    state.pools['google-flow'].used = 4200;
+    const now = new Date('2026-12-10T10:00:00Z');
+    const observedAt = now.toISOString();
+    const state = buildFreshState('ai_ultra_20x', 15, true, now);
+    state.pools['antigravity'] = {
+      ...state.pools['antigravity'],
+      primaryRemainingPct: 78,
+      weeklyRemainingPct: 71,
+      quotaObservedAt: observedAt,
+      lastUpdatedAt: observedAt,
+    };
+    state.pools['antigravity-partner'] = {
+      ...state.pools['antigravity-partner'],
+      primaryRemainingPct: 100,
+      quotaObservedAt: observedAt,
+      lastUpdatedAt: observedAt,
+    };
+    state.pools['google-flow'] = {
+      ...state.pools['google-flow'],
+      used: 4200,
+      quotaObservedAt: observedAt,
+      lastUpdatedAt: observedAt,
+    };
     state.advisorConfig.savedApiKey = 'AIza-SUPER-SECRET-KEY';
     state.advisorConfig.rememberApiKeyLocally = true;
 
@@ -45,6 +65,7 @@ describe('syncLink & Drive cloud sanitization', () => {
     const rawHashValue = url.split('#snapshot=')[1];
     const restored = await decodeSnapshotFromHashValue(rawHashValue);
 
+    expect(restored.isDemoData).toBe(false);
     expect(restored.selectedTier).toBe('ai_ultra_20x');
     expect(restored.pools['antigravity'].primaryRemainingPct).toBe(78);
     expect(restored.pools['antigravity'].weeklyRemainingPct).toBe(71);
@@ -54,15 +75,22 @@ describe('syncLink & Drive cloud sanitization', () => {
     expect(restored.advisorConfig.rememberApiKeyLocally).toBe(false);
   });
 
-  it('mergeSnapshotIntoLocalState takes snapshot telemetry but preserves local credentials & config', async () => {
-    const remote = buildDemoUltraState(new Date('2026-12-10T10:00:00Z'));
-    remote.pools['antigravity'].primaryRemainingPct = 12;
+  it('mergeSnapshotIntoLocalState takes live snapshot telemetry while preserving local credentials & config', async () => {
+    const now = new Date('2026-12-10T10:00:00Z');
+    const observedAt = now.toISOString();
+    const remote = buildFreshState('ai_ultra_20x', 15, true, now);
+    remote.pools['antigravity'] = {
+      ...remote.pools['antigravity'],
+      primaryRemainingPct: 12,
+      quotaObservedAt: observedAt,
+      lastUpdatedAt: observedAt,
+    };
     remote.googleLiveSync.oauthClientId = 'remote-client.apps.googleusercontent.com';
     remote.googleLiveSync.gcpProjectId = 'remote-project';
     const url = await buildZeroLoginSnapshotUrl('https://pooldeck.fulcrumstudios.dev/', remote);
     const snapshot = await decodeSnapshotFromHashValue(url.split('#snapshot=')[1]);
 
-    const local = buildDemoUltraState(new Date('2026-12-10T10:00:00Z'));
+    const local = buildDemoUltraState(now);
     local.advisorConfig.savedApiKey = 'AIza-LOCAL-KEY';
     local.advisorConfig.rememberApiKeyLocally = true;
     local.googleLiveSync.oauthClientId = 'local-client.apps.googleusercontent.com';
@@ -274,5 +302,114 @@ describe('phone links in real use', () => {
     expect(busyHiddenSnapshot.pools['openai-codex'].visible).toBe(false);
     expect(busyHiddenSnapshot.pools['claude-code'].visible).toBe(false);
     expect(busyHiddenSnapshot.pools['google-flow'].visible).toBe(false);
+  });
+
+  it('preserves isDemoData in demo snapshots without fabricating quotaObservedAt or leaking to bridge (W2-PD-06)', async () => {
+    const unpackRawPayload = async (url: string) => {
+      const packedPart = url.split('#snapshot=')[1];
+      const rawBytes = Uint8Array.from(
+        atob(packedPart.slice(2).replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (packedPart.slice(2).length % 4)) % 4)),
+        (c) => c.charCodeAt(0)
+      );
+      const decodedJson = packedPart.startsWith('z.')
+        ? await new Response(new Response(rawBytes).body!.pipeThrough(new DecompressionStream('deflate-raw'))).text()
+        : new TextDecoder().decode(rawBytes);
+      return JSON.parse(decodedJson) as Record<string, unknown>;
+    };
+
+    // Real dashboards omit `d` completely (0 extra bytes for QR budget).
+    const realUrl = (await throughLink(busyDashboard())).url;
+    expect(await unpackRawPayload(realUrl)).not.toHaveProperty('d');
+
+    const demo = buildDemoUltraState(NOW);
+    const { url: demoUrl, snapshot: demoSnapshot } = await throughLink(demo);
+    expect((await unpackRawPayload(demoUrl)).d).toBe(1);
+    expect(demoSnapshot.isDemoData).toBe(true);
+    expect(demoSnapshot.selectedTier).toBe('ai_ultra_20x');
+    expect(demoSnapshot.pools['google-flow'].used).toBe(1200);
+    for (const pool of Object.values(demoSnapshot.pools)) {
+      expect(pool.quotaObservedAt).toBeUndefined();
+      expect(pool.verifiedSource).toBeNull();
+    }
+
+    // Even a tampered demo link carrying m/f timestamps must never mint verified or observed readings.
+    const tampered = {
+      v: 4,
+      n: Math.floor(NOW.getTime() / 60_000),
+      t: ['ai_ultra_20x', 15, 0, 0],
+      p: { 'google-flow': { u: 1200, m: -1, f: 'extension_live' } },
+      c: [],
+      k: [],
+      d: 1,
+    };
+    const tamperedSnap = await decodeSnapshotFromHashValue(`p.${btoa(JSON.stringify(tampered))}`);
+    expect(tamperedSnap.isDemoData).toBe(true);
+    expect(tamperedSnap.pools['google-flow'].quotaObservedAt).toBeUndefined();
+    expect(tamperedSnap.pools['google-flow'].verifiedSource).toBeNull();
+
+    // Importing a demo snapshot onto a fresh browser keeps demo classification and pushes nothing to the local bridge.
+    const fresh = buildFreshState('ai_pro', 15, false, NOW);
+    const outcome = applySnapshotToLocalState(fresh, demoSnapshot);
+    expect(outcome).toMatchObject({ applied: true, isDemo: true });
+    expect(outcome.state.isDemoData).toBe(true);
+    expect(outcome.state.pools['google-flow'].used).toBe(1200);
+    expect(outcome.state.pools['google-flow'].quotaObservedAt).toBeUndefined();
+    const renormalized = normalizeDashboardState(outcome.state);
+    expect(renormalized.isDemoData).toBe(true);
+    expect(renormalized.pools['google-flow'].quotaObservedAt).toBeUndefined();
+    const bridgePatch = buildBridgePatch(renormalized, [], NOW);
+    expect(bridgePatch).toEqual({ pools: {}, poolFlags: {} });
+    expect(bridgePatch).not.toHaveProperty('tierConfigured');
+    expect(bridgePatch).not.toHaveProperty('selectedTier');
+  });
+
+  it('refuses to overwrite real user telemetry when importing a demo snapshot (W2-PD-06)', async () => {
+    const demo = buildDemoUltraState(NOW);
+    const { snapshot: demoSnapshot } = await throughLink(demo);
+
+    // Returning user with older real readings on AI Pro.
+    const realUser = buildFreshState('ai_pro', 10, true, NOW);
+    const olderObserved = at(-1440);
+    realUser.pools['google-flow'] = {
+      ...realUser.pools['google-flow'],
+      used: 250,
+      quotaObservedAt: olderObserved,
+      lastUpdatedAt: olderObserved,
+      verifiedSource: 'extension_live',
+    };
+    realUser.pools['antigravity'] = {
+      ...realUser.pools['antigravity'],
+      primaryRemainingPct: 88,
+      quotaObservedAt: olderObserved,
+      lastUpdatedAt: olderObserved,
+    };
+
+    const outcome = applySnapshotToLocalState(realUser, demoSnapshot);
+    expect(outcome).toEqual({
+      applied: false,
+      reason: 'demo_blocked_by_own_data',
+      state: realUser,
+      message: DEMO_SNAPSHOT_BLOCKED_MESSAGE,
+    });
+
+    const merged = mergeSnapshotIntoLocalState(realUser, demoSnapshot);
+    expect(merged).toBe(realUser);
+    expect(merged.isDemoData).toBe(false);
+    expect(merged.selectedTier).toBe('ai_pro');
+    expect(merged.pools['google-flow']).toMatchObject({ used: 250, quotaObservedAt: olderObserved });
+    expect(merged.pools['antigravity']).toMatchObject({ primaryRemainingPct: 88, quotaObservedAt: olderObserved });
+    expect(buildBridgePatch(merged, [], NOW)).toMatchObject({ tierConfigured: true, selectedTier: 'ai_pro' });
+
+    // Even before onboarding completes, real observed pool readings must not be clobbered by a demo snapshot.
+    const unOnboardedWithTelemetry = buildFreshState('ai_pro', 15, false, NOW);
+    unOnboardedWithTelemetry.pools['google-flow'] = {
+      ...unOnboardedWithTelemetry.pools['google-flow'],
+      used: 400,
+      quotaObservedAt: at(-60),
+      lastUpdatedAt: at(-60),
+    };
+    const blockedUnonboarded = applySnapshotToLocalState(unOnboardedWithTelemetry, demoSnapshot);
+    expect(blockedUnonboarded.applied).toBe(false);
+    expect(blockedUnonboarded.state).toBe(unOnboardedWithTelemetry);
   });
 });

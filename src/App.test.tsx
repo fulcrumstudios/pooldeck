@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
-import { buildDemoUltraState } from './data/plans';
+import { buildDemoUltraState, buildFreshState } from './data/plans';
 import { useDashboardStore } from './store/useDashboardStore';
+import { buildBridgePatch } from './utils/localBridge';
 import { buildZeroLoginSnapshotUrl } from './utils/syncLink';
 
 const store = () => useDashboardStore.getState();
@@ -78,8 +79,14 @@ describe('PoolDeck App E2E UI', () => {
     expect(window.location.hash).toBe('');
     unmount();
 
-    const remote = buildDemoUltraState(new Date('2026-12-10T10:00:00Z'));
-    remote.pools['antigravity'].primaryRemainingPct = 12;
+    const remoteNow = new Date('2026-12-10T10:00:00Z');
+    const remote = buildFreshState('ai_ultra_20x', 15, true, remoteNow);
+    remote.pools['antigravity'] = {
+      ...remote.pools['antigravity'],
+      primaryRemainingPct: 12,
+      quotaObservedAt: remoteNow.toISOString(),
+      lastUpdatedAt: remoteNow.toISOString(),
+    };
     const url = await buildZeroLoginSnapshotUrl('http://localhost/', remote);
     window.history.replaceState(null, '', `#snapshot=${url.split('#snapshot=')[1]}`);
     await renderApp();
@@ -90,9 +97,11 @@ describe('PoolDeck App E2E UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
     expect(useDashboardStore.getState().pools['antigravity'].primaryRemainingPct).toBe(12);
+    expect(useDashboardStore.getState().isDemoData).toBe(false);
 
     fireEvent.click(button('Undo'));
     expect(store().pools['antigravity'].primaryRemainingPct).toBe(35);
+    expect(store().isDemoData).toBe(true);
   });
 
   it('supports One-Click Session Awareness banner on Pool Deck and live Turn-0 preview in Sync & Setup', async () => {
@@ -213,6 +222,101 @@ describe('links into the app', () => {
     await renderApp();
     expect(await screen.findByRole('status')).toHaveTextContent(/phone link is damaged/);
     expect(screen.queryByText(/Incoming PoolDeck phone snapshot/)).not.toBeInTheDocument();
+  });
+
+  it('refuses a demo #snapshot= link when this browser already has real user data (W2-PD-06)', async () => {
+    store().selectTier('ai_pro', { completeOnboarding: true });
+    store().updatePoolNumeric('google-flow', 777);
+    const observedBefore = store().pools['google-flow'].quotaObservedAt;
+
+    const demoUrl = await buildZeroLoginSnapshotUrl('http://localhost/', buildDemoUltraState(new Date('2026-12-10T10:00:00Z')));
+    window.history.replaceState(null, '', `#snapshot=${demoUrl.split('#snapshot=')[1]}`);
+    await renderApp();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/Blocked demo phone snapshot/);
+    expect(screen.queryByRole('button', { name: /^Import/i })).not.toBeInTheDocument();
+    expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_pro' });
+    expect(store().pools['google-flow']).toMatchObject({ used: 777, quotaObservedAt: observedBefore });
+  });
+
+  it('imports a demo #snapshot= link on a fresh browser as demo data without fabricating readings or leaking to bridge (W2-PD-06)', async () => {
+    const demoUrl = await buildZeroLoginSnapshotUrl('http://localhost/', buildDemoUltraState(new Date('2026-12-10T10:00:00Z')));
+    window.history.replaceState(null, '', `#snapshot=${demoUrl.split('#snapshot=')[1]}`);
+    await renderApp();
+
+    expect(await screen.findByText(/Incoming PoolDeck demo snapshot/i)).toBeInTheDocument();
+    fireEvent.click(button('Import Demo'));
+
+    expect(store().isDemoData).toBe(true);
+    expect(store().selectedTier).toBe('ai_ultra_20x');
+    expect(store().pools['google-flow'].used).toBe(1200);
+    expect(store().pools['google-flow'].quotaObservedAt).toBeUndefined();
+    expect(screen.getByText('Demo Data Active')).toBeInTheDocument();
+    expect(buildBridgePatch(store())).toEqual({ pools: {}, poolFlags: {} });
+  });
+
+  it('blocks a pending demo #snapshot= banner if the user creates real data before clicking Import Demo (W2-PD-06)', async () => {
+    const demoUrl = await buildZeroLoginSnapshotUrl('http://localhost/', buildDemoUltraState(new Date('2026-12-10T10:00:00Z')));
+    window.history.replaceState(null, '', `#snapshot=${demoUrl.split('#snapshot=')[1]}`);
+    await renderApp();
+
+    expect(await screen.findByText(/Incoming PoolDeck demo snapshot/i)).toBeInTheDocument();
+    act(() => {
+      store().selectTier('ai_pro', { completeOnboarding: true });
+      store().updatePoolNumeric('google-flow', 444);
+    });
+
+    fireEvent.click(button('Import Demo'));
+    expect(await screen.findByRole('status')).toHaveTextContent(/Blocked demo phone snapshot/);
+    expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_pro' });
+    expect(store().pools['google-flow'].used).toBe(444);
+  });
+});
+
+describe('plan modal demo safety (W2-PD-01)', () => {
+  it('keeps 1-click Explore Ultra 20x Demo for fresh installations', async () => {
+    await renderApp();
+    fireEvent.click(button('Choose My Plan'));
+    const dialog = await screen.findByRole('dialog', { name: 'Choose Your Google AI Plan' });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Explore Ultra 20x Demo/i }));
+    expect(store()).toMatchObject({ isDemoData: true, selectedTier: 'ai_ultra_20x' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('guards returning users against 1-click demo overwrite in OnboardingModal and preserves data until explicitly confirmed', async () => {
+    store().selectTier('ai_pro', { completeOnboarding: true });
+    store().updatePoolNumeric('google-flow', 777);
+    store().logQuickAction('google-flow', 23, '+23 real test');
+    await renderApp();
+
+    // Open plan switcher via header plan badge
+    fireEvent.click(screen.getByTitle('Change your plan'));
+    const dialog = await screen.findByRole('dialog', { name: 'Choose Your Google AI Plan' });
+    expect(within(dialog).queryByRole('button', { name: /^Explore Ultra 20x Demo$/i })).not.toBeInTheDocument();
+
+    // First click opens explicit confirmation warning without mutating persisted data
+    fireEvent.click(within(dialog).getByRole('button', { name: /Load Ultra 20x Demo/i }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(/Replace your saved dashboard with Ultra 20x Demo/i);
+    expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_pro' });
+    expect(store().pools['google-flow'].used).toBe(800);
+    expect(store().usageLogs.length).toBe(1);
+
+    // Cancel keeps all existing data untouched
+    fireEvent.click(within(dialog).getByRole('button', { name: /Keep My Data/i }));
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_pro' });
+    expect(store().pools['google-flow'].used).toBe(800);
+
+    // Explicit second-step confirmation loads demo and provides Undo recovery
+    fireEvent.click(within(dialog).getByRole('button', { name: /Load Ultra 20x Demo/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Replace My Data with Ultra 20x Demo/i }));
+    expect(store()).toMatchObject({ isDemoData: true, selectedTier: 'ai_ultra_20x' });
+    expect(store().pools['google-flow'].used).toBe(1200);
+
+    fireEvent.click(button('Undo'));
+    expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_pro' });
+    expect(store().pools['google-flow'].used).toBe(800);
+    expect(store().usageLogs.length).toBe(1);
   });
 });
 

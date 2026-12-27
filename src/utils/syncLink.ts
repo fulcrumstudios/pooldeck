@@ -1,5 +1,5 @@
-import { buildExpiryIsoForMonth, buildInitialPoolsForTier, getMonthString, subscriptionOf } from '../data/plans';
-import { normalizeDashboardState } from '../store/normalizeState';
+import { NEVER_EDITED, buildExpiryIsoForMonth, buildInitialPoolsForTier, getMonthString, subscriptionOf } from '../data/plans';
+import { hasOwnData, normalizeDashboardState } from '../store/normalizeState';
 import { leaveDemo } from '../store/planTransitions';
 import type { CreditTranche, DashboardState, PoolState } from '../types/dashboard';
 import { withLaterReadings } from './poolReadings';
@@ -60,23 +60,26 @@ interface LinkData {
   k: string[];
   /** Google OAuth client ID and Cloud project. */
   g?: [clientId: string, projectId: string];
+  /** Set to 1 only when the link carries synthetic demo data (0 extra bytes for real dashboards). */
+  d?: 1;
 }
 
 const minuteOf = (time: string | number): number => Math.floor(new Date(time).getTime() / 60_000);
 
 const entriesOf = <T extends object>(names: T) => Object.entries(names) as Array<{ [K in keyof T]: [K, T[K]] }[keyof T]>;
 
-function packPool(pool: PoolState, plan: PoolState | undefined, now: number, expectedVisible = plan?.visible): LinkPool {
+function packPool(pool: PoolState, plan: PoolState | undefined, now: number, expectedVisible = plan?.visible, isDemo = false): LinkPool {
   const packed: LinkPool = {};
   for (const [key, field] of entriesOf(NUMBERS)) {
     if (pool[field] !== plan?.[field]) packed[key] = pool[field];
   }
   for (const [key, field] of entriesOf(TIMES)) {
+    if (isDemo && field === 'quotaObservedAt') continue;
     const time = pool[field];
     if (time) packed[key] = minuteOf(time) - now;
   }
   if (pool.visible !== expectedVisible) packed.v = pool.visible ? 1 : 0;
-  if (pool.verifiedSource) packed.f = pool.verifiedSource;
+  if (!isDemo && pool.verifiedSource) packed.f = pool.verifiedSource;
   return packed;
 }
 
@@ -97,7 +100,7 @@ function packState(state: DashboardState): LinkData {
     .map(([id, pool]): [string, LinkPool] => {
       const subscription = subscriptionOf(id);
       const expectedVisible = subscription ? state.externalSubscriptions[subscription] : plan[id]?.visible;
-      return [id, packPool(pool, plan[id], now, expectedVisible)];
+      return [id, packPool(pool, plan[id], now, expectedVisible, state.isDemoData)];
     });
   return {
     v: 4,
@@ -108,6 +111,7 @@ function packState(state: DashboardState): LinkData {
     c: state.creditTranches.filter((t) => minuteOf(t.expiresAt) > now).map((t) => packTranche(t, now)),
     k: state.perks.filter((p) => p.completed).map((p) => p.id),
     ...(oauthClientId || gcpProjectId ? { g: [oauthClientId, gcpProjectId] } : {}),
+    ...(state.isDemoData ? { d: 1 as const } : {}),
   };
 }
 
@@ -123,15 +127,26 @@ export type DashboardSnapshot = Omit<DashboardState, 'perks' | 'creditTranches'>
 
 function toSnapshot(saved: Record<string, unknown>): DashboardSnapshot {
   // A link never sets how this browser talks to AI engines.
-  const { perks, creditTranches, ...state } = normalizeDashboardState({ ...saved, schemaVersion: 9, advisorConfig: undefined });
-  return { ...state, ...(saved.perks ? { perks } : {}), ...(saved.creditTranches ? { creditTranches } : {}) };
+  const isDemoData = saved.isDemoData === true;
+  const { perks, creditTranches, ...state } = normalizeDashboardState({ ...saved, isDemoData, schemaVersion: 9, advisorConfig: undefined });
+  // Synthetic demo snapshots must never carry verified or observed timestamps.
+  const pools = isDemoData
+    ? Object.fromEntries(
+        Object.entries(state.pools).map(([id, pool]) => {
+          const { quotaObservedAt: _ignored, ...rest } = pool;
+          return [id, { ...rest, verifiedSource: null, lastVerifiedAt: null, lastUpdatedAt: pool.lastResetAt }];
+        })
+      )
+    : state.pools;
+  return { ...state, isDemoData, pools, ...(saved.perks ? { perks } : {}), ...(saved.creditTranches ? { creditTranches } : {}) };
 }
 
-function unpackPool(packed: LinkPool, timeAt: (minutes?: number) => string | undefined): Record<string, unknown> {
-  const measuredAt = timeAt(packed.m);
-  const pool: Record<string, unknown> = { verifiedSource: packed.f, lastVerifiedAt: packed.f && measuredAt, lastUpdatedAt: measuredAt };
+function unpackPool(packed: LinkPool, timeAt: (minutes?: number) => string | undefined, isDemo = false): Record<string, unknown> {
+  const measuredAt = isDemo ? undefined : timeAt(packed.m);
+  const verifiedSource = isDemo ? undefined : packed.f;
+  const pool: Record<string, unknown> = { verifiedSource, lastVerifiedAt: verifiedSource && measuredAt, lastUpdatedAt: measuredAt };
   for (const [key, field] of entriesOf(NUMBERS)) pool[field] = packed[key];
-  for (const [key, field] of entriesOf(TIMES)) pool[field] = timeAt(packed[key]);
+  for (const [key, field] of entriesOf(TIMES)) pool[field] = isDemo && field === 'quotaObservedAt' ? undefined : timeAt(packed[key]);
   if (packed.v !== undefined) pool.visible = packed.v === 1;
   return pool;
 }
@@ -140,14 +155,16 @@ function unpackState(data: LinkData): Record<string, unknown> {
   const timeAt = (minutes?: number) => (minutes === undefined ? undefined : new Date((data.n + minutes) * 60_000).toISOString());
   const [tier, billingDay, yearly, family] = data.t;
   const [codex, claude] = data.x ?? ['', ''];
+  const isDemoData = data.d === 1;
   return {
     selectedTier: tier,
     billingDayOfMonth: billingDay,
     billingCycle: yearly ? 'annual' : 'monthly',
     familySharingEnabled: family > 0,
     familyMemberCount: family || 1,
+    isDemoData,
     externalSubscriptions: { codexEnabled: Boolean(codex), codexTier: codex || 'plus', claudeEnabled: Boolean(claude), claudeTier: claude || 'pro' },
-    pools: Object.fromEntries(Object.entries(data.p).map(([id, packed]) => [id, unpackPool(packed, timeAt)])),
+    pools: Object.fromEntries(Object.entries(data.p).map(([id, packed]) => [id, unpackPool(packed, timeAt, isDemoData)])),
     creditTranches: data.c.map(([grantMonth, grantedUsd, spentUsd, claimed, source = 0, expiresAt], i) => ({
       id: `tranche-${grantMonth}-${i}`, grantMonth, grantedUsd, spentUsd, claimed: claimed === 1, source: SOURCES[source], expiresAt: timeAt(expiresAt),
     })),
@@ -207,14 +224,31 @@ export async function decodeSnapshotFromHashValue(rawValue: string): Promise<Das
   }
 }
 
+export const DEMO_SNAPSHOT_BLOCKED_MESSAGE =
+  'Blocked demo phone snapshot because this browser already has your own dashboard data.';
+
+export type SnapshotMergeResult =
+  | { applied: true; state: DashboardState; isDemo: boolean }
+  | { applied: false; reason: 'demo_blocked_by_own_data'; state: DashboardState; message: string };
+
 /**
  * Takes over the plan, credits and perks from a link. Each pool keeps whichever numbers were measured last, and keys,
- * settings and Google IDs that are already here stay.
+ * settings and Google IDs that are already here stay. Refuses to overwrite real user data with a synthetic demo snapshot.
  */
-export function mergeSnapshotIntoLocalState(current: DashboardState, snapshot: DashboardSnapshot): DashboardState {
-  const local = leaveDemo(current, new Date());
-  return {
+export function applySnapshotToLocalState(current: DashboardState, snapshot: DashboardSnapshot): SnapshotMergeResult {
+  if (snapshot.isDemoData && !current.isDemoData && hasOwnData(current)) {
+    return {
+      applied: false,
+      reason: 'demo_blocked_by_own_data',
+      state: current,
+      message: DEMO_SNAPSHOT_BLOCKED_MESSAGE,
+    };
+  }
+  const now = new Date();
+  const local = leaveDemo(current, now);
+  const state: DashboardState = {
     ...local,
+    isDemoData: snapshot.isDemoData,
     onboarded: true,
     selectedTier: snapshot.selectedTier,
     billingDayOfMonth: snapshot.billingDayOfMonth,
@@ -230,6 +264,11 @@ export function mergeSnapshotIntoLocalState(current: DashboardState, snapshot: D
       oauthClientId: local.googleLiveSync.oauthClientId || snapshot.googleLiveSync.oauthClientId,
       gcpProjectId: local.googleLiveSync.gcpProjectId || snapshot.googleLiveSync.gcpProjectId,
     },
-    stateUpdatedAt: new Date().toISOString(),
+    stateUpdatedAt: snapshot.isDemoData ? NEVER_EDITED : now.toISOString(),
   };
+  return { applied: true, state, isDemo: snapshot.isDemoData };
+}
+
+export function mergeSnapshotIntoLocalState(current: DashboardState, snapshot: DashboardSnapshot): DashboardState {
+  return applySnapshotToLocalState(current, snapshot).state;
 }

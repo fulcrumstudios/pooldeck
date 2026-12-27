@@ -64,7 +64,11 @@ export function PhoneSyncModal({ onNotify, onClose }: { onNotify: Notify; onClos
 
       <p className="text-ink-secondary">{MODES.find((m) => m.id === mode)?.about}</p>
       {isMissingClientId && <p className="text-amber-500">Add your Google OAuth Client ID in Sync &amp; Setup first.</p>}
-      {mode === 'snapshot' && isDemoData && <p className="text-amber-500">You are looking at demo data, so that is what your phone will get.</p>}
+      {mode === 'snapshot' && isDemoData && (
+        <p className="text-amber-500">
+          You are looking at demo data. This snapshot stays marked as demo data and will not overwrite a device that already has saved data.
+        </p>
+      )}
 
       {link && (
         <>
