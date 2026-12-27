@@ -274,10 +274,131 @@ export const postMetaPatchToBridge = (proposal: MetaCoachPatchProposal, bridgeUr
 export const postMetaRollbackToBridge = (version?: number, bridgeUrl?: string): Promise<boolean> =>
   postAccepted(bridgeUrl, '/meta-review/rollback', { version });
 
-export const runHighEffortCouncilViaBridge = (
+export type CouncilBridgeRequestResult =
+  | { ok: true; data: CouncilSessionRecord }
+  | { ok: false; kind: 'invalid_origin'; message: string }
+  | { ok: false; kind: 'offline'; message: string }
+  | { ok: false; kind: 'timeout'; message: string }
+  | { ok: false; kind: 'http'; status: number; message: string; runningSince?: string }
+  | { ok: false; kind: 'invalid_json'; message: string };
+
+const COUNCIL_REQUEST_TIMEOUT_MS = 150_000;
+
+function isTimeoutOrAbortError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && typeof cur === 'object' && !seen.has(cur)) {
+    seen.add(cur);
+    const name = 'name' in cur ? String(cur.name) : '';
+    const code = 'code' in cur ? String(cur.code) : '';
+    const message = 'message' in cur ? String(cur.message) : '';
+    if (
+      name === 'AbortError' ||
+      name === 'TimeoutError' ||
+      /TIMED?OUT|ABORT/i.test(code) ||
+      /\b(timed?\s*out|timeout|abort(?:ed)?)\b/i.test(message)
+    ) {
+      return true;
+    }
+    cur = 'cause' in cur ? cur.cause : null;
+  }
+  return false;
+}
+
+function isCouncilSessionRecord(value: unknown): value is CouncilSessionRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Partial<CouncilSessionRecord>;
+  return typeof record.id === 'string' && Array.isArray(record.seats) && Array.isArray(record.proposals);
+}
+
+export async function requestHighEffortCouncilViaBridge(
+  payload: { focusTopic: string; includeWebResearch: boolean; seats: CouncilSeatId[]; contextSummary: string },
+  bridgeUrl?: string,
+  timeoutMs = COUNCIL_REQUEST_TIMEOUT_MS
+): Promise<CouncilBridgeRequestResult> {
+  const base = resolveLocalBridgeBase(bridgeUrl);
+  if (!base) {
+    return {
+      ok: false,
+      kind: 'invalid_origin',
+      message: 'Local bridge URL must point to http://127.0.0.1 or http://localhost.',
+    };
+  }
+  const ctrl = new AbortController();
+  const timer = globalThis.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`${base}/meta-council/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    const raw = await resp.text();
+    if (!resp.ok) {
+      let serverError: string | null = null;
+      let runningSince: string | undefined;
+      try {
+        const parsed = JSON.parse(raw) as { error?: unknown; runningSince?: unknown };
+        if (typeof parsed?.error === 'string' && parsed.error.trim()) serverError = parsed.error.trim();
+        if (typeof parsed?.runningSince === 'string' && parsed.runningSince.trim()) runningSince = parsed.runningSince.trim();
+      } catch {
+        /* ignore non-JSON error bodies */
+      }
+      const fallback =
+        resp.status === 409
+          ? 'A council deliberation is already running.'
+          : `Local bridge returned HTTP ${resp.status} while running the council.`;
+      return {
+        ok: false,
+        kind: 'http',
+        status: resp.status,
+        message: serverError ?? fallback,
+        ...(runningSince ? { runningSince } : {}),
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return {
+        ok: false,
+        kind: 'invalid_json',
+        message: 'Local bridge returned an unreadable council response.',
+      };
+    }
+    if (!isCouncilSessionRecord(parsed)) {
+      return {
+        ok: false,
+        kind: 'invalid_json',
+        message: 'Local bridge returned an incomplete council response.',
+      };
+    }
+    return { ok: true, data: parsed };
+  } catch (err) {
+    if (ctrl.signal.aborted || isTimeoutOrAbortError(err)) {
+      return {
+        ok: false,
+        kind: 'timeout',
+        message: 'Council deliberation timed out — it may still be running on the local bridge. Check the bridge terminal before retrying.',
+      };
+    }
+    return {
+      ok: false,
+      kind: 'offline',
+      message: 'Local bridge is offline.',
+    };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+export async function runHighEffortCouncilViaBridge(
   payload: { focusTopic: string; includeWebResearch: boolean; seats: CouncilSeatId[]; contextSummary: string },
   bridgeUrl?: string
-): Promise<CouncilSessionRecord | null> => postToBridge<CouncilSessionRecord>(bridgeUrl, '/meta-council/run', payload, 150_000);
+): Promise<CouncilSessionRecord | null> {
+  const result = await requestHighEffortCouncilViaBridge(payload, bridgeUrl);
+  return result.ok ? result.data : null;
+}
 
 export const syncLivingWorkflowsToBridge = (
   payload: { workflows?: LivingWorkflowBlueprint[]; toolRadar: EmergingToolEntry[]; summary: string },

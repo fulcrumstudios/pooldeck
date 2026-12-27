@@ -5,9 +5,8 @@ import type { PoolRefresh } from '../hooks/usePoolRefresh';
 import { useDashboardStore } from '../store/useDashboardStore';
 import type { CouncilSeatId, DismissReason, MetaCoachPatchProposal, NextMoveCard, PromptOutcomeEvent, ToolRadarStatus } from '../types/dashboard';
 import { buildCouncilContextSummary, buildCouncilQuotaPreview, buildLocalSynthesisCouncilSession, resolveLivingWorkflowForSubscriptions, shouldNudgeCouncil } from '../utils/adaptiveWorkflows';
-import { PaidFallbackConfirmationRequiredError, polishTopNextMoveCards } from '../utils/aiAdvisor';
 import { copyText } from '../utils/clipboard';
-import { postMetaPatchToBridge, postMetaRollbackToBridge, postOutcomeEventToBridge, runHighEffortCouncilViaBridge, syncLivingWorkflowsToBridge } from '../utils/localBridge';
+import { postMetaPatchToBridge, postMetaRollbackToBridge, postOutcomeEventToBridge, requestHighEffortCouncilViaBridge, syncLivingWorkflowsToBridge } from '../utils/localBridge';
 import { runBrowserMetaCoachAnalysis } from '../utils/metaCoach';
 import { generateNextMoveCards } from '../utils/nextMovesEngine';
 import type { Notify } from './ui/Toast';
@@ -156,6 +155,7 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const [councilWeb, setCouncilWeb] = useState(false);
   const [seatOverrides, setSeatOverrides] = useState<Partial<Record<CouncilSeatId, boolean>>>({});
   const [runningCouncil, setRunningCouncil] = useState(false);
+  const [councilError, setCouncilError] = useState<string | null>(null);
   const [toolName, setToolName] = useState('');
   const [toolImpact, setToolImpact] = useState('');
 
@@ -172,12 +172,15 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const polish = async (allowPaidFallback = false) => {
     setPolishing(true);
     setPaidPolishPrompt(null);
+    let PaidFallbackErrorCtor: (new (message: string) => Error) | null = null;
     try {
+      const { PaidFallbackConfirmationRequiredError, polishTopNextMoveCards } = await import('../utils/aiAdvisor');
+      PaidFallbackErrorCtor = PaidFallbackConfirmationRequiredError;
       const res = await polishTopNextMoveCards(moves.topCards, state, { allowPaidFallback });
       setWordings(res.updates);
       onNotify(`Polished top cards via ${res.engine === 'antigravity_bridge' ? 'Antigravity' : 'Gemini API'}.`);
     } catch (e) {
-      if (e instanceof PaidFallbackConfirmationRequiredError) setPaidPolishPrompt(e.message);
+      if (PaidFallbackErrorCtor && e instanceof PaidFallbackErrorCtor) setPaidPolishPrompt(e.message);
       onNotify(e instanceof Error ? e.message : 'Prompt polish failed.');
     } finally {
       setPolishing(false);
@@ -187,11 +190,24 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const runCouncil = async () => {
     if (selectedSeats.length === 0) return;
     setRunningCouncil(true);
+    setCouncilError(null);
     try {
       const question = { focusTopic: councilTopic, includeWebResearch: councilWeb, seats: selectedSeats, contextSummary: buildCouncilContextSummary(state, now) };
-      const live = await runHighEffortCouncilViaBridge(question, bridgeUrl());
-      state.recordCouncilSession(live ?? buildLocalSynthesisCouncilSession(state, councilTopic, selectedSeats, new Date()));
-      onNotify(live ? 'Live Multi-Lab Council completed.' : 'Local bridge offline — generated instant local council synthesis.');
+      const res = await requestHighEffortCouncilViaBridge(question, bridgeUrl());
+      if (res.ok) {
+        state.recordCouncilSession(res.data);
+        onNotify('Live Multi-Lab Council completed.');
+      } else if (res.kind === 'offline') {
+        state.recordCouncilSession(buildLocalSynthesisCouncilSession(state, councilTopic, selectedSeats, new Date()));
+        onNotify('Local bridge offline — generated instant local council synthesis.');
+      } else {
+        const detail =
+          res.kind === 'http' && res.status === 409
+            ? `${res.message} Wait for the active run to finish before starting another.`
+            : res.message;
+        setCouncilError(detail);
+        onNotify(detail);
+      }
     } finally {
       setRunningCouncil(false);
     }
@@ -422,6 +438,14 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
                 <Wand2 className="h-3.5 w-3.5" /> {runningCouncil ? 'Running Council...' : 'Convene Council'}
               </button>
             </div>
+            {councilError && (
+              <div role="alert" className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                <span className="text-ink"><strong>Council error:</strong> {councilError}</span>
+                <button type="button" onClick={() => setCouncilError(null)} aria-label="Dismiss council error" className="text-ink-muted hover:text-ink cursor-pointer shrink-0">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             {state.councilSessions.slice(0, 2).map((session) => (
               <div key={session.id} className="rounded-xl surface-elevated p-3 space-y-2">
                 <div className="font-bold text-ink">{session.focusTopic} <span className="font-normal text-ink-muted">({session.mode})</span></div>

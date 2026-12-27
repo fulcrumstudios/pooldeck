@@ -8,6 +8,7 @@ import {
   isAllowedLocalBridgeUrl,
   parseAgyUsageOutput,
   postOutcomeEventToBridge,
+  requestHighEffortCouncilViaBridge,
   resolveLocalBridgeBase,
   runHighEffortCouncilViaBridge,
   syncLocalBridgeTelemetry,
@@ -101,6 +102,63 @@ describe('bridge fetch helpers never contact non-loopback URLs', () => {
     fetchSpy.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     expect(await postOutcomeEventToBridge({} as PromptOutcomeEvent, 'http://localhost:47321/')).toBe(true);
     expect(fetchSpy).toHaveBeenCalledWith('http://localhost:47321/prompt-outcomes', expect.any(Object));
+  });
+
+  it('distinguishes invalid_origin, http 409/500, timeout, invalid_json, offline, and ok in requestHighEffortCouncilViaBridge', async () => {
+    const payload = { focusTopic: 'Test', includeWebResearch: false, seats: [] as [], contextSummary: '' };
+
+    const badOrigin = await requestHighEffortCouncilViaBridge(payload, 'https://evil.example.com');
+    expect(badOrigin).toMatchObject({ ok: false, kind: 'invalid_origin' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'A council deliberation is already running.', runningSince: '2026-12-26T23:00:00Z' }), { status: 409 })
+    );
+    expect(await requestHighEffortCouncilViaBridge(payload)).toMatchObject({
+      ok: false,
+      kind: 'http',
+      status: 409,
+      message: 'A council deliberation is already running.',
+      runningSince: '2026-12-26T23:00:00Z',
+    });
+
+    fetchSpy.mockResolvedValueOnce(new Response('Internal error', { status: 500 }));
+    expect(await requestHighEffortCouncilViaBridge(payload)).toMatchObject({
+      ok: false,
+      kind: 'http',
+      status: 500,
+    });
+
+    fetchSpy.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+    expect(await requestHighEffortCouncilViaBridge(payload)).toMatchObject({ ok: false, kind: 'timeout' });
+
+    // Real abort via timer
+    fetchSpy.mockImplementationOnce((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }));
+    expect(await requestHighEffortCouncilViaBridge(payload, undefined, 10)).toMatchObject({ ok: false, kind: 'timeout' });
+
+    fetchSpy.mockResolvedValueOnce(new Response('{bad json', { status: 200 }));
+    expect(await requestHighEffortCouncilViaBridge(payload)).toMatchObject({ ok: false, kind: 'invalid_json' });
+
+    fetchSpy.mockResolvedValueOnce(Response.json({ ok: true }));
+    expect(await requestHighEffortCouncilViaBridge(payload)).toMatchObject({ ok: false, kind: 'invalid_json' });
+
+    fetchSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(await requestHighEffortCouncilViaBridge(payload)).toMatchObject({ ok: false, kind: 'offline' });
+
+    const validSession = {
+      id: 'council-1',
+      ranAt: '2026-12-26T23:00:00.000Z',
+      focusTopic: 'Test',
+      mode: 'live_bridge' as const,
+      includedWebResearch: false,
+      seats: [],
+      consensusSummary: 'Done',
+      proposals: [],
+    };
+    fetchSpy.mockResolvedValueOnce(Response.json(validSession));
+    expect(await requestHighEffortCouncilViaBridge(payload)).toEqual({ ok: true, data: validSession });
   });
 });
 

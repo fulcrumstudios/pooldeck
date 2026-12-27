@@ -210,10 +210,10 @@ it('requires explicit confirmation before calling paid Gemini API when the bridg
   });
 
   show();
-  await act(async () => fireEvent.click(button(/Polish Top 3/)));
+  fireEvent.click(button(/Polish Top 3/));
+  await waitFor(() => expect(notify).toHaveBeenLastCalledWith('Antigravity CLI failed: exit 1'));
   expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(0);
   expect(screen.queryByRole('button', { name: 'Use Paid Gemini API' })).not.toBeInTheDocument();
-  expect(notify).toHaveBeenLastCalledWith('Antigravity CLI failed: exit 1');
 
   // Now simulate bridge offline: should ask before billing, then call Gemini API only after explicit click
   vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -227,13 +227,13 @@ it('requires explicit confirmation before calling paid Gemini API when the bridg
     throw new TypeError('Failed to fetch');
   });
 
-  await act(async () => fireEvent.click(button(/Polish Top 3/)));
+  fireEvent.click(button(/Polish Top 3/));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Paid Gemini API confirmation/);
   expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(0);
-  expect(screen.getByRole('alert')).toHaveTextContent(/Paid Gemini API confirmation/);
 
-  await act(async () => fireEvent.click(button('Use Paid Gemini API')));
+  fireEvent.click(button('Use Paid Gemini API'));
+  expect(await screen.findByRole('heading', { name: 'Explicit Paid Polish' })).toBeInTheDocument();
   expect(urls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(1);
-  expect(screen.getByRole('heading', { name: 'Explicit Paid Polish' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Use Paid Gemini API' })).not.toBeInTheDocument();
 });
 
@@ -375,4 +375,73 @@ it('shows unavailable badges instead of hidden pools on Living Workflows when ev
   fireEvent.click(button(/Living Workflows/));
   expect(screen.getAllByText(/No eligible pool/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/\d+ unavailable/).length).toBeGreaterThan(0);
+});
+
+it('surfaces council HTTP 409, HTTP 500, timeout, and malformed responses without persisting fake local_synthesis sessions', async () => {
+  show();
+  fireEvent.click(button(/Meta Coach & Council/));
+  expect(store().councilSessions).toHaveLength(0);
+
+  // HTTP 409 (already running)
+  vi.mocked(fetch).mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({ error: 'A council deliberation is already running.', runningSince: '2026-12-26T23:00:00.000Z' }),
+      { status: 409, headers: { 'Content-Type': 'application/json' } }
+    )
+  );
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(screen.getByRole('alert')).toHaveTextContent(/already running/i);
+  expect(notify).toHaveBeenLastCalledWith(expect.stringMatching(/already running/i));
+  expect(store().councilSessions).toHaveLength(0);
+
+  // Dismiss error banner
+  fireEvent.click(button('Dismiss council error'));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+  // HTTP 500
+  vi.mocked(fetch).mockResolvedValueOnce(
+    new Response(JSON.stringify({ error: 'Council runner crashed.' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  );
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(screen.getByRole('alert')).toHaveTextContent(/Council runner crashed/);
+  expect(store().councilSessions).toHaveLength(0);
+
+  // Timeout (AbortError)
+  vi.mocked(fetch).mockRejectedValueOnce(new DOMException('The operation was aborted.', 'AbortError'));
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(screen.getByRole('alert')).toHaveTextContent(/timed out/i);
+  expect(store().councilSessions).toHaveLength(0);
+
+  // Malformed 200 payload
+  vi.mocked(fetch).mockResolvedValueOnce(new Response('not-json', { status: 200 }));
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(screen.getByRole('alert')).toHaveTextContent(/unreadable council response/i);
+  expect(store().councilSessions).toHaveLength(0);
+
+  // Genuine network offline still produces instant local_synthesis and clears the error banner
+  vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(store().councilSessions).toHaveLength(1);
+  expect(store().councilSessions[0].mode).toBe('local_synthesis');
+});
+
+it('lazy-loads aiAdvisor on demand when Polish Top 3 runs and succeeds via local Antigravity bridge', async () => {
+  vi.mocked(fetch).mockImplementation(async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as { prompt: string };
+    const match = /"id":"([^"]+)"/.exec(body.prompt);
+    return Response.json({
+      conversationId: 'conv-polish-1',
+      response: JSON.stringify({ cards: [{ id: match?.[1] ?? '', title: 'Lazy Polished Title' }] }),
+      model: 'gemini-4-hydrogen-medium',
+    });
+  });
+
+  show();
+  fireEvent.click(button(/Polish Top 3/));
+  expect(await screen.findByRole('heading', { name: 'Lazy Polished Title' })).toBeInTheDocument();
+  expect(notify).toHaveBeenLastCalledWith('Polished top cards via Antigravity.');
 });
