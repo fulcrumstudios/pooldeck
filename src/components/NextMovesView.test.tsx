@@ -445,3 +445,138 @@ it('lazy-loads aiAdvisor on demand when Polish Top 3 runs and succeeds via local
   expect(await screen.findByRole('heading', { name: 'Lazy Polished Title' })).toBeInTheDocument();
   expect(notify).toHaveBeenLastCalledWith('Polished top cards via Antigravity.');
 });
+
+it('clears paid polish confirmation whenever top cards, repos, model, or engine change (W2-PD-07)', async () => {
+  store().updateAdvisorConfig({ engine: 'gemini_api', model: 'gemini-4-hydrogen', savedApiKey: 'AIza-test-key', rememberApiKeyLocally: true });
+  const paidCalls: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes('generativelanguage.googleapis.com')) {
+      paidCalls.push(url);
+      return Response.json({ output_text: JSON.stringify({ cards: [] }) });
+    }
+    throw new TypeError('Failed to fetch');
+  });
+
+  show();
+  const triggerOfflineConfirm = async () => {
+    fireEvent.click(button(/Polish Top 3/));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Paid Gemini API confirmation/);
+  };
+
+  // 1. Snoozing a card invalidates the pending paid confirmation immediately.
+  await triggerOfflineConfirm();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Snooze' })[0]);
+  expect(screen.queryByRole('button', { name: 'Use Paid Gemini API' })).not.toBeInTheDocument();
+
+  // 2. Changing advisor model invalidates the pending paid confirmation.
+  await triggerOfflineConfirm();
+  act(() => {
+    store().updateAdvisorConfig({ model: 'gemini-4-carbon' });
+  });
+  expect(screen.queryByRole('button', { name: 'Use Paid Gemini API' })).not.toBeInTheDocument();
+
+  // 3. Re-syncing local project signals invalidates the pending paid confirmation.
+  await triggerOfflineConfirm();
+  act(() => {
+    store().setLocalProjectSignals([
+      {
+        projectId: 'prj_synced_new',
+        name: 'fresh-repo',
+        source: 'local_git',
+        language: 'TypeScript',
+        isPublicFacing: true,
+        lastCommitAt: new Date().toISOString(),
+        recentCommitCount7d: 6,
+        signals: [{ kind: 'code_without_tests', summary: 'Fresh untracked signal', confidence: 'high' }],
+        scannedAt: new Date().toISOString(),
+      },
+    ]);
+  });
+  expect(screen.queryByRole('button', { name: 'Use Paid Gemini API' })).not.toBeInTheDocument();
+
+  // 4. Switching advisor engine to antigravity_cli invalidates the pending paid confirmation.
+  await triggerOfflineConfirm();
+  act(() => {
+    store().updateAdvisorConfig({ engine: 'antigravity_cli' });
+  });
+  expect(screen.queryByRole('button', { name: 'Use Paid Gemini API' })).not.toBeInTheDocument();
+  expect(paidCalls).toHaveLength(0);
+});
+
+it('gates /meta-council/status to the council sub-tab, previews Claude Pro fallback when agy CLI is missing, and renders quotaSourceNote on completed seats (W2-PD-08)', async () => {
+  store().setExternalSubscriptions({ codexEnabled: true, claudeEnabled: true });
+  const requestedPaths: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    const url = String(input);
+    requestedPaths.push(new URL(url).pathname);
+    if (url.endsWith('/meta-council/status')) {
+      return Response.json({
+        checkedAt: '2026-12-26T12:00:00.000Z',
+        clis: {
+          agy: { installed: false, version: null },
+          codex: { installed: true, version: 'codex 1.2.0' },
+          claude: { installed: true, version: 'claude 2.0.0' },
+        },
+      });
+    }
+    if (url.endsWith('/meta-council/run')) {
+      return Response.json({
+        id: 'council-live-fallback',
+        ranAt: '2026-12-26T12:01:00.000Z',
+        focusTopic: 'Fallback audit',
+        mode: 'live_bridge',
+        includedWebResearch: false,
+        seats: [
+          {
+            seatId: 'codex_astra',
+            provider: 'openai',
+            modelName: 'GPT-6.3-Astra (High)',
+            roleLabel: 'Systems',
+            status: 'ok',
+            quotaSourceNote: 'OpenAI Codex CLI (gpt-6.3-astra)',
+            headlineTake: 'Codex verified.',
+          },
+          {
+            seatId: 'claude_opus',
+            provider: 'anthropic',
+            modelName: 'Claude (claude-opus-5-5)',
+            roleLabel: 'Architecture',
+            status: 'ok',
+            quotaSourceNote: 'Claude Pro/Max CLI fallback (claude -p --model claude-opus-5-5)',
+            headlineTake: 'Claude direct fallback verified.',
+          },
+        ],
+        consensusSummary: '2 seats completed.',
+        proposals: [],
+      });
+    }
+    return Response.json({ ok: true });
+  });
+
+  show();
+  // On the moves sub-tab, /meta-council/status must never be queried.
+  expect(requestedPaths.filter((p) => p === '/meta-council/status')).toHaveLength(0);
+
+  fireEvent.click(button(/Meta Coach & Council/));
+  await waitFor(() => expect(requestedPaths.filter((p) => p === '/meta-council/status')).toHaveLength(1));
+
+  // Missing agy disables Gemini 4 Neon High and truthfully previews Claude Pro/Max fallback.
+  const geminiBtn = button(/Gemini 4 Neon High/);
+  expect(geminiBtn).toBeDisabled();
+  expect(geminiBtn).toHaveTextContent(/Antigravity CLI.*not detected on PATH/);
+
+  const claudeBtn = button(/Claude Opus \(opus\)/);
+  expect(claudeBtn).not.toBeDisabled();
+  expect(claudeBtn).toHaveAttribute('aria-pressed', 'true');
+  expect(claudeBtn).toHaveTextContent(/Claude Pro\/Max direct fallback \(Antigravity CLI missing\)/);
+
+  await act(async () => fireEvent.click(button(/Convene Council/)));
+  expect(sentTo('/meta-council/run')).toEqual([
+    expect.objectContaining({ seats: ['codex_astra', 'claude_opus'] }),
+  ]);
+
+  // Completed council session cards display each seat's actual quotaSourceNote.
+  expect(screen.getByText(/Quota source: OpenAI Codex CLI \(gpt-6\.3-astra\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Quota source: Claude Pro\/Max CLI fallback \(claude -p --model claude-opus-5-5\)/)).toBeInTheDocument();
+});

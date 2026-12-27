@@ -25,6 +25,7 @@ import type {
 import type { ScreenshotSyncResult } from '../utils/aiAdvisor';
 import { applySpendFifo, claimTranches, createMonthlyTranche, isGrantMonth, roundUsd } from '../utils/creditLedger';
 import type { ValidatedExtensionTelemetry } from '../utils/extensionBridge';
+import { setSessionGeminiApiKey } from '../utils/geminiSession';
 import type { SelfAuditProposalItem } from '../utils/geminiSelfAudit';
 import type { ParsedDriveQuota } from '../utils/importers';
 import {
@@ -39,6 +40,7 @@ import { evaluatePoolAutoResets } from '../utils/resetTimers';
 import { applyCouncilProposalToState } from './councilProposals';
 import { MAX_LOGS, mergeCloudState, normalizeDashboardState } from './normalizeState';
 import { changeTier, rollMonthlyItems, withClaimDone, withCurrentGrant, type PlanChange } from './planTransitions';
+import { bumpDashboardStateEpoch } from './stateEpoch';
 import {
   mergeAgyUsage,
   mergeBridgeTelemetry,
@@ -197,7 +199,8 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
 
         // Plan and display
         selectTier: (tierId, opts = {}) => edit((s, now) => changeTier(s, tierId, opts, now)),
-        loadDemoProfile: (opts) =>
+        loadDemoProfile: (opts) => {
+          bumpDashboardStateEpoch();
           set((s) => ({
             ...buildDemoUltraState(new Date()),
             theme: s.theme,
@@ -207,7 +210,8 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
             agySyncConfig: s.agySyncConfig,
             googleLiveSync: s.googleLiveSync,
             driveSyncConfig: s.driveSyncConfig,
-          })),
+          }));
+        },
         toggleTheme: () => set((s) => ({ theme: s.theme === 'dark' ? 'light' : 'dark' })),
         setValueDisplayMode: (valueDisplayMode) => set({ valueDisplayMode }),
         toggleValueDisplayMode: () => set((s) => ({ valueDisplayMode: s.valueDisplayMode === 'api_value' ? 'usage' : 'api_value' })),
@@ -395,7 +399,10 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
             }
             return { externalSubscriptions, pools, poolOrder: [...new Set([...s.poolOrder, ...Object.keys(PROVIDER_POOLS)])] };
           }),
-        applyCloudSyncedState: (remote, syncedAt) => set((s) => mergeCloudState(s, remote, syncedAt).state),
+        applyCloudSyncedState: (remote, syncedAt) => {
+          bumpDashboardStateEpoch();
+          set((s) => mergeCloudState(s, remote, syncedAt).state);
+        },
 
         // Projects, playbook and workflows
         setLocalProjectSignals: (projects) => set({ localProjectSignals: projects, localProjectsLastSyncedAt: new Date().toISOString() }),
@@ -476,14 +483,20 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
         deleteOptimizationReport: (reportId) => edit((s) => ({ savedOptimizationReports: s.savedOptimizationReports.filter((r) => r.id !== reportId) })),
 
         // Whole-state changes
-        importBackupState: (next) =>
+        importBackupState: (next) => {
+          bumpDashboardStateEpoch();
           edit((s) => {
             const restored = normalizeDashboardState(next);
             // Backup files never contain the API key, so restoring one must not delete the key saved here.
             const { savedApiKey, rememberApiKeyLocally } = restored.advisorConfig.savedApiKey ? restored.advisorConfig : s.advisorConfig;
             return { ...restored, onboarded: true, advisorConfig: { ...restored.advisorConfig, savedApiKey, rememberApiKeyLocally } };
-          }),
-        resetAllData: () => set((s) => ({ ...buildFreshState('ai_pro', 15, false), theme: s.theme })),
+          });
+        },
+        resetAllData: () => {
+          setSessionGeminiApiKey('');
+          bumpDashboardStateEpoch();
+          set((s) => ({ ...buildFreshState('ai_pro', 15, false), theme: s.theme }));
+        },
       };
     },
     {
@@ -504,7 +517,10 @@ export const useDashboardFields = <K extends keyof DashboardState>(...keys: K[])
 export function undoPoint(...keys: Array<keyof DashboardState>): () => void {
   const before = useDashboardStore.getState();
   const saved: Partial<DashboardState> = keys.length > 0 ? Object.fromEntries(keys.map((key) => [key, before[key]])) : before;
-  return () => useDashboardStore.setState({ ...saved, stateUpdatedAt: new Date().toISOString() });
+  return () => {
+    if (keys.length === 0) bumpDashboardStateEpoch();
+    useDashboardStore.setState({ ...saved, stateUpdatedAt: new Date().toISOString() });
+  };
 }
 
 /** Takes over what another tab saves, so this one does not overwrite it with an older copy. */

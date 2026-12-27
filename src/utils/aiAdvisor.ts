@@ -503,7 +503,13 @@ function readBlobAsBase64(blob: Blob): Promise<string> {
   });
 }
 
+export const SCREENSHOT_OCR_MODEL: AdvisorModelId = 'gemini-4-hydrogen';
+
 export async function extractUsageFromScreenshot(options: { apiKey: string; file: File; model?: AdvisorModelId; preserveOriginal?: boolean }): Promise<ScreenshotSyncResult> {
+  const apiKey = options.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('Enter your AI Studio Gemini API key in AI Optimizer before running Screenshot OCR (uses Gemini Vision API).');
+  }
   const prepared = await prepareScreenshotPayload(options.file, { preserveOriginal: options.preserveOriginal });
   const base64 = await readBlobAsBase64(prepared.blob);
   const schema = {
@@ -516,8 +522,8 @@ export async function extractUsageFromScreenshot(options: { apiKey: string; file
     required: ['detectedScreen', 'summary', 'updates'],
   };
   const res = await callGeminiInteraction({
-    apiKey: options.apiKey,
-    model: options.model ?? 'gemini-4-hydrogen',
+    apiKey,
+    model: options.model ?? SCREENSHOT_OCR_MODEL,
     input: [
       { type: 'text', text: 'Extract exact Google AI subscription remaining % or credit balances from this screenshot. Map Antigravity Gemini -> antigravity, Antigravity Claude/GPT -> antigravity-partner, Gemini App -> gemini-app, Flow -> google-flow, Storage -> google-one-storage (GB). Return strictly JSON.' },
       { type: 'image', data: base64, mime_type: prepared.mimeType },

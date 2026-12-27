@@ -274,6 +274,43 @@ export const postMetaPatchToBridge = (proposal: MetaCoachPatchProposal, bridgeUr
 export const postMetaRollbackToBridge = (version?: number, bridgeUrl?: string): Promise<boolean> =>
   postAccepted(bridgeUrl, '/meta-review/rollback', { version });
 
+export interface CouncilCliStatus {
+  installed: boolean;
+  version?: string | null;
+  skipped?: boolean;
+}
+
+export interface CouncilBridgeSeatStatus {
+  available: boolean;
+  eligible: boolean;
+  reason: string | null;
+  modelName: string;
+  route: string;
+  quotaSource?: string;
+}
+
+export interface CouncilBridgeStatus {
+  checkedAt?: string;
+  clis: {
+    agy?: CouncilCliStatus;
+    codex?: CouncilCliStatus;
+    claude?: CouncilCliStatus;
+  };
+  seats?: Partial<Record<CouncilSeatId, CouncilBridgeSeatStatus>>;
+}
+
+export async function fetchCouncilStatusFromBridge(bridgeUrl?: string): Promise<CouncilBridgeStatus | null> {
+  const data = await bridgeFetch<unknown>(bridgeUrl, '/meta-council/status', undefined, 5000);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const raw = data as Partial<CouncilBridgeStatus>;
+  if (!raw.clis || typeof raw.clis !== 'object' || Array.isArray(raw.clis)) return null;
+  return {
+    checkedAt: typeof raw.checkedAt === 'string' ? raw.checkedAt : undefined,
+    clis: raw.clis,
+    seats: raw.seats && typeof raw.seats === 'object' && !Array.isArray(raw.seats) ? raw.seats : undefined,
+  };
+}
+
 export type CouncilBridgeRequestResult =
   | { ok: true; data: CouncilSessionRecord }
   | { ok: false; kind: 'invalid_origin'; message: string }

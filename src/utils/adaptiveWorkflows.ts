@@ -107,6 +107,12 @@ export function resolveLivingWorkflowForSubscriptions(
   return { workflow: wf, steps, reroutedCount, unavailableCount };
 }
 
+export interface CouncilBridgeCliAvailability {
+  agy?: { installed: boolean; skipped?: boolean };
+  codex?: { installed: boolean; skipped?: boolean };
+  claude?: { installed: boolean; skipped?: boolean };
+}
+
 export interface CouncilSeatPreview {
   seatId: CouncilSeatId;
   provider: PoolProvider;
@@ -120,26 +126,85 @@ export interface CouncilSeatPreview {
   ineligibleReason?: string;
 }
 
-export function buildCouncilQuotaPreview(state: DashboardState, now: Date = new Date()): CouncilSeatPreview[] {
+const isCliConfirmedMissing = (cli?: { installed: boolean; skipped?: boolean }): boolean =>
+  Boolean(cli && cli.skipped !== true && cli.installed === false);
+
+export function buildCouncilQuotaPreview(
+  state: DashboardState,
+  now: Date = new Date(),
+  cliAvailability?: CouncilBridgeCliAvailability
+): CouncilSeatPreview[] {
   const agyG = evaluatePoolForPromptRouting('antigravity_gemini', state, now);
   const codex = evaluatePoolForPromptRouting('codex_astra', state, now);
   const agy3p = evaluatePoolForPromptRouting('antigravity_claude', state, now);
   const claudeDir = evaluatePoolForPromptRouting('claude_code', state, now);
-  const use3p = agy3p.eligible && agy3p.weeklyPct > 5;
-  const claudeEligible = use3p || claudeDir.eligible;
+
+  const agyMissing = isCliConfirmedMissing(cliAvailability?.agy);
+  const codexMissing = isCliConfirmedMissing(cliAvailability?.codex);
+  const claudeMissing = isCliConfirmedMissing(cliAvailability?.claude);
+
+  const geminiEligible = agyG.eligible && !agyMissing;
+  const geminiIneligibleReason = !agyG.eligible
+    ? agyG.reasonIfIneligible
+    : agyMissing
+      ? 'Antigravity CLI (`agy`) not detected on PATH'
+      : undefined;
+
+  const codexEligible = codex.eligible && !codexMissing;
+  const codexIneligibleReason = !codex.eligible
+    ? codex.reasonIfIneligible
+    : codexMissing
+      ? 'OpenAI Codex CLI (`codex`) not detected on PATH'
+      : undefined;
+
+  const agy3pPoolReady = agy3p.eligible && agy3p.weeklyPct > 5;
+  const use3p = agy3pPoolReady && !agyMissing;
+  const useClaudeDirect = !use3p && claudeDir.eligible && !claudeMissing;
+  const claudeEligible = use3p || useClaudeDirect;
   const claudeIneligibleReason = claudeEligible
     ? undefined
-    : `AGY 3P (${agy3p.reasonIfIneligible ?? 'low headroom'}) & ${claudeDir.reasonIfIneligible ?? 'Claude unavailable'}`;
+    : `AGY 3P (${!agy3pPoolReady ? (agy3p.reasonIfIneligible ?? 'low headroom') : 'Antigravity CLI (`agy`) not detected on PATH'}) & ${!claudeDir.eligible ? (claudeDir.reasonIfIneligible ?? 'Claude unavailable') : 'Claude CLI (`claude`) not detected on PATH'}`;
+  const claudeQuotaNote = use3p
+    ? 'Google Antigravity 3P bucket (priority)'
+    : useClaudeDirect && agy3pPoolReady && agyMissing
+      ? 'Claude Pro/Max direct fallback (Antigravity CLI missing)'
+      : 'Claude Pro/Max direct fallback';
 
   return [
-    { seatId: 'gemini_neon', provider: 'google', modelName: 'Gemini 4 Neon High', roleLabel: 'Ecosystem & Multimodal', poolId: 'antigravity', eligible: agyG.eligible, defaultSelected: agyG.eligible, headroomSummary: agyG.statusBadge, quotaCostNote: 'Google Antigravity Gemini pool', ineligibleReason: agyG.reasonIfIneligible },
-    { seatId: 'codex_astra', provider: 'openai', modelName: 'GPT-6.3-Astra (High)', roleLabel: 'Systems & Edge Cases', poolId: 'openai-codex', eligible: codex.eligible, defaultSelected: codex.eligible, headroomSummary: codex.statusBadge, quotaCostNote: 'OpenAI Codex subscription', ineligibleReason: codex.reasonIfIneligible },
     {
-      seatId: 'claude_opus', provider: 'anthropic', modelName: 'Claude Opus 5.5 (High)', roleLabel: 'Product & Architecture',
+      seatId: 'gemini_neon',
+      provider: 'google',
+      modelName: 'Gemini 4 Neon High',
+      roleLabel: 'Ecosystem & Multimodal',
+      poolId: 'antigravity',
+      eligible: geminiEligible,
+      defaultSelected: geminiEligible,
+      headroomSummary: agyG.statusBadge,
+      quotaCostNote: 'Google Antigravity Gemini pool',
+      ineligibleReason: geminiIneligibleReason,
+    },
+    {
+      seatId: 'codex_astra',
+      provider: 'openai',
+      modelName: 'GPT-6.3-Astra (High)',
+      roleLabel: 'Systems & Edge Cases',
+      poolId: 'openai-codex',
+      eligible: codexEligible,
+      defaultSelected: codexEligible,
+      headroomSummary: codex.statusBadge,
+      quotaCostNote: 'OpenAI Codex subscription',
+      ineligibleReason: codexIneligibleReason,
+    },
+    {
+      seatId: 'claude_opus',
+      provider: 'anthropic',
+      modelName: useClaudeDirect ? 'Claude Opus (opus)' : 'Claude Opus 5.5 (High)',
+      roleLabel: 'Product & Architecture',
       poolId: use3p ? 'antigravity-partner' : 'claude-code',
-      eligible: claudeEligible, defaultSelected: claudeEligible,
+      eligible: claudeEligible,
+      defaultSelected: claudeEligible,
       headroomSummary: use3p ? agy3p.statusBadge : claudeDir.statusBadge,
-      quotaCostNote: use3p ? 'Google Antigravity 3P bucket (priority)' : 'Claude Pro/Max direct fallback',
+      quotaCostNote: claudeQuotaNote,
       ineligibleReason: claudeIneligibleReason,
     },
   ];

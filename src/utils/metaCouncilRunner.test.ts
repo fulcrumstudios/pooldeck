@@ -216,6 +216,63 @@ describe('metaCouncilRunner seat eligibility & quota enforcement (PD-16)', () =>
     expect(bySeat.codex_astra.headlineTake).toContain('low quota headroom');
     expect(bySeat.claude_opus.status).toBe('ok');
     expect(bySeat.claude_opus.quotaSourceNote).toContain('Claude Pro/Max');
+    expect(bySeat.claude_opus.modelName).toBe('Claude Opus (opus)');
+
+    const claudeRunCall = calls.find((c) => c.bin.startsWith('claude') && c.args[0] === '-p')!;
+    expect(claudeRunCall.args).toEqual(['-p', '--model', 'opus', '--output-format', 'json']);
+  });
+
+  it('passes explicit --model in Claude Pro fallback, attributes returned Claude model metadata, and aligns availability when agy is missing (W2-PD-08)', async () => {
+    const calls: Array<{ bin: string; args: string[] }> = [];
+    const spawnCli = vi.fn(async (bin: string, args: string[]) => {
+      calls.push({ bin, args });
+      if (bin.startsWith('agy')) throw new Error('ENOENT: agy not found');
+      if (args[0] === '--version') return `${bin} 2.0.0`;
+      if (bin.startsWith('claude')) {
+        return JSON.stringify({
+          result: JSON.stringify({ headlineTake: 'Direct Claude fallback review ok.' }),
+          modelUsage: { 'claude-opus-4-6': { inputTokens: 120, outputTokens: 40 } },
+        });
+      }
+      throw new Error(`Unexpected CLI: ${bin}`);
+    });
+
+    const state = makeBaseState({
+      externalSubscriptions: { codexEnabled: false, codexTier: 'plus', claudeEnabled: true, claudeTier: 'pro' },
+      pools: {
+        ...makeBaseState().pools,
+        'claude-code': { visible: true, observedApiActivityUsd7d: 5, lastUpdatedAt: ONE_HOUR_AGO },
+      },
+    });
+
+    const avail = await inspectCouncilAvailability({ force: true, state, now: NOW, spawnCli });
+    expect(avail.clis.agy).toEqual({ installed: false, version: null });
+    expect(avail.clis.claude).toMatchObject({ installed: true });
+    expect(avail.seats.gemini_neon).toMatchObject({ available: false, eligible: true });
+    expect(avail.seats.claude_opus).toMatchObject({
+      available: true,
+      eligible: true,
+      modelName: 'Claude Opus (opus)',
+      quotaSource: 'claude-code',
+      route: 'claude -p --model opus (Claude Pro/Max fallback)',
+    });
+
+    const session = await runHighEffortCouncil({
+      seats: ['claude_opus'],
+      state,
+      now: NOW,
+      spawnCli,
+      workflowsPath,
+    });
+
+    const claudeCall = calls.find((c) => c.bin.startsWith('claude') && c.args[0] === '-p')!;
+    expect(claudeCall.args).toEqual(['-p', '--model', 'opus', '--output-format', 'json']);
+    expect(session.seats[0]).toMatchObject({
+      seatId: 'claude_opus',
+      status: 'ok',
+      modelName: 'Claude (claude-opus-4-6)',
+      quotaSourceNote: 'Claude Pro/Max CLI fallback (claude -p --model claude-opus-4-6)',
+    });
   });
 
   it('spawns 0 subprocesses for explicit empty seat list and hidden pools', async () => {

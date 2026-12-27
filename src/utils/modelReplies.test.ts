@@ -181,6 +181,16 @@ describe('what a model sends back about the dashboard', () => {
     await expect(read([{ poolId: 'antigravity', primaryRemainingPct: null }])).rejects.toThrow(/No Google AI usage metrics/);
   });
 
+  it('validates a non-empty Gemini API key before decoding or encoding screenshot bytes (W2-PD-02)', async () => {
+    const bitmapSpy = vi.fn();
+    vi.stubGlobal('createImageBitmap', bitmapSpy);
+    const file = new File(['png-bytes'], 'quota.png', { type: 'image/png' });
+
+    await expect(extractUsageFromScreenshot({ apiKey: '   ', file })).rejects.toThrow(/Gemini API key/i);
+    expect(bitmapSpy).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('rejects non-image, empty, and >20 MiB screenshot files before calling the Vision API', async () => {
     const cases = [
       { file: new File(['hello'], 'notes.txt', { type: 'text/plain' }), error: /upload an image screenshot/i },

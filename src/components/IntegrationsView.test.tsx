@@ -4,10 +4,11 @@ import { buildFreshState } from '../data/plans';
 import type { SessionAwareness } from '../hooks/useSessionAwareness';
 import { useDashboardStore } from '../store/useDashboardStore';
 import { computeCreditSummary } from '../utils/creditLedger';
-import { setSessionGeminiApiKey } from '../utils/geminiClient';
+import { getSessionGeminiApiKey, setSessionGeminiApiKey } from '../utils/geminiClient';
 import { signOutGoogleSession } from '../utils/googleOAuth';
 import { exportDashboardJson } from '../utils/importers';
 import { DEFAULT_AGY_BRIDGE_URL } from '../utils/localBridge';
+import { resetScreenshotOcrCoordinatorForTests } from '../utils/screenshotOcrCoordinator';
 import { IntegrationsView } from './IntegrationsView';
 
 const store = () => useDashboardStore.getState();
@@ -34,6 +35,7 @@ beforeEach(() => {
   notify.mockClear();
 });
 afterEach(() => {
+  act(resetScreenshotOcrCoordinatorForTests);
   vi.unstubAllGlobals();
   setSessionGeminiApiKey('');
   act(signOutGoogleSession);
@@ -158,6 +160,166 @@ describe('files', () => {
     await nextMessage(/too large.*20 MiB/i);
     expect(visionFetch).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Screenshot OCR')).not.toBeDisabled();
+  });
+
+  it('discloses Gemini Vision billing, gates Screenshot OCR behind confirmation in CLI mode, and clears session key on reset (W2-PD-02)', async () => {
+    setSessionGeminiApiKey('test-cli-session-key');
+    store().updateAdvisorConfig({ engine: 'antigravity_cli' });
+    const visionFetch = vi.fn(async () =>
+      Response.json({
+        output_text: JSON.stringify({
+          detectedScreen: 'Antigravity Quota',
+          summary: 'Antigravity 64% remaining',
+          updates: [{ poolId: 'antigravity', primaryRemainingPct: 64 }],
+        }),
+      }),
+    );
+    vi.stubGlobal('fetch', visionFetch);
+
+    show();
+    const ocrInput = screen.getByLabelText('Screenshot OCR');
+    expect(ocrInput).toHaveAccessibleDescription(/Gemini Vision API.*gemini-4-hydrogen/i);
+
+    const shot = new File(['png-cli'], 'cli-usage.png', { type: 'image/png' });
+    fireEvent.change(ocrInput, { target: { files: [shot] } });
+
+    // In antigravity_cli mode, zero Vision API requests fire before explicit confirmation.
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/Paid Gemini Vision API confirmation/i);
+    expect(alert).toHaveTextContent(/cli-usage\.png/);
+    expect(visionFetch).not.toHaveBeenCalled();
+
+    // Cancelling clears confirmation with zero API calls.
+    fireEvent.click(button('Cancel'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(visionFetch).not.toHaveBeenCalled();
+
+    // Re-selecting and explicitly confirming runs the paid Vision API call once.
+    fireEvent.change(screen.getByLabelText('Screenshot OCR'), { target: { files: [shot] } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Use Paid Gemini Vision' }));
+    await nextMessage(/Screenshot synced: Antigravity 64% remaining/);
+    expect(visionFetch).toHaveBeenCalledTimes(1);
+    expect(store().pools.antigravity.primaryRemainingPct).toBe(64);
+
+    // Reset All Data wipes the in-memory session Gemini API key; Undo restores data without reviving credentials.
+    act(() => {
+      store().selectTier('ai_ultra_20x', { completeOnboarding: true });
+    });
+    fireEvent.click(button('Reset All Data'));
+    const undoReset = await nextMessage(/Reset PoolDeck/);
+    expect(getSessionGeminiApiKey()).toBe('');
+    undoReset();
+    expect(store().selectedTier).toBe('ai_ultra_20x');
+    expect(getSessionGeminiApiKey()).toBe('');
+  });
+
+  it('dedupes in-flight Screenshot OCR across unmount/remount and discards late responses after reset or restore (W2-PD-03)', async () => {
+    setSessionGeminiApiKey('test-gemini-key');
+    let resolveFirst!: (resp: Response) => void;
+    const visionFetch = vi.fn(() => new Promise<Response>((resolve) => { resolveFirst = resolve; }));
+    vi.stubGlobal('fetch', visionFetch);
+
+    const firstMount = show();
+    const firstFile = new File(['png-a'], 'first.png', { type: 'image/png' });
+    const secondFile = new File(['png-b'], 'second.png', { type: 'image/png' });
+
+    fireEvent.change(screen.getByLabelText('Screenshot OCR'), { target: { files: [firstFile] } });
+    await waitFor(() => expect(visionFetch).toHaveBeenCalledTimes(1));
+
+    // Unmount and remount while the Vision request is still in flight.
+    firstMount.unmount();
+    const secondMount = show();
+    const remountedInput = screen.getByLabelText('Reading...');
+    expect(remountedInput).toBeDisabled();
+    fireEvent.change(remountedInput, { target: { files: [secondFile] } });
+    await act(async () => {});
+    expect(visionFetch).toHaveBeenCalledTimes(1);
+
+    resolveFirst(
+      Response.json({
+        output_text: JSON.stringify({
+          detectedScreen: 'Antigravity Quota',
+          summary: 'Antigravity 58% remaining',
+          updates: [{ poolId: 'antigravity', primaryRemainingPct: 58 }],
+        }),
+      }),
+    );
+
+    await nextMessage(/Screenshot synced: Antigravity 58% remaining/);
+    expect(store().pools.antigravity.primaryRemainingPct).toBe(58);
+    expect(screen.getByLabelText('Screenshot OCR')).not.toBeDisabled();
+
+    // Now start a second request, reset dashboard mid-flight, and confirm the late response is discarded.
+    let resolveLate!: (resp: Response) => void;
+    visionFetch.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveLate = resolve; }));
+    fireEvent.change(screen.getByLabelText('Screenshot OCR'), { target: { files: [secondFile] } });
+    await waitFor(() => expect(visionFetch).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(button('Reset All Data'));
+    await nextMessage(/Reset PoolDeck/);
+    const resetPct = store().pools.antigravity.primaryRemainingPct;
+
+    resolveLate(
+      Response.json({
+        output_text: JSON.stringify({
+          detectedScreen: 'Antigravity Quota',
+          summary: 'Stale 19% reading',
+          updates: [{ poolId: 'antigravity', primaryRemainingPct: 19 }],
+        }),
+      }),
+    );
+    await act(async () => {});
+
+    expect(store().pools.antigravity.primaryRemainingPct).toBe(resetPct);
+    expect(notify).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Screenshot OCR')).not.toBeDisabled();
+
+    // Restoring a backup mid-flight must also discard a late OCR response instead of overwriting restored state.
+    setSessionGeminiApiKey('test-gemini-key');
+    let resolveRestoreLate!: (resp: Response) => void;
+    visionFetch.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRestoreLate = resolve; }));
+    fireEvent.change(screen.getByLabelText('Screenshot OCR'), { target: { files: [secondFile] } });
+    await waitFor(() => expect(visionFetch).toHaveBeenCalledTimes(3));
+
+    const backupState = buildFreshState('ai_ultra_5x', 12, true);
+    backupState.pools.antigravity.primaryRemainingPct = 91;
+    pick('Restore Backup', exportDashboardJson(backupState));
+    await nextMessage(/Restored backup/);
+
+    resolveRestoreLate(
+      Response.json({
+        output_text: JSON.stringify({
+          detectedScreen: 'Antigravity Quota',
+          summary: 'Stale 12% reading',
+          updates: [{ poolId: 'antigravity', primaryRemainingPct: 12 }],
+        }),
+      }),
+    );
+    await act(async () => {});
+    expect(store().selectedTier).toBe('ai_ultra_5x');
+    expect(store().pools.antigravity.primaryRemainingPct).toBe(91);
+    expect(notify).not.toHaveBeenCalled();
+
+    // Errors release the guard and allow a clean retry.
+    setSessionGeminiApiKey('test-gemini-key');
+    visionFetch.mockRejectedValueOnce(new Error('Vision temporary outage'));
+    fireEvent.change(screen.getByLabelText('Screenshot OCR'), { target: { files: [firstFile] } });
+    await nextMessage(/Vision temporary outage/);
+    expect(screen.getByLabelText('Screenshot OCR')).not.toBeDisabled();
+
+    visionFetch.mockResolvedValueOnce(
+      Response.json({
+        output_text: JSON.stringify({
+          detectedScreen: 'Antigravity Quota',
+          summary: 'Recovered 81% remaining',
+          updates: [{ poolId: 'antigravity', primaryRemainingPct: 81 }],
+        }),
+      }),
+    );
+    fireEvent.change(screen.getByLabelText('Screenshot OCR'), { target: { files: [firstFile] } });
+    await nextMessage(/Screenshot synced: Recovered 81% remaining/);
+    expect(store().pools.antigravity.primaryRemainingPct).toBe(81);
+    secondMount.unmount();
   });
 });
 

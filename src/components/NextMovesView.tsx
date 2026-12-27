@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, RefreshCw, RotateCcw, Sparkles, Wand2, X } from 'lucide-react';
 import { useNow } from '../hooks/useNow';
 import type { PoolRefresh } from '../hooks/usePoolRefresh';
@@ -6,7 +6,15 @@ import { useDashboardStore } from '../store/useDashboardStore';
 import type { CouncilSeatId, DismissReason, MetaCoachPatchProposal, NextMoveCard, PromptOutcomeEvent, ToolRadarStatus } from '../types/dashboard';
 import { buildCouncilContextSummary, buildCouncilQuotaPreview, buildLocalSynthesisCouncilSession, resolveLivingWorkflowForSubscriptions, shouldNudgeCouncil } from '../utils/adaptiveWorkflows';
 import { copyText } from '../utils/clipboard';
-import { postMetaPatchToBridge, postMetaRollbackToBridge, postOutcomeEventToBridge, requestHighEffortCouncilViaBridge, syncLivingWorkflowsToBridge } from '../utils/localBridge';
+import {
+  fetchCouncilStatusFromBridge,
+  postMetaPatchToBridge,
+  postMetaRollbackToBridge,
+  postOutcomeEventToBridge,
+  requestHighEffortCouncilViaBridge,
+  syncLivingWorkflowsToBridge,
+  type CouncilBridgeStatus,
+} from '../utils/localBridge';
 import { runBrowserMetaCoachAnalysis } from '../utils/metaCoach';
 import { generateNextMoveCards } from '../utils/nextMovesEngine';
 import type { Notify } from './ui/Toast';
@@ -150,18 +158,55 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const [subTab, setSubTab] = useState<'moves' | 'workflows' | 'council'>('moves');
   const [wordings, setWordings] = useState<Record<string, Wording>>({});
   const [polishing, setPolishing] = useState(false);
-  const [paidPolishPrompt, setPaidPolishPrompt] = useState<string | null>(null);
+  const [paidPolishPrompt, setPaidPolishPrompt] = useState<{ message: string; fingerprint: string } | null>(null);
   const [councilTopic, setCouncilTopic] = useState('');
   const [councilWeb, setCouncilWeb] = useState(false);
   const [seatOverrides, setSeatOverrides] = useState<Partial<Record<CouncilSeatId, boolean>>>({});
+  const [bridgeCouncilStatus, setBridgeCouncilStatus] = useState<CouncilBridgeStatus | null>(null);
   const [runningCouncil, setRunningCouncil] = useState(false);
   const [councilError, setCouncilError] = useState<string | null>(null);
   const [toolName, setToolName] = useState('');
   const [toolImpact, setToolImpact] = useState('');
 
   const moves = useMemo(() => generateNextMoveCards(state, now), [state, now]);
+  const polishFingerprint = useMemo(
+    () =>
+      JSON.stringify({
+        engine: state.advisorConfig.engine,
+        model: state.advisorConfig.model,
+        cards: moves.topCards.slice(0, 3).map((c) => ({
+          id: c.id,
+          projectName: c.projectName,
+          title: c.title,
+          promptText: c.promptText,
+          deliverable: c.deliverable,
+        })),
+      }),
+    [state.advisorConfig.engine, state.advisorConfig.model, moves.topCards]
+  );
+  const activePaidPolishPrompt =
+    paidPolishPrompt && paidPolishPrompt.fingerprint === polishFingerprint ? paidPolishPrompt : null;
+
+  useEffect(() => {
+    setPaidPolishPrompt((current) => (current && current.fingerprint !== polishFingerprint ? null : current));
+  }, [polishFingerprint]);
+
+  useEffect(() => {
+    if (subTab !== 'council') return;
+    let active = true;
+    void fetchCouncilStatusFromBridge(state.agySyncConfig.bridgeUrl).then((status) => {
+      if (active) setBridgeCouncilStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, [subTab, state.agySyncConfig.bridgeUrl]);
+
   const report = useMemo(() => runBrowserMetaCoachAnalysis(state.promptOutcomes, state.playbookPolicy, now), [state.promptOutcomes, state.playbookPolicy, now]);
-  const seatPreviews = useMemo(() => buildCouncilQuotaPreview(state, now), [state, now]);
+  const seatPreviews = useMemo(
+    () => buildCouncilQuotaPreview(state, now, bridgeCouncilStatus?.clis),
+    [state, now, bridgeCouncilStatus]
+  );
   const selectedSeats = useMemo(
     () => seatPreviews.filter((seat) => seat.eligible && (seatOverrides[seat.seatId] ?? seat.defaultSelected)).map((seat) => seat.seatId),
     [seatPreviews, seatOverrides]
@@ -170,6 +215,11 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
   const workflows = useMemo(() => state.livingWorkflows.map((wf) => resolveLivingWorkflowForSubscriptions(wf, state, now)), [state, now]);
 
   const polish = async (allowPaidFallback = false) => {
+    const requestFingerprint = polishFingerprint;
+    if (allowPaidFallback && (!paidPolishPrompt || paidPolishPrompt.fingerprint !== requestFingerprint)) {
+      setPaidPolishPrompt(null);
+      return;
+    }
     setPolishing(true);
     setPaidPolishPrompt(null);
     let PaidFallbackErrorCtor: (new (message: string) => Error) | null = null;
@@ -180,7 +230,9 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
       setWordings(res.updates);
       onNotify(`Polished top cards via ${res.engine === 'antigravity_bridge' ? 'Antigravity' : 'Gemini API'}.`);
     } catch (e) {
-      if (PaidFallbackErrorCtor && e instanceof PaidFallbackErrorCtor) setPaidPolishPrompt(e.message);
+      if (PaidFallbackErrorCtor && e instanceof PaidFallbackErrorCtor) {
+        setPaidPolishPrompt({ message: e.message, fingerprint: requestFingerprint });
+      }
       onNotify(e instanceof Error ? e.message : 'Prompt polish failed.');
     } finally {
       setPolishing(false);
@@ -278,9 +330,9 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
               <button type="button" onClick={() => setSubTab('council')} className="font-bold text-violet-500 hover:underline cursor-pointer">Open Council →</button>
             </div>
           )}
-          {paidPolishPrompt && (
+          {activePaidPolishPrompt && (
             <div role="alert" className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-ink"><strong>Paid Gemini API confirmation:</strong> {paidPolishPrompt}</span>
+              <span className="text-ink"><strong>Paid Gemini API confirmation:</strong> {activePaidPolishPrompt.message}</span>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button type="button" onClick={() => void polish(true)} disabled={polishing || moves.topCards.length === 0} className="rounded-lg bg-amber-600 px-2.5 py-1 font-bold text-white hover:bg-amber-500 disabled:opacity-50 cursor-pointer">
                   Use Paid Gemini API
@@ -450,7 +502,18 @@ export function NextMovesView({ refresh, onNotify }: { refresh: PoolRefresh; onN
               <div key={session.id} className="rounded-xl surface-elevated p-3 space-y-2">
                 <div className="font-bold text-ink">{session.focusTopic} <span className="font-normal text-ink-muted">({session.mode})</span></div>
                 <p className="text-ink-secondary">{session.consensusSummary}</p>
-                {session.seats.map((seat) => <div key={seat.seatId} className="text-[11px] text-ink"><strong>{seat.modelName}:</strong> {seat.headlineTake}</div>)}
+                {session.seats.map((seat) => (
+                  <div key={seat.seatId} className="text-[11px] text-ink space-y-0.5">
+                    <div>
+                      <strong>{seat.modelName}:</strong> {seat.headlineTake}
+                    </div>
+                    {seat.quotaSourceNote && (
+                      <div className="text-[10px] font-mono-tabular text-ink-muted">
+                        Quota source: {seat.quotaSourceNote}
+                      </div>
+                    )}
+                  </div>
+                ))}
                 {session.proposals.map((proposal) => (
                   <div key={proposal.id} className="rounded-lg surface-card p-2 flex items-center justify-between gap-2">
                     <div><div className="font-semibold text-ink">{proposal.title}</div><div className="text-[11px] text-ink-muted">{proposal.rationale}</div></div>

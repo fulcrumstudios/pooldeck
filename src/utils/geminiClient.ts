@@ -3,13 +3,12 @@
  * Replaces the ~479 KB `@google/genai` browser SDK bundle with zero runtime dependencies.
  */
 import type { AdvisorModelId, AgyAdvisorModelId } from '../types/dashboard';
+import { getSessionGeminiApiKey, setSessionGeminiApiKey } from './geminiSession';
 import { resolveLocalBridgeBase } from './localBridge';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1/interactions';
 
-let sessionGeminiApiKey = '';
-export const getSessionGeminiApiKey = (): string => sessionGeminiApiKey;
-export const setSessionGeminiApiKey = (key: string): void => { sessionGeminiApiKey = key.trim(); };
+export { getSessionGeminiApiKey, setSessionGeminiApiKey };
 
 function formatApiError(status: number, body: string): Error {
   if (status === 401 || status === 403 || /api key/i.test(body)) {

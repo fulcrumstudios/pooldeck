@@ -12,6 +12,7 @@ import { readTelemetryState } from './telemetryStore.mjs';
 
 const CODEX_BIN = process.platform === 'win32' ? 'codex.cmd' : 'codex';
 const CLAUDE_BIN = process.platform === 'win32' ? 'claude.cmd' : 'claude';
+const CLAUDE_PRO_FALLBACK_MODEL = 'opus';
 const MAX_SNAPSHOTS = 10;
 const AVAIL_TTL_MS = 60_000;
 const MIN_COUNCIL_HEADROOM_PCT = 10;
@@ -207,12 +208,17 @@ export async function inspectCouncilAvailability({
         available: claudeAvailable,
         eligible: agy3pPool.eligible || claudeDirectPool.eligible,
         reason: claudeReason,
-        modelName: 'Claude Opus 5.5 (High)',
+        modelName: agy3pOpen
+          ? 'Claude Opus 5.5 (High)'
+          : claudeDirectOpen
+            ? `Claude Opus (${CLAUDE_PRO_FALLBACK_MODEL})`
+            : 'Claude Opus 5.5 (High)',
         route: agy3pOpen
           ? 'agy --model claude-opus-5-5-high (Google 3P bucket)'
           : claudeDirectOpen
-            ? 'claude -p (Claude Pro/Max fallback)'
+            ? `claude -p --model ${CLAUDE_PRO_FALLBACK_MODEL} (Claude Pro/Max fallback)`
             : 'unavailable',
+        quotaSource: agy3pOpen ? 'antigravity-partner' : claudeDirectOpen ? 'claude-code' : 'unavailable',
       },
     },
   };
@@ -251,9 +257,35 @@ async function runCodexAstra(prompt, web, timeoutMs = 120_000, spawnCli = spawnS
   return spawnCli(CODEX_BIN, ['exec', '-m', 'gpt-6.3-astra', '-s', 'read-only', '-c', 'approval_policy="never"', '-c', `web_search="${web ? 'live' : 'disabled'}"`, '--ephemeral', '--skip-git-repo-check', '-'], { stdinText: prompt, timeoutMs });
 }
 
+function extractClaudeReturnedModel(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (typeof parsed.model === 'string' && parsed.model.trim()) return parsed.model.trim();
+  if (parsed.modelUsage && typeof parsed.modelUsage === 'object' && !Array.isArray(parsed.modelUsage)) {
+    const keys = Object.keys(parsed.modelUsage).filter((k) => typeof k === 'string' && k.trim());
+    if (keys.length > 0) return keys[0].trim();
+  }
+  return null;
+}
+
+function formatClaudeDirectModelName(modelId) {
+  return modelId ? `Claude (${modelId})` : `Claude Opus (${CLAUDE_PRO_FALLBACK_MODEL})`;
+}
+
 async function runClaudeProFallback(prompt, timeoutMs = 110_000, spawnCli = spawnStaticCli) {
-  const stdout = await spawnCli(CLAUDE_BIN, ['-p', '--output-format', 'json'], { stdinText: prompt, timeoutMs });
-  try { const p = JSON.parse(stdout); return typeof p.result === 'string' ? p.result : stdout; } catch { return stdout; }
+  const stdout = await spawnCli(
+    CLAUDE_BIN,
+    ['-p', '--model', CLAUDE_PRO_FALLBACK_MODEL, '--output-format', 'json'],
+    { stdinText: prompt, timeoutMs }
+  );
+  try {
+    const p = JSON.parse(stdout);
+    return {
+      raw: typeof p.result === 'string' ? p.result : stdout,
+      modelId: extractClaudeReturnedModel(p),
+    };
+  } catch {
+    return { raw: stdout, modelId: null };
+  }
 }
 
 function normalizeSeatOutput(seatMeta, rawText, durationMs, quotaSourceNote) {
@@ -339,9 +371,19 @@ const SEAT_SPECS = {
     missing: 'Neither AGY 3P Claude nor Claude CLI is available.',
     run: async (prompt, _web, avail, spawnCli) => {
       const use3p = avail.seats.claude_opus.route.includes('Google 3P');
+      if (use3p) {
+        return {
+          raw: await runAgyModel('claude-opus-5-5-high', prompt, 110_000, spawnCli),
+          note: 'Google Antigravity 3P (claude-opus-5-5-high)',
+          modelName: 'Claude Opus 5.5 (High)',
+        };
+      }
+      const res = await runClaudeProFallback(prompt, 110_000, spawnCli);
+      const reportedModel = res.modelId || CLAUDE_PRO_FALLBACK_MODEL;
       return {
-        raw: use3p ? await runAgyModel('claude-opus-5-5-high', prompt, 110_000, spawnCli) : await runClaudeProFallback(prompt, 110_000, spawnCli),
-        note: use3p ? 'Google Antigravity 3P (claude-opus-5-5-high)' : 'Claude Pro/Max CLI fallback (claude -p)',
+        raw: res.raw,
+        note: `Claude Pro/Max CLI fallback (claude -p --model ${reportedModel})`,
+        modelName: formatClaudeDirectModelName(res.modelId),
       };
     },
   },
@@ -370,10 +412,11 @@ export async function runHighEffortCouncil({
       const spec = SEAT_SPECS[seatId];
       const seatAvail = availability.seats[seatId];
       const startMs = Date.now();
+      const effectiveMeta = seatAvail?.modelName ? { ...spec.meta, modelName: seatAvail.modelName } : spec.meta;
       if (!seatAvail?.available) {
         return {
           take: {
-            ...spec.meta,
+            ...effectiveMeta,
             status: 'skipped',
             quotaSourceNote: seatAvail?.eligible === false ? 'Skipped · ineligible pool' : 'Skipped · CLI unavailable',
             headlineTake: seatAvail?.reason || spec.missing,
@@ -382,11 +425,22 @@ export async function runHighEffortCouncil({
         };
       }
       try {
-        const prompt = buildSeatPrompt({ ...spec.meta, focusTopic, includeWebResearch, contextSummary });
-        const { raw, note } = await spec.run(prompt, includeWebResearch, availability, spawnCli);
-        return normalizeSeatOutput(spec.meta, raw, Date.now() - startMs, note);
+        const prompt = buildSeatPrompt({ ...effectiveMeta, focusTopic, includeWebResearch, contextSummary });
+        const { raw, note, modelName } = await spec.run(prompt, includeWebResearch, availability, spawnCli);
+        const resolvedMeta = modelName ? { ...effectiveMeta, modelName } : effectiveMeta;
+        return normalizeSeatOutput(resolvedMeta, raw, Date.now() - startMs, note);
       } catch (err) {
-        return { take: { ...spec.meta, status: 'error', durationMs: Date.now() - startMs, headlineTake: `${spec.meta.modelName} seat failed during run.`, errorMessage: err instanceof Error ? err.message : String(err) }, proposals: [] };
+        return {
+          take: {
+            ...effectiveMeta,
+            status: 'error',
+            durationMs: Date.now() - startMs,
+            quotaSourceNote: seatAvail?.route && seatAvail.route !== 'unavailable' ? `Failed · ${seatAvail.route}` : undefined,
+            headlineTake: `${effectiveMeta.modelName} seat failed during run.`,
+            errorMessage: err instanceof Error ? err.message : String(err),
+          },
+          proposals: [],
+        };
       }
     })
   );

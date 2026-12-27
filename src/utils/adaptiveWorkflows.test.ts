@@ -212,4 +212,46 @@ describe('adaptiveWorkflows & High-Effort Multi-Lab Council (PoolDeck v4.0)', ()
     expect(getMergedPool(state, 'openai-codex').visible).toBe(false);
     expect(getMergedPool(state, 'claude-code').visible).toBe(false);
   });
+
+  it('aligns council quota preview with live bridge CLI availability when agy is missing and claude is installed (W2-PD-08)', () => {
+    const state = buildDemoUltraState(now);
+    state.externalSubscriptions = {
+      codexEnabled: true,
+      codexTier: 'pro',
+      claudeEnabled: true,
+      claudeTier: 'pro',
+    };
+    state.pools['openai-codex'].visible = true;
+    state.pools['claude-code'].visible = true;
+
+    const preview = buildCouncilQuotaPreview(state, now, {
+      agy: { installed: false },
+      codex: { installed: true },
+      claude: { installed: true },
+    });
+
+    const gemini = preview.find((s) => s.seatId === 'gemini_neon')!;
+    const codex = preview.find((s) => s.seatId === 'codex_astra')!;
+    const claude = preview.find((s) => s.seatId === 'claude_opus')!;
+
+    expect(gemini.eligible).toBe(false);
+    expect(gemini.ineligibleReason).toMatch(/Antigravity CLI.*not detected on PATH/);
+    expect(codex.eligible).toBe(true);
+    expect(claude).toMatchObject({
+      eligible: true,
+      defaultSelected: true,
+      poolId: 'claude-code',
+      modelName: 'Claude Opus (opus)',
+      quotaCostNote: 'Claude Pro/Max direct fallback (Antigravity CLI missing)',
+    });
+
+    // Skipped CLI probes must NOT falsely mark eligible pools as missing.
+    const skippedPreview = buildCouncilQuotaPreview(state, now, {
+      agy: { installed: true },
+      codex: { installed: false, skipped: true },
+      claude: { installed: false, skipped: true },
+    });
+    expect(skippedPreview.find((s) => s.seatId === 'codex_astra')?.eligible).toBe(true);
+    expect(skippedPreview.find((s) => s.seatId === 'claude_opus')?.poolId).toBe('antigravity-partner');
+  });
 });

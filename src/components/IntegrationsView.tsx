@@ -1,10 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { Cloud, Download, RefreshCw, Terminal, Upload } from 'lucide-react';
 import type { SessionAwareness } from '../hooks/useSessionAwareness';
 import { syncWithBridge } from '../store/bridgeSync';
 import { syncGoogleNumbers } from '../store/googleSync';
+import { getDashboardStateEpoch, subscribeDashboardStateEpoch } from '../store/stateEpoch';
 import { undoPoint, useDashboardStore } from '../store/useDashboardStore';
-import { getSessionGeminiApiKey } from '../utils/geminiClient';
 import {
   GOOGLE_SCOPES,
   coversScopes,
@@ -18,6 +18,7 @@ import {
 } from '../utils/googleOAuth';
 import { downloadTextFile, exportDashboardJson, parseDashboardBackupJson, parseGcpBillingCsv } from '../utils/importers';
 import { parseAgyUsageOutput, resolveLocalBridgeBase } from '../utils/localBridge';
+import { isScreenshotOcrInFlight, runScreenshotOcr, subscribeScreenshotOcr } from '../utils/screenshotOcrCoordinator';
 import { McpServerCard } from './McpServerCard';
 import type { Notify } from './ui/Toast';
 
@@ -32,7 +33,7 @@ const CLOUD_SYNC_NEWS: Record<CloudSyncResult['direction'], string> = {
 };
 
 /** Clears itself after each pick, so that choosing the same file again works too. */
-function FileButton({ label, accept, disabled = false, onPick }: { label: string; accept: string; disabled?: boolean; onPick: (file: File) => void }) {
+function FileButton({ label, accept, disabled = false, describedBy, onPick }: { label: string; accept: string; disabled?: boolean; describedBy?: string; onPick: (file: File) => void }) {
   return (
     <label
       aria-disabled={disabled || undefined}
@@ -43,6 +44,7 @@ function FileButton({ label, accept, disabled = false, onPick }: { label: string
         type="file"
         accept={accept}
         disabled={disabled}
+        aria-describedby={describedBy}
         className="sr-only"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -63,14 +65,27 @@ interface IntegrationsViewProps {
 
 export function IntegrationsView({ sessions, onOpenGeminiAudit, onOpenPhoneSync, onNotify }: IntegrationsViewProps) {
   const externalSubscriptions = useDashboardStore((s) => s.externalSubscriptions);
+  const advisorEngine = useDashboardStore((s) => s.advisorConfig.engine);
   const session = useGoogleSession();
+  const ocrInFlight = useSyncExternalStore(subscribeScreenshotOcr, isScreenshotOcrInFlight, isScreenshotOcrInFlight);
+  const stateEpoch = useSyncExternalStore(subscribeDashboardStateEpoch, getDashboardStateEpoch, getDashboardStateEpoch);
+  const ocrNoteId = useId();
   const actions = useDashboardStore.getState();
   const [bridgeInput, setBridgeInput] = useState(actions.agySyncConfig.bridgeUrl);
   const [agyPaste, setAgyPaste] = useState('');
   const [oauthClient, setOauthClient] = useState(actions.googleLiveSync.oauthClientId);
   const [gcpProject, setGcpProject] = useState(actions.googleLiveSync.gcpProjectId);
-  const [busy, setBusy] = useState<'bridge' | 'google' | 'screenshot' | null>(null);
-  const screenshotInFlightRef = useRef(false);
+  const [busy, setBusy] = useState<'bridge' | 'google' | null>(null);
+  const [pendingOcr, setPendingOcr] = useState<{ file: File; epoch: number } | null>(null);
+
+  const activePendingOcr =
+    advisorEngine === 'antigravity_cli' && pendingOcr && pendingOcr.epoch === stateEpoch ? pendingOcr : null;
+
+  useEffect(() => {
+    setPendingOcr((current) =>
+      current && (advisorEngine !== 'antigravity_cli' || current.epoch !== stateEpoch) ? null : current
+    );
+  }, [advisorEngine, stateEpoch]);
 
   /** Runs something that can fail, and tells the user why when it does. */
   const run = async (task: typeof busy, work: () => Promise<void> | void) => {
@@ -129,22 +144,21 @@ export function IntegrationsView({ sessions, onOpenGeminiAudit, onOpenPhoneSync,
     });
 
   const readScreenshot = (file: File) => {
-    if (screenshotInFlightRef.current || busy === 'screenshot') return Promise.resolve();
-    screenshotInFlightRef.current = true;
-    return run('screenshot', async () => {
-      try {
-        const { extractUsageFromScreenshot } = await import('../utils/aiAdvisor');
-        const result = await extractUsageFromScreenshot({
-          apiKey: getSessionGeminiApiKey() || useDashboardStore.getState().advisorConfig.savedApiKey,
-          file,
-        });
-        const undo = undoPoint();
-        actions.applyScreenshotSync(result);
-        onNotify(`Screenshot synced: ${result.summary}`, undo);
-      } finally {
-        screenshotInFlightRef.current = false;
-      }
-    });
+    if (isScreenshotOcrInFlight()) return Promise.resolve();
+    if (useDashboardStore.getState().advisorConfig.engine === 'antigravity_cli') {
+      setPendingOcr({ file, epoch: getDashboardStateEpoch() });
+      return Promise.resolve();
+    }
+    setPendingOcr(null);
+    return runScreenshotOcr(file, onNotify);
+  };
+
+  const confirmPendingScreenshot = () => {
+    if (!activePendingOcr || isScreenshotOcrInFlight()) return Promise.resolve();
+    const { file, epoch } = activePendingOcr;
+    setPendingOcr(null);
+    if (epoch !== getDashboardStateEpoch()) return Promise.resolve();
+    return runScreenshotOcr(file, onNotify);
   };
 
   const importCsv = (file: File) =>
@@ -165,12 +179,14 @@ export function IntegrationsView({ sessions, onOpenGeminiAudit, onOpenPhoneSync,
     run(null, async () => {
       const backup = parseDashboardBackupJson(await file.text());
       const undo = undoPoint();
+      setPendingOcr(null);
       actions.importBackupState(backup);
       onNotify('Restored backup.', undo);
     });
 
   const resetAll = () => {
     const undo = undoPoint();
+    setPendingOcr(null);
     actions.resetAllData();
     onNotify('Reset PoolDeck to defaults.', undo);
   };
@@ -201,8 +217,42 @@ export function IntegrationsView({ sessions, onOpenGeminiAudit, onOpenPhoneSync,
         <div className="flex flex-wrap gap-2">
           <input value={agyPaste} onChange={(e) => setAgyPaste(e.target.value)} placeholder="Or paste `agy usage --json` output here..." className={`flex-1 min-w-52 ${FIELD}`} />
           <button type="button" disabled={!agyPaste.trim()} onClick={() => void applyPaste()} className={BUTTON}>Apply Paste</button>
-          <FileButton label={busy === 'screenshot' ? 'Reading...' : 'Screenshot OCR'} accept="image/*" disabled={busy === 'screenshot'} onPick={(file) => void readScreenshot(file)} />
+          <FileButton
+            label={ocrInFlight ? 'Reading...' : 'Screenshot OCR'}
+            accept="image/*"
+            disabled={ocrInFlight}
+            describedBy={ocrNoteId}
+            onPick={(file) => void readScreenshot(file)}
+          />
         </div>
+        <p id={ocrNoteId} className="text-[11px] text-ink-secondary">
+          <strong className="text-ink">Screenshot OCR</strong> calls the paid Gemini Vision API (<span className="font-mono-tabular">gemini-4-hydrogen</span>) using your AI Studio API key — it does not run through the local Antigravity CLI bridge.
+        </p>
+        {activePendingOcr && (
+          <div role="alert" className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-ink">
+              <strong>Paid Gemini Vision API confirmation:</strong> Antigravity CLI mode is selected, but Screenshot OCR sends{' '}
+              <span className="font-mono-tabular">{activePendingOcr.file.name}</span> to the paid Gemini Vision API (<span className="font-mono-tabular">gemini-4-hydrogen</span>).
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={ocrInFlight}
+                onClick={() => void confirmPendingScreenshot()}
+                className="rounded-lg bg-amber-600 px-2.5 py-1 font-bold text-white hover:bg-amber-500 disabled:opacity-50 cursor-pointer"
+              >
+                Use Paid Gemini Vision
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingOcr(null)}
+                className="rounded-lg border border-hairline surface-elevated px-2.5 py-1 font-semibold text-ink-secondary hover:text-ink cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="surface-card rounded-2xl p-4 space-y-3">
