@@ -266,6 +266,200 @@ class ColabAutoUnassign(unittest.TestCase):
         unassign.assert_called_once_with()
         self.assertIn("RPC 503", err_buf.getvalue())
 
+    def test_video_unassigns_on_arg_validation_errors(self) -> None:
+        cases = [
+            ("invalid_choice", ["--input", "a.mp4", "--outdir", "out", "--mode", "bogus", "--auto-unassign"]),
+            ("invalid_choice_flag_first", ["--auto-unassign", "--input", "a.mp4", "--outdir", "out", "--mode", "bogus"]),
+            ("missing_all_required", ["--auto-unassign"]),
+            ("missing_outdir", ["--input", "a.mp4", "--auto-unassign"]),
+            ("bad_int_shorts", ["--input", "a.mp4", "--outdir", "out", "--shorts", "abc", "--auto-unassign"]),
+            ("bad_float_lufs", ["--input", "a.mp4", "--outdir", "out", "--target-lufs", "nope", "--auto-unassign"]),
+            ("bad_float_scan_fps", ["--input", "a.mp4", "--outdir", "out", "--scan-fps", "nope", "--auto-unassign"]),
+            ("unknown_flag", ["--input", "a.mp4", "--outdir", "out", "--unknown-flag", "--auto-unassign"]),
+            ("trailing_missing_opt_value", ["--input", "a.mp4", "--outdir", "out", "--auto-unassign", "--redact-terms"]),
+            ("unambiguous_prefix", ["--input", "a.mp4", "--outdir", "out", "--mode", "bogus", "--auto"]),
+            ("flag_before_double_dash", ["--input", "a.mp4", "--outdir", "out", "--auto-unassign", "--", "--extra"]),
+            ("value_then_real_flag", ["--input", "a.mp4", "--outdir", "out", "--redact-terms", "--auto-unassign", "--auto-unassign"]),
+        ]
+        for label, argv in cases:
+            with self.subTest(label=label):
+                modules, unassign = self.fake_colab()
+                with (
+                    mock.patch.dict(sys.modules, modules),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    with self.assertRaises(SystemExit) as ctx:
+                        video.main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+                unassign.assert_called_once_with()
+
+        # Also verify default argv=None reads sys.argv[1:]
+        modules, unassign = self.fake_colab()
+        with (
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(sys, "argv", ["l4_demo_video_factory.py", "--mode", "bogus", "--auto-unassign"]),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                video.main()
+        self.assertEqual(ctx.exception.code, 2)
+        unassign.assert_called_once_with()
+
+    def test_voice_unassigns_on_arg_validation_errors(self) -> None:
+        cases = [
+            ("invalid_variant", ["--outdir", "out", "--variant", "bogus", "--auto-unassign"]),
+            ("invalid_variant_flag_first", ["--auto-unassign", "--outdir", "out", "--variant", "bogus"]),
+            ("missing_outdir", ["--auto-unassign"]),
+            ("missing_outdir_with_manifest", ["--manifest", "m.json", "--auto-unassign"]),
+            ("bad_int_limit", ["--outdir", "out", "--limit", "abc", "--auto-unassign"]),
+            ("bad_float_lufs", ["--outdir", "out", "--target-lufs", "nope", "--auto-unassign"]),
+            ("bad_float_max_tp", ["--outdir", "out", "--max-tp", "nope", "--auto-unassign"]),
+            ("unknown_flag", ["--outdir", "out", "--unknown-flag", "--auto-unassign"]),
+            ("trailing_missing_opt_value", ["--outdir", "out", "--auto-unassign", "--manifest"]),
+            ("unambiguous_prefix", ["--outdir", "out", "--variant", "bogus", "--auto"]),
+            ("flag_before_double_dash", ["--outdir", "out", "--auto-unassign", "--", "--extra"]),
+        ]
+        for label, argv in cases:
+            with self.subTest(label=label):
+                modules, unassign = self.fake_colab()
+                with (
+                    mock.patch.dict(sys.modules, modules),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    with self.assertRaises(SystemExit) as ctx:
+                        voice.main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+                unassign.assert_called_once_with()
+
+        # Also verify default argv=None reads sys.argv[1:]
+        modules, unassign = self.fake_colab()
+        with (
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(sys, "argv", ["voice_5gate_qa.py", "--variant", "bogus", "--auto-unassign"]),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                voice.main()
+        self.assertEqual(ctx.exception.code, 2)
+        unassign.assert_called_once_with()
+
+    def test_help_with_auto_unassign_does_not_unassign(self) -> None:
+        help_cases = [
+            ["--help", "--auto-unassign"],
+            ["--auto-unassign", "--help"],
+            ["-h", "--auto-unassign"],
+            ["--auto-unassign", "-h"],
+        ]
+        for mod_name, mod in (("video", video), ("voice", voice)):
+            for argv in help_cases:
+                with self.subTest(script=mod_name, argv=argv):
+                    modules, unassign = self.fake_colab()
+                    with (
+                        mock.patch.dict(sys.modules, modules),
+                        mock.patch.object(mod, "maybe_unassign_colab", wraps=mod.maybe_unassign_colab) as spy,
+                        contextlib.redirect_stdout(io.StringIO()),
+                        contextlib.redirect_stderr(io.StringIO()),
+                    ):
+                        with self.assertRaises(SystemExit) as ctx:
+                            mod.main(argv)
+                    self.assertEqual(ctx.exception.code, 0)
+                    spy.assert_not_called()
+                    unassign.assert_not_called()
+
+    def test_option_values_and_post_separator_do_not_trigger_unassign(self) -> None:
+        video_non_flag_cases = [
+            ("redact_terms_space_value", ["--input", "a.mp4", "--outdir", "out", "--redact-terms", "--auto-unassign"]),
+            ("redact_terms_equals_value", ["--input", "a.mp4", "--outdir", "out", "--redact-terms=--auto-unassign", "--mode", "bogus"]),
+            ("input_space_value", ["--input", "--auto-unassign", "--outdir", "out"]),
+            ("outdir_space_value", ["--input", "a.mp4", "--outdir", "--auto-unassign"]),
+            ("chained_missing_then_redact_value", ["--input", "--redact-terms", "--auto-unassign"]),
+            ("missing_value_before_double_dash", ["--redact-terms", "--", "--auto-unassign"]),
+            ("post_double_dash_positional", ["--input", "a.mp4", "--outdir", "out", "--", "--auto-unassign"]),
+            ("abbreviated_redact_terms_value", ["--input", "a.mp4", "--outdir", "out", "--red", "--auto-unassign"]),
+            ("explicit_equals_on_bool_flag", ["--input", "a.mp4", "--outdir", "out", "--mode", "bogus", "--auto-unassign=false"]),
+        ]
+        for label, argv in video_non_flag_cases:
+            with self.subTest(script="video", label=label):
+                modules, unassign = self.fake_colab()
+                with (
+                    mock.patch.dict(sys.modules, modules),
+                    mock.patch.object(video, "maybe_unassign_colab", wraps=video.maybe_unassign_colab) as spy,
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    with self.assertRaises(SystemExit) as ctx:
+                        video.main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+                spy.assert_not_called()
+                unassign.assert_not_called()
+
+        voice_non_flag_cases = [
+            ("manifest_space_value", ["--manifest", "--auto-unassign", "--outdir", "out"]),
+            ("audio_dir_space_value", ["--audio-dir", "--auto-unassign", "--outdir", "out"]),
+            ("outdir_space_value", ["--outdir", "--auto-unassign"]),
+            ("whisper_model_equals_value", ["--whisper-model=--auto-unassign", "--outdir", "out", "--variant", "bogus"]),
+            ("post_double_dash_positional", ["--outdir", "out", "--", "--auto-unassign"]),
+            ("abbreviated_audio_dir_value", ["--outdir", "out", "--aud", "--auto-unassign"]),
+            ("ambiguous_au_prefix", ["--outdir", "out", "--au"]),
+            ("explicit_equals_on_bool_flag", ["--outdir", "out", "--variant", "bogus", "--auto-unassign=false"]),
+        ]
+        for label, argv in voice_non_flag_cases:
+            with self.subTest(script="voice", label=label):
+                modules, unassign = self.fake_colab()
+                with (
+                    mock.patch.dict(sys.modules, modules),
+                    mock.patch.object(voice, "maybe_unassign_colab", wraps=voice.maybe_unassign_colab) as spy,
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    with self.assertRaises(SystemExit) as ctx:
+                        voice.main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+                spy.assert_not_called()
+                unassign.assert_not_called()
+
+    def test_omitted_or_negated_flag_does_not_unassign_on_arg_errors(self) -> None:
+        cases = [
+            ("video_omitted_invalid_choice", video, ["--input", "a.mp4", "--outdir", "out", "--mode", "bogus"]),
+            ("video_omitted_missing_req", video, ["--input", "a.mp4"]),
+            ("video_negated_flag", video, ["--input", "a.mp4", "--outdir", "out", "--no-auto-unassign"]),
+            ("voice_omitted_invalid_variant", voice, ["--outdir", "out", "--variant", "bogus"]),
+            ("voice_omitted_missing_req", voice, ["--manifest", "m.json"]),
+            ("voice_negated_flag", voice, ["--outdir", "out", "--no-auto-unassign"]),
+        ]
+        for label, mod, argv in cases:
+            with self.subTest(label=label):
+                modules, unassign = self.fake_colab()
+                with (
+                    mock.patch.dict(sys.modules, modules),
+                    mock.patch.object(mod, "maybe_unassign_colab", wraps=mod.maybe_unassign_colab) as spy,
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    with self.assertRaises(SystemExit) as ctx:
+                        mod.main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+                spy.assert_not_called()
+                unassign.assert_not_called()
+
+    def test_unassign_failure_warning_does_not_mask_arg_validation_exit(self) -> None:
+        cases = [
+            ("video", video, ["--input", "a.mp4", "--outdir", "out", "--mode", "bogus", "--auto-unassign"]),
+            ("voice", voice, ["--outdir", "out", "--variant", "bogus", "--auto-unassign"]),
+        ]
+        for label, mod, argv in cases:
+            with self.subTest(label=label):
+                modules, unassign = self.fake_colab(side_effect=RuntimeError("RPC 503"))
+                err_buf = io.StringIO()
+                with mock.patch.dict(sys.modules, modules), contextlib.redirect_stderr(err_buf):
+                    with self.assertRaises(SystemExit) as ctx:
+                        mod.main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+                unassign.assert_called_once_with()
+                stderr_text = err_buf.getvalue()
+                self.assertIn("WARN:", stderr_text)
+                self.assertIn("RPC 503", stderr_text)
+                self.assertEqual(stderr_text.count("usage:"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -435,6 +435,64 @@ def maybe_unassign_colab(enabled: bool) -> bool:
         return False
 
 
+def detect_auto_unassign_opt_in(parser: argparse.ArgumentParser, argv: list[str]) -> bool:
+    """Detect whether --auto-unassign was passed as a real flag before '--', ignoring option values."""
+    all_options: set[str] = set()
+    value_arity: dict[str, int] = {}
+    for action in parser._actions:
+        for opt in action.option_strings:
+            all_options.add(opt)
+            if action.nargs is None:
+                value_arity[opt] = 1
+            elif isinstance(action.nargs, int) and action.nargs > 0:
+                value_arity[opt] = action.nargs
+
+    def resolve(opt_name: str) -> str | None:
+        if opt_name in all_options:
+            return opt_name
+        if parser.allow_abbrev and opt_name.startswith("--") and len(opt_name) > 2:
+            matches = [opt for opt in all_options if opt.startswith(opt_name)]
+            if len(matches) == 1:
+                return matches[0]
+        return None
+
+    filtered: list[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            filtered.extend(argv[i:])
+            break
+        opt_name, has_eq, _ = tok.partition("=")
+        matched = resolve(opt_name)
+        if matched in value_arity:
+            i += 1
+            if not has_eq:
+                remaining = value_arity[matched]
+                while remaining > 0 and i < len(argv):
+                    nxt = argv[i]
+                    if nxt == "--":
+                        break
+                    nxt_matched = resolve(nxt.partition("=")[0])
+                    if nxt_matched is not None and nxt_matched != "--auto-unassign":
+                        break
+                    i += 1
+                    remaining -= 1
+            continue
+        if matched == "--auto-unassign":
+            if not has_eq:
+                filtered.append("--auto-unassign")
+            i += 1
+            continue
+        filtered.append(tok)
+        i += 1
+
+    pre_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    pre_parser.add_argument("--auto-unassign", action="store_true")
+    known, _ = pre_parser.parse_known_args(filtered)
+    return bool(known.auto_unassign)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="5-Gate Automated Voice QA (Demo App + Satchel)")
     parser.add_argument("--manifest", help="Path to audition-manifest.json or clip list JSON")
@@ -447,9 +505,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-whisper", action="store_true", help="Skip Whisper Gates 2-3 (fast local DSP check)")
     parser.add_argument("--limit", type=int, default=0, help="Optional cap on number of clips to inspect")
     parser.add_argument("--auto-unassign", action="store_true", help="Disconnect Colab runtime on exit")
-    args = parser.parse_args(argv)
+
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    should_unassign = False
 
     try:
+        try:
+            args = parser.parse_args(raw_argv)
+        except SystemExit as exc:
+            if exc.code not in (0, None):
+                should_unassign = detect_auto_unassign_opt_in(parser, raw_argv)
+            raise
+        should_unassign = bool(args.auto_unassign)
+
         outdir = Path(args.outdir).expanduser()
         outdir.mkdir(parents=True, exist_ok=True)
         gpu_tier, gpu_name = detect_gpu_tier()
@@ -535,7 +603,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary, indent=2))
         return 0
     finally:
-        if maybe_unassign_colab(args.auto_unassign):
+        if should_unassign and maybe_unassign_colab(True):
             print("[colab] Runtime unassigned cleanly (auto-shutdown).", file=sys.stderr)
 
 
