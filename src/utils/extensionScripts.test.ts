@@ -431,6 +431,7 @@ describe('bridge to the PoolDeck tab', () => {
 
     say({ type: 'POOLDECK_REQUEST_EXT_SYNC' });
     expect(post).toHaveBeenCalledTimes(3);
+    expect(typeof saved.pooldeck_ext_rescan_nonce).toBe('number');
     const [onChange] = chrome.storage.onChanged.addListener.mock.calls[0];
     onChange({ pooldeck_ext_observations: { newValue: {} } }, 'local');
     expect(post).toHaveBeenLastCalledWith({ ...telemetry, observations: {} }, window.location.origin);

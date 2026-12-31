@@ -328,6 +328,7 @@ export async function collectMultiProviderTelemetry({
   const nowIso = new Date().toISOString();
 
   if (codex?.available) {
+    const codexSampleIso = codex.observedAt || nowIso;
     poolsPatch['openai-codex'] = {
       name: 'OpenAI Codex · GPT-6.3-Astra',
       shortName: 'Codex Astra',
@@ -339,14 +340,23 @@ export async function collectMultiProviderTelemetry({
       verifiedSource: 'codex_local_live',
       freshnessState: codex.freshnessState,
       subscriptionLabel: codex.subscriptionLabel,
-      lastVerifiedAt: codex.observedAt,
-      lastUpdatedAt: nowIso,
+      lastVerifiedAt: codexSampleIso,
+      // Keep the actual rollout sample timestamp so stale Codex logs never beat a newer manual/extension free reset
+      lastUpdatedAt: codexSampleIso,
     };
   }
 
   if (claude?.available) {
     const existingClaude = existingState?.pools?.['claude-code'];
-    const keepExtensionSource = existingClaude?.verifiedSource === 'extension_live';
+    const keepQuotaSource = Boolean(
+      existingClaude &&
+        (existingClaude.verifiedSource === 'extension_live' ||
+          existingClaude.verifiedSource === 'screenshot_ocr' ||
+          existingClaude.verifiedSource === 'gemini_self_audit' ||
+          typeof existingClaude.primaryRemainingPct === 'number' ||
+          typeof existingClaude.weeklyRemainingPct === 'number')
+    );
+    const claudeActivityIso = claude.lastActivityAt || nowIso;
     poolsPatch['claude-code'] = {
       name: 'Claude Code · Anthropic Direct',
       shortName: 'Claude Code',
@@ -356,14 +366,49 @@ export async function collectMultiProviderTelemetry({
       recentSessions24h: claude.recentSessions24h,
       estimatedPrimaryResetAt: claude.estimatedPrimaryResetAt,
       estimatedWeeklyResetAt: claude.estimatedWeeklyResetAt,
-      ...(keepExtensionSource ? {} : { verifiedSource: 'claude_local_activity', lastVerifiedAt: claude.lastActivityAt }),
-      lastUpdatedAt: nowIso,
+      ...(keepQuotaSource ? {} : { verifiedSource: 'claude_local_activity', lastVerifiedAt: claudeActivityIso }),
+      lastUpdatedAt: claudeActivityIso,
     };
+  }
+
+  // Clear stale depletion flags when fresh live telemetry confirms quota recovered (e.g. after a free reset)
+  const clearedFlagsPatch = {};
+  if (persist && existingState?.poolFlags) {
+    for (const agyId of ['antigravity', 'antigravity-partner']) {
+      const p = poolsPatch[agyId];
+      const flag = existingState.poolFlags[agyId];
+      if (
+        p &&
+        flag?.depleted &&
+        Math.min(p.primaryRemainingPct ?? 100, p.weeklyRemainingPct ?? 100) > 0 &&
+        Date.parse(nowIso) >= (Date.parse(flag.flaggedAt) || 0)
+      ) {
+        clearedFlagsPatch[agyId] = null;
+      }
+    }
+    const codexFlag = existingState.poolFlags['openai-codex'];
+    if (
+      codex?.available &&
+      !codex.rateLimitReached &&
+      codexFlag?.depleted &&
+      Math.min(codex.primaryRemainingPct ?? 100, codex.weeklyRemainingPct ?? 100) > 0 &&
+      (Date.parse(codex.observedAt || '') || 0) >= (Date.parse(codexFlag.flaggedAt) || 0)
+    ) {
+      clearedFlagsPatch['openai-codex'] = null;
+    }
   }
 
   const poolsToPersist = persist
     ? selectPoolsToPersist(poolsPatch, existingState, { agyPoolIds, agyCached: Boolean(agyRes.cached) })
     : {};
-  const state = Object.keys(poolsToPersist).length > 0 ? await mergeTelemetryPatch({ pools: poolsToPersist }) : existingState;
+  const hasPoolsToPersist = Object.keys(poolsToPersist).length > 0;
+  const hasClearedFlags = Object.keys(clearedFlagsPatch).length > 0;
+  const state =
+    hasPoolsToPersist || hasClearedFlags
+      ? await mergeTelemetryPatch({
+          ...(hasPoolsToPersist ? { pools: poolsToPersist } : {}),
+          ...(hasClearedFlags ? { poolFlags: clearedFlagsPatch } : {}),
+        })
+      : existingState;
   return { collectedAt: nowIso, agyStatus: agyRes.live ? 'live_agy_cli' : agyRes.note, agyRawJson: agyRes.rawJson, codex, claude, poolsPatch, state };
 }

@@ -137,6 +137,43 @@ describe('telemetryStore freshness-based merge', () => {
     expect(isStalePoolPatch(cli, { verifiedSource: 'extension_live', lastVerifiedAt: '2026-12-11T12:30:00Z' })).toBe(false);
     expect(isStalePoolPatch({}, { lastVerifiedAt: '2020-01-01T00:00:00Z' })).toBe(false);
   });
+
+  it('merges Claude local activity counters without clobbering extension_live subscription %', async () => {
+    await mergeTelemetryPatch(
+      {
+        pools: {
+          'claude-code': {
+            primaryRemainingPct: 100,
+            weeklyRemainingPct: 100,
+            verifiedSource: 'extension_live',
+            lastVerifiedAt: '2026-12-11T12:00:00.000Z',
+            lastUpdatedAt: '2026-12-11T12:00:00.000Z',
+          },
+        },
+      },
+      stateFile
+    );
+    const merged = await mergeTelemetryPatch(
+      {
+        pools: {
+          'claude-code': {
+            observedApiActivityUsd7d: 14.5,
+            recentSessions24h: 4,
+            verifiedSource: 'claude_local_activity',
+            lastVerifiedAt: '2026-12-11T12:30:00.000Z',
+            lastUpdatedAt: '2026-12-11T12:30:00.000Z',
+          },
+        },
+      },
+      stateFile
+    );
+    expect(merged.pools['claude-code'].verifiedSource).toBe('extension_live');
+    expect(merged.pools['claude-code'].primaryRemainingPct).toBe(100);
+    expect(merged.pools['claude-code'].weeklyRemainingPct).toBe(100);
+    expect(merged.pools['claude-code'].observedApiActivityUsd7d).toBe(14.5);
+    expect(merged.pools['claude-code'].recentSessions24h).toBe(4);
+    expect(merged.pools['claude-code'].lastVerifiedAt).toBe('2026-12-11T12:00:00.000Z');
+  });
 });
 
 describe('telemetryStore pool flag clearing', () => {

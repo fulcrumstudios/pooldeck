@@ -111,6 +111,33 @@ describe('Codex adapter', () => {
     expect((await readCodexTelemetry({ codexHome: tmpDir, nowMs: now })).available).toBe(false);
     expect((await readCodexTelemetry({ codexHome: tmpDir, nowMs: now })).primaryRemainingPct).toBe(70);
   });
+
+  it('ignores pre-2020 / epoch-zero sentinel resets_at timestamps in Codex telemetry', async () => {
+    const now = Date.now();
+    const dayDir = path.join(tmpDir, 'sessions', ...dateSegments(new Date(now)));
+    await fs.mkdir(dayDir, { recursive: true });
+    const zeroResetLine = JSON.stringify({
+      timestamp: new Date(now - 5_000).toISOString(),
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        rate_limits: {
+          plan_type: 'pro',
+          primary: { used_percent: 0, window_minutes: 300, resets_at: 0 },
+          secondary: { used_percent: 0, window_minutes: 10080, resets_at: 1000 },
+        },
+      },
+    });
+    await fs.writeFile(path.join(dayDir, 'rollout-zero.jsonl'), `${zeroResetLine}\n`);
+    const res = await readCodexTelemetry({ codexHome: tmpDir, nowMs: now });
+    expect(res).toMatchObject({
+      available: true,
+      primaryRemainingPct: 100,
+      weeklyRemainingPct: 100,
+      exactPrimaryResetAt: null,
+      exactWeeklyResetAt: null,
+    });
+  });
 });
 
 describe('Claude adapter', () => {

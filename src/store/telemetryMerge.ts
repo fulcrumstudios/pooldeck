@@ -7,6 +7,7 @@ import type { SelfAuditPatch, SelfAuditProposalItem } from '../utils/geminiSelfA
 import type { ParsedDriveQuota } from '../utils/importers';
 import {
   isFlagClearedLocally,
+  markFlagClearedLocally,
   type LocalBridgeTelemetryState,
   type MultiProviderBridgeResponse,
   type ParsedAgyUsageSnapshot,
@@ -28,6 +29,7 @@ interface IncomingReading {
   reading: PoolReading;
   observedAt: string;
   source: PoolVerifiedSource;
+  skipFlagClear?: boolean;
 }
 
 /** The first sign of Codex or Claude switches its pool on. After that, a user who switched it off is left alone. */
@@ -55,16 +57,72 @@ function applyReadings(state: DashboardState, incoming: IncomingReading[], now: 
   const s = leaveDemo(state, now);
   const pools = { ...s.pools };
   const externalSubscriptions = { ...s.externalSubscriptions };
-  for (const { poolId, reading, observedAt, source } of accepted) {
+  let poolFlags = s.poolFlags;
+  for (const { poolId, reading, observedAt, source, skipFlagClear } of accepted) {
     const pool = pools[poolId];
-    pools[poolId] = { ...applyReading(pool, reading, observedAt, source), visible: shownAfterReading(pool, externalSubscriptions) };
+    const observedMs = Date.parse(observedAt) || now.getTime();
+    let normalizedReading = reading;
+    let refilled = false;
+    let resetWeeklyAnchor = false;
+
+    if (pool.metering === 'dual_percent') {
+      const nextPrimary =
+        typeof reading.primaryRemainingPct === 'number' ? reading.primaryRemainingPct : pool.primaryRemainingPct;
+      const nextWeekly =
+        typeof reading.weeklyRemainingPct === 'number' ? reading.weeklyRemainingPct : pool.weeklyRemainingPct;
+      const primaryRefilled = nextPrimary > pool.primaryRemainingPct;
+      const weeklyRefilled = nextWeekly > pool.weeklyRemainingPct;
+      refilled = primaryRefilled || weeklyRefilled;
+
+      // Drop expired or stale pre-reset countdowns when a free/early reset refills quota with no future reset time.
+      const resolveReset = (
+        raw: string | null | undefined,
+        nextPct: number,
+        didRefill: boolean
+      ): string | null | undefined => {
+        if (typeof raw === 'string') {
+          const ms = Date.parse(raw);
+          if (Number.isFinite(ms) && nextPct >= 100 && ms <= observedMs) return null;
+          return raw;
+        }
+        if (raw === null) return null;
+        return nextPct >= 100 || didRefill ? null : undefined;
+      };
+
+      const exactPrimaryResetAt = resolveReset(reading.exactPrimaryResetAt, nextPrimary, primaryRefilled);
+      const exactWeeklyResetAt = resolveReset(reading.exactWeeklyResetAt, nextWeekly, weeklyRefilled);
+      resetWeeklyAnchor = nextWeekly >= 100 && exactWeeklyResetAt === null && weeklyRefilled;
+      normalizedReading = { ...reading, exactPrimaryResetAt, exactWeeklyResetAt };
+    } else if (typeof reading.used === 'number' && reading.used < pool.used) {
+      refilled = true;
+    }
+
+    const updated = {
+      ...applyReading(pool, normalizedReading, observedAt, source),
+      visible: shownAfterReading(pool, externalSubscriptions),
+      ...(refilled ? { lastResetAt: observedAt } : {}),
+      ...(resetWeeklyAnchor ? { weeklyAnchorAt: observedAt } : {}),
+    };
+    pools[poolId] = updated;
     const subscription = subscriptionOf(poolId);
     if (subscription) externalSubscriptions[subscription] = true;
+
+    const flag = poolFlags[poolId];
+    const recovered =
+      pool.metering === 'dual_percent'
+        ? Math.min(updated.primaryRemainingPct, updated.weeklyRemainingPct) > 0
+        : pool.metering !== 'cloud_vault' && (updated.limit === 0 || updated.used < updated.limit);
+    if (!skipFlagClear && flag?.depleted && recovered && observedMs >= (Date.parse(flag.flaggedAt) || 0)) {
+      const { [poolId]: _cleared, ...rest } = poolFlags;
+      poolFlags = rest;
+      markFlagClearedLocally(poolId);
+    }
   }
   return {
     state: {
       ...s,
       externalSubscriptions,
+      poolFlags,
       pools: evaluatePoolAutoResets(pools, s.billingDayOfMonth, now).pools,
     },
     applied: accepted.length,
@@ -245,32 +303,80 @@ function mergeFlags(s: DashboardState, remote: LocalBridgeTelemetryState['poolFl
 export function mergeBridgeTelemetry(state: DashboardState, remote: LocalBridgeTelemetryState, now: Date): MergeResult {
   const { pools } = leaveDemo(state, now);
   const incoming: IncomingReading[] = [];
+  let claudeActivityPatch: { observedApiActivityUsd5h?: number; observedApiActivityUsd7d?: number; recentSessions24h?: number } | null = null;
+
   for (const [poolId, remotePool] of Object.entries(remote.pools ?? {})) {
     const pool = pools[poolId];
-    const observedAt = remotePool && bridgeSampleTime(remotePool);
-    if (!pool || !observedAt || !isNewerReading(pool, observedAt)) continue;
+    if (!pool || !remotePool) continue;
+
+    // Activity-only Claude telemetry never carries subscription % — sync activity counters without clobbering %/timestamps.
+    const isClaudeActivityOnly =
+      poolId === 'claude-code' &&
+      remotePool.verifiedSource === 'claude_local_activity' &&
+      typeof remotePool.primaryRemainingPct !== 'number' &&
+      typeof remotePool.weeklyRemainingPct !== 'number';
+    if (isClaudeActivityOnly) {
+      const next5h = typeof remotePool.observedApiActivityUsd5h === 'number' ? remotePool.observedApiActivityUsd5h : pool.observedApiActivityUsd5h;
+      const next7d = typeof remotePool.observedApiActivityUsd7d === 'number' ? remotePool.observedApiActivityUsd7d : pool.observedApiActivityUsd7d;
+      const nextSess = typeof remotePool.recentSessions24h === 'number' ? remotePool.recentSessions24h : pool.recentSessions24h;
+      if (next5h !== pool.observedApiActivityUsd5h || next7d !== pool.observedApiActivityUsd7d || nextSess !== pool.recentSessions24h) {
+        claudeActivityPatch = { observedApiActivityUsd5h: next5h, observedApiActivityUsd7d: next7d, recentSessions24h: nextSess };
+      }
+      continue;
+    }
+
+    const observedAt = bridgeSampleTime(remotePool);
+    if (!observedAt || !isNewerReading(pool, observedAt)) continue;
 
     const number = (key: string) => (typeof remotePool[key] === 'number' ? (remotePool[key] as number) : undefined);
-    const time = (key: string) => (typeof remotePool[key] === 'string' ? (remotePool[key] as string) : undefined);
+    const resetTime = (key: string): string | null | undefined => {
+      if (!Object.prototype.hasOwnProperty.call(remotePool, key)) return undefined;
+      if (remotePool[key] === null) return null;
+      return typeof remotePool[key] === 'string' ? (remotePool[key] as string) : undefined;
+    };
     const numbers = { primaryRemainingPct: number('primaryRemainingPct'), weeklyRemainingPct: number('weeklyRemainingPct'), used: number('used') };
     // Older versions stored the starting numbers of pools nobody had measured. Those are not news.
     const saysSomething = Object.entries(numbers).some(([key, value]) => value !== undefined && value !== pool[key as keyof typeof numbers]);
     if (!saysSomething && !pool.quotaObservedAt) continue;
 
-    const reading = { ...numbers, exactPrimaryResetAt: time('exactPrimaryResetAt'), exactWeeklyResetAt: time('exactWeeklyResetAt') };
+    const reading: PoolReading = { ...numbers, exactPrimaryResetAt: resetTime('exactPrimaryResetAt'), exactWeeklyResetAt: resetTime('exactWeeklyResetAt') };
     incoming.push({ poolId, reading, observedAt, source: 'mcp_bridge' });
   }
 
-  const merged = applyReadings(state, incoming, now);
+  let merged = applyReadings(state, incoming, now);
+  if (claudeActivityPatch && merged.state.pools['claude-code']) {
+    merged = {
+      applied: merged.applied + 1,
+      state: {
+        ...merged.state,
+        pools: {
+          ...merged.state.pools,
+          'claude-code': { ...merged.state.pools['claude-code'], ...claudeActivityPatch },
+        },
+      },
+    };
+  }
   const poolFlags = mergeFlags(merged.state, remote.poolFlags);
   return poolFlags === merged.state.poolFlags ? merged : { ...merged, state: { ...merged.state, poolFlags } };
 }
 
 function mergeCodex(state: DashboardState, codex: NonNullable<MultiProviderBridgeResponse['codex']>, observedAt: string, now: Date): MergeResult {
   const pool = state.pools['openai-codex'];
-  // Codex's own log beats hand-made edits, but not a later reading from another source such as the usage page.
+  // Codex's own log beats routine hand edits, but never reverts a newer reading from another source (extension)
+  // or an explicit manual reset to 100%/100% until a newer Codex rollout turn is recorded.
   const measuredElsewhere = Boolean(pool?.verifiedSource) && pool.verifiedSource !== 'codex_local_live';
   if (measuredElsewhere && !isNewerReading(pool, observedAt)) return { state, applied: 0 };
+  const observedMs = Date.parse(observedAt);
+  const resetMs = pool?.lastResetAt ? Date.parse(pool.lastResetAt) : Number.NaN;
+  const manuallyResetToFull =
+    Boolean(pool?.quotaObservedAt) &&
+    pool.verifiedSource === null &&
+    pool.primaryRemainingPct === 100 &&
+    pool.weeklyRemainingPct === 100 &&
+    pool.lastResetAt === pool.quotaObservedAt;
+  if (manuallyResetToFull && Number.isFinite(resetMs) && Number.isFinite(observedMs) && observedMs <= resetMs) {
+    return { state, applied: 0 };
+  }
 
   const reading: PoolReading = {
     primaryRemainingPct: codex.primaryRemainingPct,
@@ -279,7 +385,11 @@ function mergeCodex(state: DashboardState, codex: NonNullable<MultiProviderBridg
     exactWeeklyResetAt: codex.exactWeeklyResetAt ?? null,
     freshnessState: codex.freshnessState ?? 'live',
   };
-  const merged = applyReadings(state, [{ poolId: 'openai-codex', reading, observedAt, source: 'codex_local_live' }], now);
+  const merged = applyReadings(
+    state,
+    [{ poolId: 'openai-codex', reading, observedAt, source: 'codex_local_live', skipFlagClear: Boolean(codex.rateLimitReached) }],
+    now
+  );
   if (merged.applied === 0) return merged;
   const { pools, externalSubscriptions } = merged.state;
   return {

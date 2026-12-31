@@ -45,7 +45,9 @@ function parseClockResetIso(text: string, now: Date): string | null {
   return at.getTime() - now.getTime() < 12 * 3600_000 ? at.toISOString() : null;
 }
 
-interface QuotaWindow { remainingPct?: number; resetAt?: string | null; }
+interface QuotaWindow { remainingPct?: number; resetAt?: string | null; idle?: boolean; }
+
+const IDLE_WINDOW_RE = /(?:starts?\s+when\s+(?:you\s+send|a\s+message)|not\s+started|ready\s+to\s+use)/i;
 
 /** Reads what the page says under a window's heading, up to the heading of the other window. */
 function readWindow(text: string, heading: string, otherHeading: string, now: Date): QuotaWindow {
@@ -56,6 +58,9 @@ function readWindow(text: string, heading: string, otherHeading: string, now: Da
     if (pct) {
       const shown = clamp(Number.parseInt(pct[1], 10), 0, 100);
       return { remainingPct: pct[2].toLowerCase() === 'used' ? 100 - shown : shown, resetAt: parseRelativeResetIso(section, now) };
+    }
+    if (IDLE_WINDOW_RE.test(section)) {
+      return { idle: true };
     }
   }
   return {};
@@ -140,9 +145,36 @@ export function parseGeminiAppPageText(rawText: string, now: Date = new Date()):
     return { poolId: 'gemini-app', capturedAt: now.toISOString(), surfaceHost: 'gemini.google.com', confidence: 'high', primaryRemainingPct: 0, exactPrimaryResetAt: parseRelativeResetIso(text, now) ?? parseClockResetIso(text, now), resetHintText: hint ?? 'Cooldown active', tierHint, summary: hint ? `Gemini App 5h limit reached (${hint})` : 'Gemini App 5h limit reached' };
   }
   const pctMatch = text.match(/(?:five\s*hour|5\s*-?\s*hour|daily|usage)\s+limit\s+remaining[^\d]{0,20}(\d{1,3})%/i);
-  if (!pctMatch) return null;
-  const pct = clamp(Number.parseInt(pctMatch[1], 10), 0, 100);
-  return { poolId: 'gemini-app', capturedAt: now.toISOString(), surfaceHost: 'gemini.google.com', confidence: 'high', primaryRemainingPct: pct, exactPrimaryResetAt: parseRelativeResetIso(text, now), tierHint, summary: `Gemini App ${pct}% remaining` };
+  const fiveHrRem = text.match(/(?:five\s*hour|5\s*-?\s*hour|daily|usage)\s+limit[\s\S]{0,80}?(\d{1,3})\s*%\s*(?:remaining|left)\b/i);
+  const fiveHrUsed = text.match(/(?:five\s*hour|5\s*-?\s*hour|daily|usage)\s+limit[\s\S]{0,80}?(\d{1,3})\s*%\s*used\b/i);
+  const weeklyRem = text.match(/(?:weekly(?:\s+usage)?(?:\s+limit)?|7\s*-?\s*day(?:\s+limit)?)[\s\S]{0,80}?(\d{1,3})\s*%\s*(?:remaining|left)\b/i);
+  const weeklyUsed = text.match(/(?:weekly(?:\s+usage)?(?:\s+limit)?|7\s*-?\s*day(?:\s+limit)?)[\s\S]{0,80}?(\d{1,3})\s*%\s*used\b/i);
+
+  let primaryRemainingPct: number | undefined;
+  let weeklyRemainingPct: number | undefined;
+  if (pctMatch) primaryRemainingPct = clamp(Number.parseInt(pctMatch[1], 10), 0, 100);
+  else if (fiveHrRem) primaryRemainingPct = clamp(Number.parseInt(fiveHrRem[1], 10), 0, 100);
+  else if (fiveHrUsed) primaryRemainingPct = clamp(100 - Number.parseInt(fiveHrUsed[1], 10), 0, 100);
+
+  if (weeklyRem) weeklyRemainingPct = clamp(Number.parseInt(weeklyRem[1], 10), 0, 100);
+  else if (weeklyUsed) weeklyRemainingPct = clamp(100 - Number.parseInt(weeklyUsed[1], 10), 0, 100);
+
+  if (primaryRemainingPct === undefined && weeklyRemainingPct === undefined) return null;
+  const resolvedPrimary = primaryRemainingPct ?? weeklyRemainingPct!;
+  return {
+    poolId: 'gemini-app',
+    capturedAt: now.toISOString(),
+    surfaceHost: 'gemini.google.com',
+    confidence: 'high',
+    primaryRemainingPct: resolvedPrimary,
+    weeklyRemainingPct,
+    exactPrimaryResetAt: parseRelativeResetIso(text, now),
+    tierHint,
+    summary:
+      weeklyRemainingPct !== undefined
+        ? `Gemini App ${resolvedPrimary}% 5h · ${weeklyRemainingPct}% wk`
+        : `Gemini App ${resolvedPrimary}% remaining`,
+  };
 }
 
 export function parseJulesPageText(rawText: string, now: Date = new Date()): ExtensionPoolObservation | null {
@@ -192,11 +224,14 @@ export function parseNotebookLmPageText(rawText: string, now: Date = new Date())
 /** Both windows of a usage page. One the page does not show stays unknown; reaching the limit empties the 5-hour one. */
 function readUsagePage(text: string, fiveHourHeading: string, weeklyHeading: string, hitWall: boolean, now: Date) {
   const fiveHour = readWindow(text, fiveHourHeading, weeklyHeading, now);
+  const weekly = readWindow(text, weeklyHeading, fiveHourHeading, now).remainingPct;
   const isEmpty = fiveHour.remainingPct === undefined && hitWall;
+  // Post-reset idle wording ("Starts when you send a message") means 100% 5h when weekly headroom is also full (or unspecified).
+  const isIdleFull = fiveHour.remainingPct === undefined && !hitWall && Boolean(fiveHour.idle) && (weekly === undefined || weekly === 100);
   return {
-    primary: isEmpty ? 0 : fiveHour.remainingPct,
-    weekly: readWindow(text, weeklyHeading, fiveHourHeading, now).remainingPct,
-    exactPrimaryResetAt: isEmpty ? parseRelativeResetIso(text, now) : fiveHour.resetAt,
+    primary: isEmpty ? 0 : isIdleFull ? 100 : fiveHour.remainingPct,
+    weekly,
+    exactPrimaryResetAt: isEmpty ? parseRelativeResetIso(text, now) : isIdleFull ? null : fiveHour.resetAt,
   };
 }
 

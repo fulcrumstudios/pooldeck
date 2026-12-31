@@ -1,4 +1,4 @@
-import { OBS_KEY, SUM_KEY, readSaved, type Observations, type WebSummary } from './saved';
+import { OBS_KEY, RESCAN_NONCE_KEY, SUM_KEY, readSaved, type Observations, type WebSummary } from './saved';
 
 /** This script also runs on localhost, for local copies of PoolDeck. Other projects there have no business with the numbers. */
 const isPoolDeck = window.location.hostname === 'pooldeck.fulcrumstudios.dev' || document.title.includes('PoolDeck');
@@ -41,7 +41,11 @@ function connect() {
     // After an update or removal of the extension, this copy of the script can no longer reach it.
     if (!chrome.runtime?.id) return window.removeEventListener('message', onMessage);
     const { type, summary } = ev.data as Record<string, unknown>;
-    if (type === 'POOLDECK_REQUEST_EXT_SYNC') sendSaved();
+    if (type === 'POOLDECK_REQUEST_EXT_SYNC') {
+      sendSaved();
+      // Ask all open provider tabs to force-rescan their live DOM (updates flow back via chrome.storage.onChanged)
+      chrome.storage.local.set({ [RESCAN_NONCE_KEY]: Date.now() });
+    }
     if (type === 'POOLDECK_WEB_SUMMARY_V1' && summary && typeof summary === 'object') {
       chrome.storage.local.set({ [SUM_KEY]: readSummary(summary as Record<string, unknown>) });
     }

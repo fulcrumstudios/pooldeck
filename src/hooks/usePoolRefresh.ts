@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { Notify } from '../components/ui/Toast';
 import { subscriptionOf } from '../data/plans';
-import { syncWithBridge } from '../store/bridgeSync';
+import { pushToBridge, syncWithBridge } from '../store/bridgeSync';
 import { syncCloudUsage, syncGoogleNumbers, syncStorage } from '../store/googleSync';
 import { useDashboardStore } from '../store/useDashboardStore';
 import type { PoolState } from '../types/dashboard';
@@ -26,6 +26,7 @@ async function refreshAntigravity(): Promise<string> {
   try {
     const usage = await fetchLiveAgyUsageFromBridge(bridgeUrl(), true);
     useDashboardStore.getState().applyAgyUsageSync(usage, 'agy_cli_live');
+    void pushToBridge(bridgeUrl());
     return `Synced Antigravity: ${usage.rawSummary}`;
   } catch {
     const refilled = useDashboardStore.getState().runAutoResets();
@@ -33,11 +34,25 @@ async function refreshAntigravity(): Promise<string> {
   }
 }
 
-/** Codex and Claude Code. Their numbers come from the logs they keep on this PC. */
+/** Codex and Claude Code. Their numbers come from the local bridge and/or Companion Chrome Extension. */
 async function refreshSubscription(pool: PoolState): Promise<string> {
-  const usage = await fetchMultiProviderUsageFromBridge(bridgeUrl(), false);
-  if (!usage) return `Start \`npm run agy-bridge\` in Sync & Setup for live ${pool.shortName} sync.`;
-  useDashboardStore.getState().applyMultiProviderTelemetry(usage);
+  requestExtensionSyncNow();
+  const refilled = useDashboardStore.getState().runAutoResets();
+  const usage = await fetchMultiProviderUsageFromBridge(bridgeUrl(), false, true);
+  if (!usage) {
+    return refilled > 0
+      ? `Refilled ${refilled} expired timer(s).`
+      : `Start \`npm run agy-bridge\` in Sync & Setup for live ${pool.shortName} sync.`;
+  }
+  const applied = useDashboardStore.getState().applyMultiProviderTelemetry(usage);
+  if (usage.state) useDashboardStore.getState().applyBridgeTelemetryMerge(usage.state);
+  const latest = useDashboardStore.getState().pools[pool.id];
+  if (pool.id === 'openai-codex' && usage.codex?.available && latest) {
+    if (applied === 0 && latest.verifiedSource !== 'codex_local_live') {
+      return `Kept newer ${pool.shortName} reading (${latest.primaryRemainingPct}% 5h · ${latest.weeklyRemainingPct}% wk) — local ~/.codex log is older until your next Codex turn.`;
+    }
+    return `Synced ${pool.shortName}: ${latest.primaryRemainingPct}% 5h · ${latest.weeklyRemainingPct}% wk.`;
+  }
   return `Synced ${pool.shortName} with this PC.`;
 }
 

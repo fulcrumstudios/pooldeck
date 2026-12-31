@@ -426,6 +426,46 @@ describe('pools on the overview', () => {
     expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('/multi-provider-usage?refreshAgy=0'), expect.anything());
     expect(await screen.findByText(/Synced Codex Astra/)).toBeInTheDocument();
   });
+
+  it('evaluates expired resets immediately when returning to the visible tab', async () => {
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+    await renderApp();
+    act(() => {
+      store().applyAgyUsageSync(
+        {
+          syncedAt: new Date(Date.now() - 120_000).toISOString(),
+          rawSummary: 'Gemini 0% 5h · 75% wk',
+          groups: [
+            {
+              poolId: 'antigravity',
+              groupName: 'Gemini Models',
+              fiveHourRemainingPct: 0,
+              weeklyRemainingPct: 75,
+              fiveHourResetAt: new Date(Date.now() + 60_000).toISOString(),
+              weeklyResetAt: null,
+            },
+          ],
+        },
+        'agy_cli_live'
+      );
+      useDashboardStore.setState((s) => ({
+        pools: {
+          ...s.pools,
+          antigravity: { ...s.pools.antigravity, exactPrimaryResetAt: pastIso },
+        },
+      }));
+    });
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitFor(() => {
+      expect(store().pools['antigravity'].primaryRemainingPct).toBe(75);
+      expect(store().pools['antigravity'].exactPrimaryResetAt).toBeNull();
+    });
+  });
 });
 
 describe('release examples', () => {

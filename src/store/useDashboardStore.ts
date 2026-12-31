@@ -29,6 +29,7 @@ import { setSessionGeminiApiKey } from '../utils/geminiSession';
 import type { SelfAuditProposalItem } from '../utils/geminiSelfAudit';
 import type { ParsedDriveQuota } from '../utils/importers';
 import {
+  markFlagClearedLocally,
   resolveLocalBridgeBase,
   type LocalBridgeTelemetryState,
   type MultiProviderBridgeResponse,
@@ -37,6 +38,7 @@ import {
 import { applyBoundedPolicyPatch } from '../utils/metaCoach';
 import { applyManualEdit, clampPct } from '../utils/poolReadings';
 import { evaluatePoolAutoResets } from '../utils/resetTimers';
+import { appendSnapshotThrottled, buildSnapshotPoint } from '../utils/usageHistory';
 import { applyCouncilProposalToState } from './councilProposals';
 import { MAX_LOGS, mergeCloudState, normalizeDashboardState } from './normalizeState';
 import { changeTier, rollMonthlyItems, withClaimDone, withCurrentGrant, type PlanChange } from './planTransitions';
@@ -223,9 +225,35 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
 
         // Pools edited by hand
         updatePoolPercent: (poolId, primary, weekly) =>
-          editPool(poolId, (p, now) =>
-            applyManualEdit(p, { primaryRemainingPct: clampPct(primary), weeklyRemainingPct: clampPct(weekly ?? p.weeklyRemainingPct) }, now)
-          ),
+          edit((s, now) => {
+            const p = s.pools[poolId];
+            if (!p) return null;
+            const nowIso = now.toISOString();
+            const nextPrimary = clampPct(primary);
+            const nextWeekly = p.cadence === 'weekly_only' ? nextPrimary : clampPct(weekly ?? p.weeklyRemainingPct);
+            const refilledToFull =
+              (nextPrimary === 100 && p.primaryRemainingPct < 100) ||
+              (nextWeekly === 100 && p.weeklyRemainingPct < 100);
+            const nextPool = applyManualEdit(
+              p,
+              {
+                primaryRemainingPct: nextPrimary,
+                weeklyRemainingPct: nextWeekly,
+                exactPrimaryResetAt: nextPrimary === 100 ? null : p.exactPrimaryResetAt,
+                exactWeeklyResetAt: nextWeekly === 100 ? null : p.exactWeeklyResetAt,
+                ...(nextWeekly === 100 && p.weeklyRemainingPct < 100 ? { weeklyAnchorAt: nowIso } : {}),
+                ...(refilledToFull ? { lastResetAt: nowIso } : {}),
+              },
+              now
+            );
+            let poolFlags = s.poolFlags;
+            if (Math.min(nextPrimary, nextWeekly) > 0 && s.poolFlags[poolId]) {
+              const { [poolId]: _cleared, ...rest } = s.poolFlags;
+              poolFlags = rest;
+              markFlagClearedLocally(poolId);
+            }
+            return { pools: { ...s.pools, [poolId]: nextPool }, poolFlags };
+          }),
         updatePoolNumeric: (poolId, used, secondaryUsed) =>
           editPool(poolId, (p, now) => {
             const total = roundUsd(used);
@@ -273,8 +301,11 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
             }));
         },
         resetPoolNow: (poolId) =>
-          editPool(poolId, (p, now) =>
-            applyManualEdit(
+          edit((s, now) => {
+            const p = s.pools[poolId];
+            if (!p) return null;
+            const nowIso = now.toISOString();
+            const nextPool = applyManualEdit(
               p,
               {
                 used: 0,
@@ -284,11 +315,29 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
                 windowStartedAt: null,
                 exactPrimaryResetAt: null,
                 exactWeeklyResetAt: null,
-                lastResetAt: now.toISOString(),
+                ...(p.metering === 'dual_percent' ? { weeklyAnchorAt: nowIso } : {}),
+                lastResetAt: nowIso,
               },
               now
-            )
-          ),
+            );
+            const nextPools = { ...s.pools, [poolId]: nextPool };
+            const { [poolId]: _cleared, ...remainingFlags } = s.poolFlags;
+            markFlagClearedLocally(poolId);
+            return {
+              pools: nextPools,
+              poolFlags: s.poolFlags[poolId] ? remainingFlags : s.poolFlags,
+              usageHistory: appendSnapshotThrottled(s.usageHistory, buildSnapshotPoint({ ...s, pools: nextPools }, now), 5),
+              usageLogs: appendLog(s.usageLogs, {
+                timestamp: nowIso,
+                poolId,
+                poolName: p.shortName,
+                label: 'Manual reset to full capacity',
+                delta: 0,
+                unit: '',
+                source: 'manual',
+              }),
+            };
+          }),
         updatePoolOverrides: (poolId, { limit, visible, customNotes }) =>
           editPool(poolId, (p) => ({
             ...p,
@@ -303,11 +352,21 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
           const { changed, pools, resetEvents } = evaluatePoolAutoResets(s.pools, s.billingDayOfMonth, now);
           const { perks, creditTranches } = rollMonthlyItems(s, now);
           if (!changed && perks === s.perks && creditTranches === s.creditTranches) return 0;
+          let poolFlags = s.poolFlags;
+          let flagsChanged = false;
+          for (const ev of resetEvents) {
+            if (poolFlags[ev.poolId]) {
+              const { [ev.poolId]: _cleared, ...rest } = poolFlags;
+              poolFlags = rest;
+              flagsChanged = true;
+              markFlagClearedLocally(ev.poolId);
+            }
+          }
           const usageLogs = resetEvents.reduce(
             (logs, ev) => appendLog(logs, { timestamp: now.toISOString(), poolId: ev.poolId, poolName: ev.poolName, label: ev.reason, delta: 0, unit: '', source: 'auto_reset' }),
             s.usageLogs
           );
-          set({ pools, perks, creditTranches, usageLogs });
+          set({ pools, perks, creditTranches, usageLogs, ...(flagsChanged ? { poolFlags } : {}) });
           return resetEvents.length;
         },
 

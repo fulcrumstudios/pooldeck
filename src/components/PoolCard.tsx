@@ -2,7 +2,7 @@ import { memo, useState } from 'react';
 import { CheckCircle2, Clock, Coins, Cpu, ExternalLink, Film, FlaskConical, HardDrive, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Terminal, X } from 'lucide-react';
 import { GOOGLE_CLAIM_CREDITS_URL, getPoolSunsetNotice } from '../data/plans';
 import { useNow } from '../hooks/useNow';
-import { clearDepletionFlag } from '../store/bridgeSync';
+import { clearDepletionFlag, pushToBridge } from '../store/bridgeSync';
 import { useDashboardFields, useDashboardStore } from '../store/useDashboardStore';
 import type { ActiveTab, PoolState } from '../types/dashboard';
 import { computePoolApiValue, formatUsdWhole } from '../utils/apiValueEstimator';
@@ -185,6 +185,8 @@ function AdjustPanel({ pool, onNotify }: { pool: PoolState; onNotify: Notify }) 
   };
   const reset = () => {
     actions.resetPoolNow(pool.id);
+    clearDepletionFlag(pool.id);
+    void pushToBridge();
     onNotify(`Reset ${pool.shortName} to full.`, () => actions.restorePoolSnapshot(pool.id, pool));
   };
   const hide = () => {

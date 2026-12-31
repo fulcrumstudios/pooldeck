@@ -53,6 +53,7 @@ export interface MultiProviderBridgeResponse {
     freshnessState?: 'live' | 'stale' | 'reset_expected';
     subscriptionLabel?: string;
     planType?: 'plus' | 'pro';
+    rateLimitReached?: boolean;
   } | null;
   claude: {
     available: boolean;
@@ -171,8 +172,8 @@ export async function syncAllFromLocalBridge(bridgeUrl?: string, force = false):
   };
 }
 
-export async function fetchMultiProviderUsageFromBridge(bridgeUrl?: string, refreshAgy = true): Promise<MultiProviderBridgeResponse | null> {
-  return bridgeFetch<MultiProviderBridgeResponse>(bridgeUrl, `/multi-provider-usage?refreshAgy=${refreshAgy ? '1' : '0'}`, undefined, 14_000);
+export async function fetchMultiProviderUsageFromBridge(bridgeUrl?: string, refreshAgy = true, force = false): Promise<MultiProviderBridgeResponse | null> {
+  return bridgeFetch<MultiProviderBridgeResponse>(bridgeUrl, `/multi-provider-usage?refreshAgy=${refreshAgy ? '1' : '0'}${force ? '&force=1' : ''}`, undefined, 14_000);
 }
 
 export async function fetchProjectSignalsFromBridge(
@@ -230,6 +231,8 @@ function describePool(p: PoolState): Record<string, unknown> {
     used: p.used,
     exactPrimaryResetAt: p.exactPrimaryResetAt ?? null,
     exactWeeklyResetAt: p.exactWeeklyResetAt ?? null,
+    ...(p.freshnessState ? { freshnessState: p.freshnessState } : {}),
+    ...(p.lastResetAt ? { lastResetAt: p.lastResetAt } : {}),
     verifiedSource: p.verifiedSource ?? null,
     // The bridge keeps whichever numbers are newest, so it has to know when these were measured, not when they were sent.
     lastVerifiedAt: p.quotaObservedAt,

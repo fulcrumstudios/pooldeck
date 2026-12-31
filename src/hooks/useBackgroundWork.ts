@@ -14,9 +14,16 @@ export function useBackgroundWork(notify: Notify): void {
       const refilled = useDashboardStore.getState().runAutoResets();
       if (refilled > 0) notify(`${refilled} usage pool(s) refilled.`);
     };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refill();
+    };
     refill();
     const timer = setInterval(refill, RESET_CHECK_MS);
-    return () => clearInterval(timer);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [notify]);
 
   useEffect(

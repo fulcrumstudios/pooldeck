@@ -26,16 +26,46 @@ export function clampPct(value) {
   return Math.min(100, Math.max(0, Math.round(value)));
 }
 
+const MIN_VALID_RESET_MS = Date.UTC(2020, 0, 1);
+
+function toFiniteNumber(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
 /** `remaining_fraction` is 0..1; values > 1 are treated as an already-scaled percentage. Missing/invalid = full. */
 export function remainingFractionToPct(fraction) {
-  if (typeof fraction !== 'number' || !Number.isFinite(fraction)) return 100;
-  return clampPct(fraction <= 1 ? fraction * 100 : fraction);
+  const num = toFiniteNumber(fraction);
+  if (num === null) return 100;
+  return clampPct(num <= 1 ? num * 100 : num);
+}
+
+/** Extracts remaining % from a bucket, falling back to camelCase / percent / used fields. */
+export function extractBucketRemainingPct(bucket) {
+  if (!bucket || typeof bucket !== 'object') return 100;
+  const remFraction = toFiniteNumber(bucket.remaining_fraction ?? bucket.remainingFraction);
+  if (remFraction !== null) return remainingFractionToPct(remFraction);
+  const remPercent = toFiniteNumber(bucket.remaining_percent ?? bucket.remainingPercent);
+  if (remPercent !== null) return clampPct(remPercent);
+  const usedFraction = toFiniteNumber(bucket.used_fraction ?? bucket.usedFraction);
+  if (usedFraction !== null) {
+    return clampPct(usedFraction <= 1 ? (1 - usedFraction) * 100 : 100 - usedFraction);
+  }
+  const usedPercent = toFiniteNumber(bucket.used_percent ?? bucket.usedPercent);
+  if (usedPercent !== null) return clampPct(100 - usedPercent);
+  return 100;
 }
 
 export function parseIsoOrNull(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   const ms = Date.parse(value.trim());
-  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+  // Reject Go/protobuf zero-value sentinel timestamps (e.g. 0001-01-01T00:00:00Z, 1970-01-01T00:00:00Z)
+  if (!Number.isFinite(ms) || ms < MIN_VALID_RESET_MS) return null;
+  return new Date(ms).toISOString();
 }
 
 /** @returns {'weekly' | 'five_hour' | null} */
@@ -83,8 +113,10 @@ export function extractAgyUsageGroups(root) {
     for (const bucket of buckets) {
       const window = classifyAgyBucketWindow(bucket);
       if (!window) continue;
-      const pct = remainingFractionToPct(bucket?.remaining_fraction);
-      const resetAt = parseIsoOrNull(bucket?.reset_time);
+      const pct = extractBucketRemainingPct(bucket);
+      const resetAt = parseIsoOrNull(
+        bucket?.reset_time ?? bucket?.resetTime ?? bucket?.reset_at ?? bucket?.resets_at ?? bucket?.resetsAt
+      );
       const description = typeof bucket?.description === 'string' ? bucket.description : undefined;
       if (window === 'weekly') {
         group.weeklyRemainingPct = pct;

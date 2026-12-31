@@ -112,6 +112,31 @@ const ROUTES = {
   'GET /agy-usage': async ({ url }) => {
     const res = await tryFetchLiveAgyPools({ force: isForced(url) });
     if (!res.live || !res.rawJson) throw httpError(502, res.note || 'Unable to query agy usage.');
+    // Persist fresh live Antigravity readings to ~/.pooldeck/live-state.json so pooldeck-mcp
+    // sees free resets and clears stale depletion flags immediately too.
+    if (res.poolsPatch && Object.keys(res.poolsPatch).length > 0 && !res.cached) {
+      try {
+        const nowMs = Date.now();
+        const cur = await readTelemetryState();
+        const clearedFlags = {};
+        for (const [poolId, p] of Object.entries(res.poolsPatch)) {
+          const flag = cur.poolFlags?.[poolId];
+          if (
+            flag?.depleted &&
+            Math.min(p.primaryRemainingPct ?? 100, p.weeklyRemainingPct ?? 100) > 0 &&
+            nowMs >= (Date.parse(flag.flaggedAt) || 0)
+          ) {
+            clearedFlags[poolId] = null;
+          }
+        }
+        await mergeTelemetryPatch({
+          pools: res.poolsPatch,
+          ...(Object.keys(clearedFlags).length > 0 ? { poolFlags: clearedFlags } : {}),
+        });
+      } catch {
+        // Non-fatal: still return raw official agy usage output to the web UI
+      }
+    }
     return res.rawJson;
   },
   'POST /agy-chat': async ({ body }) => runOfficialAgyChat(body),

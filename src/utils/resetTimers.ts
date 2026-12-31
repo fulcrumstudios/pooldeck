@@ -42,7 +42,11 @@ export function getPoolResetInfo(pool: PoolState, billingDayOfMonth: number, now
   };
 
   if (pool.cadence === 'rolling_5h_weekly' || pool.cadence === 'weekly_only') {
-    const weeklyResetAt = firstUpcoming(toMs(pool.exactWeeklyResetAt), toMs(pool.weeklyAnchorAt) + WEEK_MS);
+    const isVerifiedIdleWeekly =
+      Boolean(pool.verifiedSource) && !pool.exactWeeklyResetAt && pool.weeklyRemainingPct >= 100;
+    const weeklyResetAt = isVerifiedIdleWeekly
+      ? null
+      : firstUpcoming(toMs(pool.exactWeeklyResetAt), toMs(pool.weeklyAnchorAt) + WEEK_MS);
     if (pool.cadence === 'weekly_only') {
       return { primaryResetAt: weeklyResetAt, secondaryResetAt: null, primaryLabel: 'Weekly reset', secondaryLabel: null, isIdleWindow: !weeklyResetAt };
     }
@@ -108,6 +112,7 @@ function resetPercentPool(pool: PoolState, now: Date): PoolReset {
         weeklyAnchorAt: new Date(currentWeekStart).toISOString(),
         lastResetAt: nowIso,
         lastUpdatedAt: nowIso,
+        ...(wasUsed && pool.verifiedSource ? { freshnessState: 'reset_expected' as const } : {}),
       },
       reason: wasUsed ? 'Weekly ceiling reset to 100%' : undefined,
     };
@@ -121,7 +126,15 @@ function resetPercentPool(pool: PoolState, now: Date): PoolReset {
   const cameBack = refilled > pool.primaryRemainingPct;
   if (!cameBack && !pool.windowStartedAt && !pool.exactPrimaryResetAt) return { pool };
   return {
-    pool: { ...pool, primaryRemainingPct: refilled, windowStartedAt: null, exactPrimaryResetAt: null, lastResetAt: nowIso, lastUpdatedAt: nowIso },
+    pool: {
+      ...pool,
+      primaryRemainingPct: refilled,
+      windowStartedAt: null,
+      exactPrimaryResetAt: null,
+      lastResetAt: nowIso,
+      lastUpdatedAt: nowIso,
+      ...(cameBack && pool.verifiedSource ? { freshnessState: 'reset_expected' as const } : {}),
+    },
     reason: cameBack ? `${hours}h window refilled to ${refilled}%` : undefined,
   };
 }

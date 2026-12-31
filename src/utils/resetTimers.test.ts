@@ -8,6 +8,7 @@ import {
   evaluatePoolAutoResets,
   formatCountdown,
   formatGb,
+  getPoolResetInfo,
 } from './resetTimers';
 
 describe('resetTimers', () => {
@@ -145,5 +146,36 @@ describe('refills go by when the numbers were measured', () => {
     const pools = afterFirstUse('gemini-app', { primaryRemainingPct: 50, windowStartedAt: 'not a date', weeklyAnchorAt: '', exactPrimaryResetAt: 'x' });
     expect(() => settle(pools, soon)).not.toThrow();
     expect(settle(pools, new Date(later.getTime() + 6 * 3600_000)).pools['gemini-app'].primaryRemainingPct).toBe(100);
+  });
+
+  it('treats a verified idle 100% weekly pool as idle with no synthetic 7d countdown and marks verified auto-refills reset_expected', () => {
+    const pools = buildInitialPoolsForTier('ai_ultra_20x', later);
+    pools['openai-codex'] = {
+      ...pools['openai-codex'],
+      visible: true,
+      primaryRemainingPct: 100,
+      weeklyRemainingPct: 100,
+      exactPrimaryResetAt: null,
+      exactWeeklyResetAt: null,
+      windowStartedAt: null,
+      verifiedSource: 'extension_live',
+    };
+    const info = getPoolResetInfo(pools['openai-codex'], 18, later);
+    expect(info.primaryResetAt).toBeNull();
+    expect(info.secondaryResetAt).toBeNull();
+
+    const resetAt = new Date(later.getTime() + 3600_000).toISOString();
+    const depleted = afterFirstUse('antigravity', {
+      primaryRemainingPct: 0,
+      weeklyRemainingPct: 80,
+      exactPrimaryResetAt: resetAt,
+      verifiedSource: 'agy_cli_live',
+    });
+    const refilled = settle(depleted, new Date(later.getTime() + 2 * 3600_000));
+    expect(refilled.pools['antigravity']).toMatchObject({
+      primaryRemainingPct: 80,
+      exactPrimaryResetAt: null,
+      freshnessState: 'reset_expected',
+    });
   });
 });

@@ -12,8 +12,13 @@ const MAX_FILES_TO_SCAN = 24;
 const ONE_DAY_MS = 24 * 3600 * 1000;
 export const CODEX_LIVE_WINDOW_MS = 6 * 3600 * 1000;
 
+const MIN_VALID_EPOCH_MS = Date.UTC(2020, 0, 1);
 const rolloutParseCache = createTailParseCache({ tailBytes: 512 * 1024 });
-const normalizeEpochMs = (raw) => (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.round(raw < 1e12 ? raw * 1000 : raw) : null);
+const normalizeEpochMs = (raw) => {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null;
+  const ms = Math.round(raw < 1e12 ? raw * 1000 : raw);
+  return ms >= MIN_VALID_EPOCH_MS ? ms : null;
+};
 const clampPct = (n) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 100);
 
 export function isDateFolderBeforeCutoff(relSegments, cutoffMs) {
@@ -136,8 +141,8 @@ export async function readCodexTelemetry({ codexHome = path.join(os.homedir(), '
 
   let best = null;
   for (const f of files.slice(0, MAX_FILES_TO_SCAN)) {
-    // The most recently written log need not hold the newest reading, but no reading is newer than its file.
-    if (best && f.mtimeMs <= best.observedAtMs) break;
+    // The most recently written log need not hold the newest reading, but no reading is newer than its file (with 5s fs slack).
+    if (best && f.mtimeMs < best.observedAtMs - 5000) break;
     const obs = await rolloutParseCache.parse(f, (tail) => extractLatestCodexRateLimitsFromText(tail, f.mtimeMs), onReadError);
     if (obs && (!best || obs.observedAtMs > best.observedAtMs)) best = obs;
   }

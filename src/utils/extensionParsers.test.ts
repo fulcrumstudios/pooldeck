@@ -181,6 +181,24 @@ describe('Chrome Extension read-only parsers & bridge validator', () => {
 
     const mixedWording = parseChatGptUsagePageText('Codex Usage limits · 5-hour limit 45% used · Weekly limit 75% remaining · Resets in 20 hours', fixedNow);
     expect(mixedWording).toMatchObject({ primaryRemainingPct: 55, weeklyRemainingPct: 75, exactPrimaryResetAt: null });
+
+    const claudePostReset = parseClaudeUsagePageText(
+      'Claude Max 20x · Plan usage limits · Current session: Starts when you send a message · All models 0% used',
+      fixedNow
+    );
+    expect(claudePostReset).toMatchObject({ primaryRemainingPct: 100, weeklyRemainingPct: 100, exactPrimaryResetAt: null });
+
+    const codexPostReset = parseChatGptUsagePageText(
+      'ChatGPT Pro · Codex Usage limits · 5-hour usage limit: Starts when you send a message · Weekly usage limit 0% used',
+      fixedNow
+    );
+    expect(codexPostReset).toMatchObject({ primaryRemainingPct: 100, weeklyRemainingPct: 100, exactPrimaryResetAt: null });
+
+    const geminiUsage = parseGeminiAppPageText(
+      'Google AI Ultra · Usage limits · 5-hour limit 100% remaining · Weekly limit 0% used',
+      fixedNow
+    );
+    expect(geminiUsage).toMatchObject({ primaryRemainingPct: 100, weeklyRemainingPct: 100 });
   });
 
   it('validates and rejects malformed POOLDECK_EXT_TELEMETRY_V1 bridge payloads including cloud-credits and optional Claude/Codex', () => {

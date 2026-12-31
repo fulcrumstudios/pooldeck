@@ -26,7 +26,7 @@ const MAX_POOLS = 64;
 const POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const FRESHNESS_TIE_MS = 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60_000;
-const AUTHORITATIVE_SOURCES = new Set(['agy_cli_live', 'codex_local_live', 'claude_local_activity']);
+const AUTHORITATIVE_SOURCES = new Set(['agy_cli_live', 'codex_local_live']);
 const POOL_METADATA_FIELDS = ['id', 'name', 'shortName', 'metering', 'officialUrl', 'visible', 'unit', 'limit'];
 const QUOTA_VALUE_FIELDS = ['primaryRemainingPct', 'weeklyRemainingPct', 'used'];
 
@@ -110,6 +110,7 @@ export function sanitizePoolPatch(poolId, raw) {
   if (typeof raw.observedApiActivityUsd5h === 'number') clean.observedApiActivityUsd5h = round2(raw.observedApiActivityUsd5h);
   if (typeof raw.observedApiActivityUsd7d === 'number') clean.observedApiActivityUsd7d = round2(raw.observedApiActivityUsd7d);
   if (typeof raw.recentSessions24h === 'number') clean.recentSessions24h = Math.round(clamp(raw.recentSessions24h, 0, 1000));
+  if (typeof raw.lastResetAt === 'string' && !Number.isNaN(Date.parse(raw.lastResetAt))) clean.lastResetAt = raw.lastResetAt;
   for (const k of RESET_TIME_FIELDS) {
     if (typeof raw[k] === 'string' || raw[k] === null) clean[k] = Number.isNaN(Date.parse(raw[k])) ? null : raw[k];
   }
@@ -202,6 +203,35 @@ function mergePools(current, patch) {
     const existing = next[poolId];
     const incoming = isValidPoolId(poolId) ? sanitizePoolPatch(poolId, rawPool) : null;
     if (!incoming || (!existing && Object.keys(next).length >= MAX_POOLS)) continue;
+    // Activity-only Claude patches never carry subscription % — merge activity counters without
+    // overwriting an extension or manual quota reading's verifiedSource or measurement timestamps.
+    const isActivityOnlyPatch =
+      incoming.verifiedSource === 'claude_local_activity' &&
+      !hasQuotaReading(incoming) &&
+      existing &&
+      (existing.verifiedSource !== 'claude_local_activity' || hasQuotaReading(existing));
+    if (isActivityOnlyPatch) {
+      next[poolId] = {
+        ...existing,
+        ...pickPoolMetadata(incoming),
+        ...(typeof incoming.observedApiActivityUsd5h === 'number'
+          ? { observedApiActivityUsd5h: incoming.observedApiActivityUsd5h }
+          : {}),
+        ...(typeof incoming.observedApiActivityUsd7d === 'number'
+          ? { observedApiActivityUsd7d: incoming.observedApiActivityUsd7d }
+          : {}),
+        ...(typeof incoming.recentSessions24h === 'number'
+          ? { recentSessions24h: incoming.recentSessions24h }
+          : {}),
+        ...(incoming.estimatedPrimaryResetAt !== undefined
+          ? { estimatedPrimaryResetAt: incoming.estimatedPrimaryResetAt }
+          : {}),
+        ...(incoming.estimatedWeeklyResetAt !== undefined
+          ? { estimatedWeeklyResetAt: incoming.estimatedWeeklyResetAt }
+          : {}),
+      };
+      continue;
+    }
     const stale = hasQuotaReading(incoming) && isStalePoolPatch(existing, incoming);
     next[poolId] = stale ? { ...existing, ...pickPoolMetadata(incoming) } : combinePool(existing, incoming);
   }
