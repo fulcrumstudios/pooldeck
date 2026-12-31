@@ -17,7 +17,7 @@ export const LoadBalanceSummaryBanner = memo(function LoadBalanceSummaryBanner({
   if (!topRec && analysis.balanceScore >= 85) return null;
 
   return (
-    <div className="surface-card rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div className="surface-card rounded-2xl px-3.5 py-2.5 hidden sm:flex flex-wrap items-center justify-between gap-2 text-xs">
       <div className="flex items-center gap-2 min-w-0">
         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 border border-emerald-500/25 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
           <Scale className="h-3 w-3" /> {analysis.balanceScore}/100

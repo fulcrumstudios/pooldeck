@@ -1,42 +1,38 @@
-# PoolDeck — Personal AI Command Center
+# PoolDeck — Keep track of your Google AI plan
 
 [![Live Interactive Demo](https://img.shields.io/badge/Live_Demo-Launch_Now_(No_Sign--In)-2563EB?style=for-the-badge)](https://pooldeck.fulcrumstudios.dev/?demo=1)
-[![Watch 110s Video](https://img.shields.io/badge/Explainer_Video-110s_1080p_MP4-10B981?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-explainer-1080p.mp4)
+[![Watch the explainer](https://img.shields.io/badge/Explainer_Video-1080p_MP4-10B981?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-explainer-1080p.mp4)
 [![Chrome Extension](https://img.shields.io/badge/Chrome_Extension-PoolDeck_v2.2_MV3_.zip-F59E0B?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-extension-v2.zip)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=for-the-badge)](LICENSE)
 
-> **Steer every AI subscription you pay for — Google AI (up to `$15,579/mo` / `77.9x` API value across 11 pools), optional OpenAI Codex (`GPT-6.3-Astra`), and Anthropic Claude (`Opus 5.5`) — with expandable project prompt cards and an adaptive high-effort multi-lab workflow coach. 100% client-side and privacy-first.**
+**One Google AI subscription can mean a dozen different things to remember.** How much of your Gemini window is left? When do your Flow credits reset? Can you still make an audio overview in NotebookLM?
 
-**PoolDeck** is a personal multi-lab command center that live-tracks rolling 5-hour, weekly, daily, monthly, and 12-month FIFO quotas, reads across your projects to surface **Next Moves** with expandable **Where It Left Off & Open Decisions** briefs, and convenes high-effort models from every subscription you own to research emerging tools and continuously evolve your living workflows.
+PoolDeck puts the balances you enter or sync on one dashboard. Check your reset times, export calendar reminders and find a tool for your next task. The browser dashboard is free and open source. Google plan benefits vary by tier. Connections to your local coding tools, Codex and Claude are optional.
 
-**[Launch Interactive Demo (`?demo=1`, Zero Sign-In)](https://pooldeck.fulcrumstudios.dev/?demo=1)** · **[Open Your Own Workspace](https://pooldeck.fulcrumstudios.dev/)** · **[Chrome Web Store Submission Pack](extension/STORE_LISTING.md)**
-
----
-
-## Visual Tour
-
-### Pool Deck with Live **API `$` Value Mode**
-Toggle **`API $ Value`** in the header to overlay live API-list-price burn & open headroom right onto every pool card, alongside exact 5h/weekly timers and **`✓ Claimed`** credit verification states.
-
-![PoolDeck Pool Deck with API Value Mode enabled](docs/screenshots/01-pool-deck-api-value.png)
-
-### "What Your Subscription Actually Buys" (SemiAnalysis-Benchmarked API Value)
-Anchored to SemiAnalysis's 2026 API-list-price benchmark (**`$10,436/mo` / `52.2x`** for Google AI Ultra 20x Gemini 4 Neon compute alone, cleanly split with zero double-counting) plus separate Antigravity Claude/GPT, Google Flow Veo/Nano Banana, `$100/mo` 12-month Cloud API credits, 30 TB Drive storage, Gemini CLI, Jules, NotebookLM, and ecosystem perks. Compare **AI Plus**, **AI Pro**, **Ultra 5x**, and **Ultra 20x** interactively in one click.
-
-![PoolDeck API List-Price Value Breakdown](docs/screenshots/02-api-value-showcase.png)
+[Try the demo without signing in](https://pooldeck.fulcrumstudios.dev/?demo=1) and type **make a trailer**. Look for Google Flow and the remaining monthly credits. To use your own numbers, [choose your plan](https://pooldeck.fulcrumstudios.dev/) and enter a balance or set up a connection.
 
 ---
 
-## All 11 Google AI Pools Tracked in One Place
+## From a task to a tool
+
+![Example dashboard recommending Google Flow for a trailer](docs/screenshots/trailer.png)
+
+The demo uses sample data. Connect a supported source or log your own usage for recommendations based on your balances. Claim links open Google, where you complete the claim.
+
+See the [release highlights](docs/launch.md) and [video project](video/README.md).
+
+---
+
+## Google AI tools and benefits
 
 - **Antigravity · Gemini Models** — Dedicated 5h + weekly pool for Gemini 4 Neon / Carbon / Hydrogen & Orchestrator *(shared across Google One Family)*
 - **Antigravity · Claude & GPT** — Independent 5h + weekly partner-model pool for Claude Opus/Sonnet 5.5 & GPT *(keeps you shipping when Gemini Models runs hot!)*
 - **Gemini App & Web** — Separate 5h + weekly compute pool for 1M-context chat, Deep Research, Nano Banana 3, Canvas, Veo clips, and Live *(individual per family member)*
 - **Google Flow Credits** (`flow.google.com`) — Monthly creative credits (`200` / `1,000` / `10,000` / `25,000`) for Veo 3.1 cinema, Nano Banana 3 Studio, Whisk & 4K upscaling (use-it-or-refresh on billing day)
 - **Cloud / AI Studio Developer Credits** (`aistudio.google.com/billing`) — Monthly `$10` / `$40` / `$100` promotional credits that **stack for 12 months** (FIFO expiry) + **Prepay vs. Monthly Promo `402` Diagnostic**
-- **Top-Up AI Credits** — Pay-as-you-go Google One overflow credits (no periodic wipe)
+- **Google Colab** — Track the compute units left for notebooks and GPU work.
 - **Gemini CLI / Code Assist** — Daily UTC request allowance (`60` – `2,000 req/day`)
-- **Jules Coding Agent** — Rolling 24h task quota + concurrent slots *(with built-in Plan Sunset Radar flagging the Dec 31, 2026 wind-down)*
+- **Jules** — Check the availability notice for this legacy pool before planning new work.
 - **NotebookLM** — Separate compute & Audio Overview / Cinematic Video quota
 - **Google One Cloud Storage** — `15 GB` to `30 TB` across Drive, Gmail & Photos
 - **Bundled Perks** — YouTube Premium Lite/Family, Google Home Premium, Health Premium, Workspace AI, Project Mariner & Genie 4
@@ -47,17 +43,17 @@ Anchored to SemiAnalysis's 2026 API-list-price benchmark (**`$10,436/mo` / `52.2
 
 ### 1. API List-Price Value Mode & Credit Vault
 - **One-Click Header Toggle (`API $ Value`):** Flip between clean `% / credits` mode and live **API-equivalent dollar value** across every PoolCard and **Credits & ROI**.
-- **"What Your Plan Buys" Interactive Breakdown:** Visualize both your **total included monthly ceiling** (e.g., `$15,579/mo · 77.9x` on Ultra 20x) and your **live realized API burn pace** vs. untapped headroom.
+- **API estimates** use built-in comparison figures at full utilization. They do not represent cash savings, available credit or your Google bill.
 
 ### 2. Instant Task Router & Multi-Pool Optimization
-- **Natural-Language Task Router:** Type any task right into the Pool Deck search bar (*"generate game icons"*, *"write unit tests"*, *"make a trailer"*) to get an instant `#1` pool recommendation ranked by live headroom & reset urgency.
+- **Task search** suggests a tool using your saved balances. Try “generate game icons”, “write unit tests” or “make a trailer”.
 - **Load-Balance Alerts & Prepay `402` Diagnostics:** Automatically surfaces cold/expiring pools (like unused monthly Google Flow credits) and warns if AI Studio Prepay `<= $0` would trigger HTTP `402`.
 
 ### 3. Live Sync Across Desktop, Browser, Coding Agents & Phone
 - **Live Antigravity CLI Sync (`npm run agy-bridge` or Zero-Clone One-Liner):** Pulls exact 5h/weekly fractions & ISO reset times from the official `agy usage --json` CLI — plus zero-daemon paste and phone screenshot OCR sync.
 - **Companion Chrome Extension v2.2 (MV3, `extension/`):** Strictly read-only extension that passively captures live balances whenever you visit **`flow.google.com`**, **`labs.google`**, **`aistudio.google.com`**, **`gemini.google.com`**, **`jules.google.com`**, or **`notebooklm.google.com`** — plus opt-in `optional_host_permissions` for **`claude.ai/settings/usage`** and **`chatgpt.com`** right from the toolbar HUD. Grab the prebuilt `.zip` from [GitHub Releases](https://github.com/fulcrumstudios/pooldeck/releases/latest) or see [`extension/STORE_LISTING.md`](extension/STORE_LISTING.md).
-- **One-Click Session Awareness (`npm run setup-sessions` / 1-Click UI Button + `pooldeck-mcp`):** Automatically teaches every new **Antigravity**, **Claude Code**, **Cursor**, **Gemini CLI**, and **OpenAI Codex** session about the better tools already included in your active plan at Turn 0 via a fast (~15ms, ~100-token) `SessionStart` capability brief hook (`scripts/session-brief-hook.mjs`), MCP `initialize.instructions` + `pooldeck://session-brief`, and PoolDeck's **11 MCP tools** + 3 cooperating skills (`pooldeck-router`, `pooldeck-prompt-agent`, `pooldeck-prompt-meta`) — plus a shareable Antigravity plugin bundle in [`plugin/`](plugin/). Atomic config merging with `.bak-pooldeck` backups and 1-click disconnect.
-- **1-Tap Google Drive `appDataFolder` Sync + Zero-Login Phone QR + PWA:** Sync PC ↔ Phone via Google's private non-sensitive `drive.appdata` scope (production-verified, zero backend database, API keys always stripped, see [`privacy.html`](public/privacy.html)) or transfer a compressed snapshot instantly via camera QR (`#snapshot=...`).
+- **Optional coding tools** — Run `npm run setup-sessions` locally or connect the local bridge first, then use Sync & Setup to enable session briefs.
+- **Phone transfer** — Scan a QR code for a one-time snapshot. Use private Google Drive app data for ongoing sync.
 - **"Ask My Gemini" Missing-Data Auto-Fill Bridge:** Generates a strict anti-hallucination prompt for your personal Gemini (`@Gmail` receipts + optional Mariner) to fill unverified perks, renewal day, or past credit claims through a reviewable diff modal.
 
 ### 4. Dual-Engine AI Optimizer & Smart Credit Claim UX

@@ -8,6 +8,7 @@ describe('loadBalancer', () => {
 
   it('detects hot Antigravity paired with idle Jules/Gemini App and expiring Cloud credits', () => {
     const state = buildDemoUltraState(now);
+    state.pools['gemini-app'].primaryRemainingPct = 82;
     const analysis = analyzePoolBalance(state, now);
 
     expect(analysis.hotPools.some((p) => p.poolId === 'antigravity')).toBe(true);

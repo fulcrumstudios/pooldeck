@@ -12,7 +12,7 @@ import { usePoolRefresh } from './hooks/usePoolRefresh';
 import { useSessionAwareness } from './hooks/useSessionAwareness';
 import { pushToBridge } from './store/bridgeSync';
 import { hasOwnData } from './store/normalizeState';
-import { undoPoint, useDashboardFields, useDashboardStore } from './store/useDashboardStore';
+import { isTemporaryPreview, undoPoint, useDashboardFields, useDashboardStore } from './store/useDashboardStore';
 import type { ActiveTab } from './types/dashboard';
 import { formatUsdCompact, getTierTotalMonthlyApiCeiling } from './utils/apiValueEstimator';
 import { readDeepLink } from './utils/deepLinks';
@@ -70,8 +70,7 @@ async function loadSnapshot(packed: string): Promise<LoadedSnapshot> {
 function openDemo(): void {
   const store = useDashboardStore.getState();
   // A demo link must not replace a returning user's own numbers.
-  if (hasOwnData(store)) store.setValueDisplayMode('api_value');
-  else store.loadDemoProfile({ apiValueMode: true });
+  if (!hasOwnData(store)) store.loadDemoProfile();
 }
 
 function PlanRoiCard({ onOpenCredits }: { onOpenCredits: () => void }) {
@@ -86,14 +85,14 @@ function PlanRoiCard({ onOpenCredits }: { onOpenCredits: () => void }) {
         <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.min(100, roi.coveragePct)}%` }} />
       </div>
       <button type="button" onClick={onOpenCredits} className="text-[11px] font-semibold text-blue-500 hover:underline cursor-pointer">
-        API Ceiling: {formatUsdCompact(apiValue.totalIncludedMonthlyCeilingUsd)}/mo →
+        Est. API equivalent: {formatUsdCompact(apiValue.totalIncludedMonthlyCeilingUsd)}/mo →
       </button>
     </div>
   );
 }
 
 export default function App() {
-  const { theme, selectedTier, valueDisplayMode } = useDashboardFields('theme', 'selectedTier', 'valueDisplayMode');
+  const { theme, selectedTier, valueDisplayMode, onboarded, isDemoData } = useDashboardFields('theme', 'selectedTier', 'valueDisplayMode', 'onboarded', 'isDemoData');
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [overview, setOverview] = useState<OverviewSettings>(DEFAULT_OVERVIEW);
   const [dialog, setDialog] = useState<DialogId | null>(null);
@@ -106,6 +105,7 @@ export default function App() {
   const openSetup = useCallback(() => setActiveTab('integrations'), []);
   const changeOverview = useCallback((patch: Partial<OverviewSettings>) => setOverview((current) => ({ ...current, ...patch })), []);
 
+  const preview = isTemporaryPreview();
   const refresh = usePoolRefresh(notify, openSetup);
   const sessions = useSessionAwareness(notify, openSetup);
   useBackgroundWork(notify);
@@ -187,8 +187,8 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
-            <button type="button" onClick={() => useDashboardStore.getState().toggleValueDisplayMode()} title="Toggle API Value view" className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${valueDisplayMode === 'api_value' ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300' : 'border-hairline surface-elevated text-ink-secondary hover:text-ink'}`}>
-              <DollarSign className="h-3.5 w-3.5" /> {valueDisplayMode === 'api_value' ? `${formatUsdCompact(getTierTotalMonthlyApiCeiling(selectedTier))}/mo` : 'API $'}
+            <button type="button" onClick={() => useDashboardStore.getState().toggleValueDisplayMode()} title="Estimated API equivalent at full usage, based on built-in benchmarks" className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${valueDisplayMode === 'api_value' ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300' : 'border-hairline surface-elevated text-ink-secondary hover:text-ink'}`}>
+              <DollarSign className="h-3.5 w-3.5" /> {valueDisplayMode === 'api_value' ? `Est. ${formatUsdCompact(getTierTotalMonthlyApiCeiling(selectedTier))}/mo` : 'API $'}
             </button>
             <button type="button" onClick={() => setDialog('phone')} aria-label="Phone Sync" className={ICON_BUTTON}>
               <Smartphone className="h-4 w-4" />
@@ -208,23 +208,28 @@ export default function App() {
 
       <div className="max-w-7xl w-full mx-auto px-4 py-4 flex flex-col lg:flex-row gap-5 flex-1">
         <aside className="lg:w-52 shrink-0 space-y-3">
-          <nav className="flex lg:flex-col gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+          <nav className="grid grid-cols-5 sm:flex lg:flex-col gap-1 sm:gap-1.5">
             {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
+                aria-label={label}
                 aria-current={activeTab === id ? 'page' : undefined}
                 onClick={() => setActiveTab(id)}
-                className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-bold whitespace-nowrap transition cursor-pointer ${activeTab === id ? 'bg-blue-600 text-white shadow-sm' : 'surface-card text-ink-secondary hover:text-ink'}`}
+                className={`inline-flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-1 sm:gap-2 rounded-xl px-0.5 sm:px-3 py-2 text-[10px] sm:text-xs font-bold transition cursor-pointer ${activeTab === id ? 'bg-blue-600 text-white shadow-sm' : 'surface-card text-ink-secondary hover:text-ink'}`}
               >
-                <Icon className="h-4 w-4 shrink-0" /> {label}
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">{label}</span>
+                <span className="sm:hidden" aria-hidden="true">{{overview:'Pools',next_moves:'Moves',advisor:'Optimizer',credits:'Credits',integrations:'Setup'}[id]}</span>
               </button>
             ))}
           </nav>
-          <PlanRoiCard onOpenCredits={() => setActiveTab('credits')} />
+          {onboarded && <PlanRoiCard onOpenCredits={() => setActiveTab('credits')} />}
         </aside>
 
-        <main className="flex-1 min-w-0 space-y-4">
+        <main className="flex-1 min-w-0 space-y-2.5 sm:space-y-4">
+          {preview && <Banner tone="blue" actions={<button type="button" className="font-bold underline" onClick={() => window.location.reload()}>Exit preview</button>}>Temporary preview · Changes won’t be saved</Banner>}
+          {isDemoData && activeTab !== 'overview' && <div className="text-xs font-bold text-amber-500">Example workspace · Sample balances</div>}
           {incoming && (
             <Banner
               tone={incoming.isDemo ? 'amber' : 'blue'}

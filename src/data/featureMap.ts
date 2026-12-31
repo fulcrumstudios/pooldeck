@@ -13,15 +13,14 @@ const ROWS: Array<[string, string, string[], PlanTierId, string, FeatureRoute[]]
   ]],
   ['veo-video', 'Veo 3.1 / Omni Video', ['veo', 'video', 'clip', 'trailer', 'reel', 'omni'], 'ai_plus', 'Generates & edits 1080p cinema clips.', [
     { poolId: 'google-flow', surfaceName: 'Google Flow · Veo 3.1', costHint: '20–100 Flow credits / clip', recommended: true },
-    { poolId: 'google-colab', surfaceName: 'Colab L4 NVENC Render', costHint: '~2–5 CU for 4K mastering' },
-    { poolId: 'notebooklm', surfaceName: 'NotebookLM Video Overview', costHint: 'Daily NotebookLM budget' },
+
   ]],
   ['claude-partner', 'Claude & GPT Partner Coding', ['claude', 'opus', 'sonnet', 'gpt', 'codex', 'review'], 'ai_pro', 'Partner models on separate AGY 3P, Codex & Claude Code pools.', [
     { poolId: 'antigravity-partner', surfaceName: 'Antigravity 3P (Claude/GPT)', costHint: 'Separate AGY 3P weekly bucket', recommended: true },
     { poolId: 'openai-codex', surfaceName: 'OpenAI Codex (GPT-6.3-Astra)', costHint: 'Separate ChatGPT weekly bucket' },
     { poolId: 'claude-code', surfaceName: 'Claude Code Direct', costHint: 'Separate Anthropic 5h/7d pool' },
   ]],
-  ['agentic-coding', 'Antigravity Gemini Coding', ['code', 'refactor', 'bug', 'antigravity', 'neon', 'hydrogen'], 'free', 'Multi-file coding, architecture & browser QA.', [
+  ['agentic-coding', 'Antigravity Gemini Coding', ['code', 'unit test', 'write tests', 'refactor', 'bug', 'antigravity', 'neon', 'hydrogen'], 'free', 'Multi-file coding, architecture & browser QA.', [
     { poolId: 'antigravity', surfaceName: 'Antigravity (Gemini 4)', costHint: '5h + Weekly AGY Gemini pool', recommended: true },
     { poolId: 'gemini-cli', surfaceName: 'Gemini CLI', costHint: 'Daily UTC request budget' },
   ]],
@@ -59,12 +58,14 @@ export function rankFeaturePools(feature: FeatureRoutingEntry, state: RoutingInp
     .map((r, idx): TaskRouteOption | null => {
       const pool: PoolState | undefined = state.pools[r.poolId];
       if (!pool || !pool.visible || !isTierAtLeast(state.selectedTier, feature.minTier)) return null;
-      const flagged = Boolean(state.poolFlags?.[pool.id]?.depleted);
+      if (state.poolFlags?.[pool.id]?.depleted) return null;
+      if (feature.id === 'veo-video' && pool.limit - pool.used < 20) return null;
       let remPct = 100, statusText = r.costHint;
       if (pool.metering === 'dual_percent') { remPct = Math.min(pool.primaryRemainingPct, pool.weeklyRemainingPct); statusText = `${pool.primaryRemainingPct}% 5h · ${pool.weeklyRemainingPct}% wk`; }
-      else if (pool.metering === 'cloud_vault') { remPct = vault.activeBalanceUsd > 0 ? 90 : 40; statusText = `$${vault.activeBalanceUsd.toFixed(0)} stacked`; }
-      else if (pool.limit > 0) { const left = Math.max(0, pool.limit - pool.used); remPct = Math.round((left / pool.limit) * 100); statusText = `${left.toLocaleString()} ${pool.unit} left`; }
-      return { poolId: pool.id, poolName: pool.shortName, surfaceName: r.surfaceName, statusText: flagged ? 'Flagged depleted' : statusText, score: (flagged ? -100 : remPct) + (r.recommended ? 15 : 0) - idx * 3, recommended: Boolean(r.recommended), officialUrl: pool.officialUrl };
+      else if (pool.metering === 'cloud_vault') { if (vault.activeBalanceUsd <= 0) return null; remPct = 90; statusText = `$${vault.activeBalanceUsd.toFixed(0)} stacked`; }
+      else if (pool.limit > 0) { const left = Math.max(0, pool.limit - pool.used); remPct = (left / pool.limit) * 100; statusText = `${left.toLocaleString()} ${pool.unit} left`; }
+      if (remPct <= 0) return null;
+      return { poolId: pool.id, poolName: pool.shortName, surfaceName: r.surfaceName, statusText, score: remPct + (r.recommended ? 15 : 0) - idx * 3, recommended: Boolean(r.recommended), officialUrl: pool.officialUrl };
     })
     .filter((x): x is TaskRouteOption => Boolean(x))
     .sort((a, b) => b.score - a.score);

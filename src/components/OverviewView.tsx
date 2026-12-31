@@ -4,6 +4,7 @@ import { searchFeatures, type FeatureRoutingEntry } from '../data/featureMap';
 import { PLAN_TIERS, buildInitialPoolsForTier, subscriptionOf } from '../data/plans';
 import type { PoolRefresh } from '../hooks/usePoolRefresh';
 import type { SessionAwareness } from '../hooks/useSessionAwareness';
+import { hasOwnData } from '../store/normalizeState';
 import { useDashboardFields, useDashboardStore } from '../store/useDashboardStore';
 import type { ActiveTab, PoolCategory, PoolState } from '../types/dashboard';
 import { downloadReminders } from '../utils/calendarExport';
@@ -33,14 +34,14 @@ export interface OverviewSettings {
 
 export const DEFAULT_OVERVIEW: OverviewSettings = { category: 'all', search: '', feature: null, showBalance: true };
 
-/** Pools that mention the text. When none does, the ones that can do what it describes. */
+/** Use the same feature as the recommendation. Fall back to plain text for other searches. */
 function findPools(pools: PoolState[], search: string): PoolState[] {
   const text = search.trim().toLowerCase();
   if (!text) return pools;
   const mentioned = pools.filter((p) => [p.name, p.description, ...(p.includedModels ?? [])].some((part) => part.toLowerCase().includes(text)));
-  if (mentioned.length > 0 || text.length < 2) return mentioned;
+  if (text.length < 2) return mentioned;
   const routes = searchFeatures(text)[0]?.routes ?? [];
-  return pools.filter((p) => routes.some((r) => r.poolId === p.id));
+  return routes.length ? pools.filter((p) => routes.some((r) => r.poolId === p.id)) : mentioned;
 }
 
 function SessionAwarenessBanner({ sessions, onOpenSetup }: { sessions: SessionAwareness; onOpenSetup: () => void }) {
@@ -92,6 +93,7 @@ export function OverviewView({ settings, onChange, refresh, sessions, onNavigate
   const { pools, poolOrder, selectedTier, externalSubscriptions, isDemoData, onboarded } = useDashboardFields(
     'pools', 'poolOrder', 'selectedTier', 'externalSubscriptions', 'isDemoData', 'onboarded'
   );
+  const hasData = useDashboardStore(hasOwnData);
   const { category, search, feature, showBalance } = settings;
   const [highlightedPoolId, setHighlightedPoolId] = useState<string | null>(null);
   const openSetup = useCallback(() => onNavigate('integrations'), [onNavigate]);
@@ -126,8 +128,8 @@ export function OverviewView({ settings, onChange, refresh, sessions, onNavigate
     return () => clearTimeout(timer);
   }, [highlightedPoolId]);
 
-  const handleSearch = useCallback((text: string) => onChange({ search: text, feature: null }), [onChange]);
-  const handleSelectFeature = useCallback((next: FeatureRoutingEntry | null) => onChange({ search: '', feature: next }), [onChange]);
+  const handleSearch = useCallback((text: string) => onChange({ search: text, feature: null, category: 'all' }), [onChange]);
+  const handleSelectFeature = useCallback((next: FeatureRoutingEntry | null) => onChange({ search: '', feature: next, category: 'all' }), [onChange]);
   const handleExportCalendar = useCallback(() => onNotify(`Downloaded ${downloadReminders(useDashboardStore.getState())} calendar reminder(s).`), [onNotify]);
   const handleOpenOptimizer = useCallback(() => onNavigate('advisor'), [onNavigate]);
   const handleHideBalance = useCallback(() => onChange({ showBalance: false }), [onChange]);
@@ -144,11 +146,14 @@ export function OverviewView({ settings, onChange, refresh, sessions, onNavigate
             </>
           }
         >
-          <strong className="text-amber-500">Demo Data Active</strong> — placeholder numbers, not your live account.
+          <strong className="text-amber-500">Demo Data Active</strong> — sample balances for Google AI Ultra.
         </Banner>
       ) : !onboarded && (
-        <Banner tone="blue" actions={<button type="button" onClick={onChoosePlan} className="rounded-lg bg-blue-600 px-3 py-1 font-bold text-white hover:bg-blue-500 cursor-pointer">Choose My Plan</button>}>
-          These are the limits of <strong>{PLAN_TIERS[selectedTier].name}</strong>. Choose your plan to see yours, and to tell your AI coding sessions about them.
+        <Banner tone="blue" actions={<>
+          {!hasData && <button type="button" onClick={() => useDashboardStore.getState().loadDemoProfile()}
+            className="px-2 py-1 text-blue-500 font-bold cursor-pointer">Try the demo</button>}
+          <button type="button" onClick={onChoosePlan} className="rounded-lg bg-blue-600 px-3 py-1 font-bold text-white hover:bg-blue-500 cursor-pointer">Choose My Plan</button></>}>
+          Showing <strong>{PLAN_TIERS[selectedTier].name}</strong> plan limits. Choose a plan, then enter or sync your balances.
         </Banner>
       )}
 
@@ -157,9 +162,9 @@ export function OverviewView({ settings, onChange, refresh, sessions, onNavigate
       {showBalance && <LoadBalanceSummaryBanner onOpenOptimizer={handleOpenOptimizer} onDismiss={handleHideBalance} />}
       {sessions.isOffered && <SessionAwarenessBanner sessions={sessions} onOpenSetup={openSetup} />}
 
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap">
         {CATEGORY_FILTERS.map((f) => (
-          <button key={f.id} type="button" aria-pressed={category === f.id} onClick={() => onChange({ category: f.id })} className={`rounded-xl px-3 py-1 text-xs font-semibold transition cursor-pointer ${category === f.id ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950' : 'surface-card text-ink-secondary hover:text-ink'}`}>
+          <button key={f.id} type="button" aria-pressed={category === f.id} onClick={() => onChange({ category: f.id, search: '', feature: null })} className={`shrink-0 rounded-xl px-3 py-1 text-xs font-semibold transition cursor-pointer ${category === f.id ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950' : 'surface-card text-ink-secondary hover:text-ink'}`}>
             {f.label}
           </button>
         ))}

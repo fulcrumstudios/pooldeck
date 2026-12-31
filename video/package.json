@@ -6,11 +6,15 @@
   "scripts": {
     "capture": "node scripts/capture-ui.mjs",
     "gen-media": "node scripts/generate-media.mjs",
-    "render": "node scripts/render-video.mjs",
-    "studio": "npx remotion studio src/index.ts"
+    "render": "node scripts/launch.mjs && node scripts/launch.mjs --social",
+    "studio": "npx remotion studio src/index.ts",
+    "render:social": "node scripts/launch.mjs --social",
+    "render:legacy": "node scripts/render-video.mjs"
   },
   "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@google/genai": "^3.8.0",
+    "@napi-rs/canvas": "^1.2.1",
     "@remotion/bundler": "^4.0.290",
     "@remotion/cli": "^4.0.290",
     "@remotion/renderer": "^4.0.290",

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AlertTriangle, Sparkles } from 'lucide-react';
 import { PLAN_TIERS, TIER_ORDER } from '../data/plans';
 import { hasOwnData } from '../store/normalizeState';
-import { undoPoint, useDashboardStore } from '../store/useDashboardStore';
+import { previewDemo, undoPoint, useDashboardStore } from '../store/useDashboardStore';
 import { Modal } from './ui/Modal';
 import type { Notify } from './ui/Toast';
 
@@ -42,14 +42,14 @@ export function OnboardingModal({ onSaved, onNotify, onClose }: Props) {
   };
 
   const applyDemo = () => {
-    const undo = undoPoint();
-    useDashboardStore.getState().loadDemoProfile();
+    const undo = hasSavedData ? previewDemo() : undoPoint();
+    if (!hasSavedData) useDashboardStore.getState().loadDemoProfile();
     onNotify('Loaded Ultra 20x demo profile.', undo);
     onClose();
   };
 
   const handleDemoClick = () => {
-    // Returning users with saved data must confirm before replacing persisted pools, history, and workflows.
+    // Returning users with saved data must confirm before entering a temporary session.
     if (hasOwnData(useDashboardStore.getState())) {
       setConfirmingDemo(true);
       return;
@@ -93,9 +93,9 @@ export function OnboardingModal({ onSaved, onNotify, onClose }: Props) {
           <div className="flex items-start gap-2">
             <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
             <div className="space-y-1">
-              <p className="font-bold text-ink">Replace your saved dashboard with Ultra 20x Demo?</p>
+              <p className="font-bold text-ink">Preview the Ultra 20x Demo?</p>
               <p className="text-[11px] text-ink-secondary">
-                Your saved pools, usage logs, credit ledger, council sessions, and custom workflows will be replaced with synthetic placeholder data (API keys and sync connections stay). Export a JSON backup in Sync &amp; Setup first if you want to keep them.
+                Your saved dashboard stays in this browser. Reload or choose Undo to return. Changes in this preview are temporary.
               </p>
             </div>
           </div>
@@ -112,7 +112,7 @@ export function OnboardingModal({ onSaved, onNotify, onClose }: Props) {
               onClick={applyDemo}
               className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-3 py-1.5 font-bold text-white hover:bg-amber-500 cursor-pointer"
             >
-              <Sparkles className="h-3.5 w-3.5" /> Replace My Data with Ultra 20x Demo
+              <Sparkles className="h-3.5 w-3.5" /> Start Temporary Preview
             </button>
           </div>
         </div>
@@ -120,7 +120,7 @@ export function OnboardingModal({ onSaved, onNotify, onClose }: Props) {
         <div className="space-y-2 pt-2 border-t border-hairline">
           {hasSavedData && (
             <p className="text-[11px] text-ink-muted">
-              Saved dashboard data detected — switching plans keeps your numbers intact. Loading demo mode requires confirmation because it replaces saved data.
+              Saved dashboard data detected — switching plans keeps your numbers intact. You can also try a temporary demo.
             </p>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">

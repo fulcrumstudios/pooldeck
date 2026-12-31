@@ -326,7 +326,7 @@ describe('phone links in real use', () => {
     expect((await unpackRawPayload(demoUrl)).d).toBe(1);
     expect(demoSnapshot.isDemoData).toBe(true);
     expect(demoSnapshot.selectedTier).toBe('ai_ultra_20x');
-    expect(demoSnapshot.pools['google-flow'].used).toBe(1200);
+    expect(demoSnapshot.pools['google-flow'].used).toBe(2400);
     for (const pool of Object.values(demoSnapshot.pools)) {
       expect(pool.quotaObservedAt).toBeUndefined();
       expect(pool.verifiedSource).toBeNull();
@@ -352,7 +352,7 @@ describe('phone links in real use', () => {
     const outcome = applySnapshotToLocalState(fresh, demoSnapshot);
     expect(outcome).toMatchObject({ applied: true, isDemo: true });
     expect(outcome.state.isDemoData).toBe(true);
-    expect(outcome.state.pools['google-flow'].used).toBe(1200);
+    expect(outcome.state.pools['google-flow'].used).toBe(2400);
     expect(outcome.state.pools['google-flow'].quotaObservedAt).toBeUndefined();
     const renormalized = normalizeDashboardState(outcome.state);
     expect(renormalized.isDemoData).toBe(true);

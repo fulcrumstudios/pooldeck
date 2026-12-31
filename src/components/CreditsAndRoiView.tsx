@@ -64,11 +64,18 @@ export function CreditsAndRoiView({ onNotify }: { onNotify: Notify }) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-extrabold text-ink">
-              {PLAN_TIERS[selectedTier].name} · {formatUsdCompact(apiValue.totalIncludedMonthlyCeilingUsd)}/mo API Value Ceiling
+              {PLAN_TIERS[selectedTier].name} · {formatUsdCompact(apiValue.totalIncludedMonthlyCeilingUsd)}/mo estimated API equivalent
             </h2>
             <p className="text-ink-secondary">
-              {apiValue.totalCeilingMultiplier.toFixed(0)}x your ${roi.effectiveMonthlyCostUsd.toFixed(2)}/mo subscription · SemiAnalysis Gemini compute benchmark: {formatUsdWhole(apiValue.semiAnalysisGeminiComputeUsd)}/mo ({apiValue.semiAnalysisMultiplier}x).
+              Estimated cost at full usage, based on built-in reference figures. Actual usage and prices vary.
             </p>
+            <details className="mt-1 text-ink-secondary">
+              <summary className="cursor-pointer font-semibold">How this estimate works</summary>
+              Gemini compute ({formatUsdWhole(apiValue.semiAnalysisGeminiComputeUsd)}/mo) plus the estimates for
+              partner models, Flow, Colab, Cloud credits, storage and other tools
+              ({formatUsdWhole(apiValue.totalIncludedMonthlyCeilingUsd - apiValue.semiAnalysisGeminiComputeUsd)}/mo).
+              This is a comparison only. Your available credits are shown in the ledger.
+            </details>
           </div>
           <button
             type="button"

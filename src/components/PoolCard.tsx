@@ -250,8 +250,8 @@ export const PoolCard = memo(function PoolCard({ pool, matchedFeatureName, highl
             <Icon className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h3 className="text-sm font-bold text-ink truncate">{pool.name}</h3>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h3 className="text-sm font-bold text-ink leading-tight break-words">{pool.name}</h3>
               {pool.verifiedSource && (
                 <span title={`Verified via ${pool.verifiedSource}`} className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
                   <ShieldCheck className="h-2.5 w-2.5" /> Live

@@ -199,7 +199,7 @@ describe('links into the app', () => {
     window.history.replaceState(null, '', '/?demo=1&utm_source=readme');
     const { unmount } = await renderApp();
     expect(screen.getByText('Demo Data Active')).toBeInTheDocument();
-    expect(store().valueDisplayMode).toBe('api_value');
+    expect(store().valueDisplayMode).toBe('usage');
     expect(window.location.search).toBe('?utm_source=readme');
     unmount();
 
@@ -249,7 +249,7 @@ describe('links into the app', () => {
 
     expect(store().isDemoData).toBe(true);
     expect(store().selectedTier).toBe('ai_ultra_20x');
-    expect(store().pools['google-flow'].used).toBe(1200);
+    expect(store().pools['google-flow'].used).toBe(2400);
     expect(store().pools['google-flow'].quotaObservedAt).toBeUndefined();
     expect(screen.getByText('Demo Data Active')).toBeInTheDocument();
     expect(buildBridgePatch(store())).toEqual({ pools: {}, poolFlags: {} });
@@ -296,7 +296,7 @@ describe('plan modal demo safety (W2-PD-01)', () => {
 
     // First click opens explicit confirmation warning without mutating persisted data
     fireEvent.click(within(dialog).getByRole('button', { name: /Load Ultra 20x Demo/i }));
-    expect(within(dialog).getByRole('alert')).toHaveTextContent(/Replace your saved dashboard with Ultra 20x Demo/i);
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(/Preview the Ultra 20x Demo/i);
     expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_pro' });
     expect(store().pools['google-flow'].used).toBe(800);
     expect(store().usageLogs.length).toBe(1);
@@ -307,12 +307,14 @@ describe('plan modal demo safety (W2-PD-01)', () => {
     expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_pro' });
     expect(store().pools['google-flow'].used).toBe(800);
 
+    const saved = localStorage.getItem('pooldeck-google-ai-v1');
     // Explicit second-step confirmation loads demo and provides Undo recovery
     fireEvent.click(within(dialog).getByRole('button', { name: /Load Ultra 20x Demo/i }));
-    fireEvent.click(within(dialog).getByRole('button', { name: /Replace My Data with Ultra 20x Demo/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Start Temporary Preview/i }));
     expect(store()).toMatchObject({ isDemoData: true, selectedTier: 'ai_ultra_20x' });
-    expect(store().pools['google-flow'].used).toBe(1200);
+    expect(store().pools['google-flow'].used).toBe(2400);
 
+    expect(localStorage.getItem('pooldeck-google-ai-v1')).toBe(saved);
     fireEvent.click(button('Undo'));
     expect(store()).toMatchObject({ isDemoData: false, selectedTier: 'ai_pro' });
     expect(store().pools['google-flow'].used).toBe(800);
@@ -423,5 +425,22 @@ describe('pools on the overview', () => {
     await waitFor(() => expect(store().pools['openai-codex']).toMatchObject({ primaryRemainingPct: 42, weeklyRemainingPct: 61 }));
     expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('/multi-provider-usage?refreshAgy=0'), expect.anything());
     expect(await screen.findByText(/Synced Codex Astra/)).toBeInTheDocument();
+  });
+});
+
+describe('release examples', () => {
+  it.each([['generate game icons', 'google-flow'], ['make a trailer', 'google-flow'], ['write unit tests', 'antigravity']])('shows the recommended card for %s', async (query, pool) => {
+    await renderApp();
+    fireEvent.change(screen.getByLabelText('Find a tool for your task'), { target: { value: query } });
+    expect(screen.getByText(/Best open pool/)).toBeInTheDocument();
+    expect(card(pool)).toBeInTheDocument();
+  });
+
+  it('keeps video mastering separate when generation credits run out', async () => {
+    store().updatePoolNumeric('google-flow', 1000);
+    await renderApp();
+    fireEvent.change(screen.getByLabelText('Find a tool for your task'), { target: { value: 'veo' } });
+    expect(screen.queryByText(/Best open pool/)).toBeNull();
+    expect(button(/Master existing footage/)).toBeInTheDocument();
   });
 });

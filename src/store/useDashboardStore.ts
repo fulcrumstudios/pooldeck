@@ -173,6 +173,11 @@ const browserStorage: StateStorage = {
   },
 };
 
+const dashboardStorage = createJSONStorage<DashboardState>(() => browserStorage);
+export function isTemporaryPreview(): boolean {
+  return useDashboardStore.persist.getOptions().storage !== dashboardStorage;
+}
+
 export const useDashboardStore = create<DashboardState & DashboardActions>()(
   persist(
     (set, get) => {
@@ -502,7 +507,7 @@ export const useDashboardStore = create<DashboardState & DashboardActions>()(
     {
       name: STORAGE_KEY,
       version: 9,
-      storage: createJSONStorage(() => browserStorage),
+      storage: dashboardStorage,
       migrate: (persisted) => normalizeDashboardState(persisted),
       merge: (persisted, current) => (persisted ? { ...current, ...normalizeDashboardState(persisted) } : current),
     }
@@ -530,4 +535,17 @@ export function followOtherTabs(): () => void {
   };
   window.addEventListener('storage', onStorage);
   return () => window.removeEventListener('storage', onStorage);
+}
+
+/** Explore without ever writing to the existing dashboard, even if the sample plan changes. */
+export function previewDemo(): () => void {
+  const previous = useDashboardStore.getState();
+  const storage = useDashboardStore.persist.getOptions().storage;
+  useDashboardStore.persist.setOptions({ storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+  previous.loadDemoProfile();
+  return () => {
+    bumpDashboardStateEpoch();
+    useDashboardStore.setState(previous);
+    useDashboardStore.persist.setOptions({ storage });
+  };
 }
