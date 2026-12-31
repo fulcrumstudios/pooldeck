@@ -1,15 +1,33 @@
-# PoolDeck — Keep track of your Google AI plan
+# PoolDeck — Personal AI Command Center for Google AI, xAI Grok, Codex & Claude
 
 [![Live Interactive Demo](https://img.shields.io/badge/Live_Demo-Launch_Now_(No_Sign--In)-2563EB?style=for-the-badge)](https://pooldeck.fulcrumstudios.dev/?demo=1)
 [![Watch the explainer](https://img.shields.io/badge/Explainer_Video-1080p_MP4-10B981?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-explainer-1080p.mp4)
-[![Chrome Extension](https://img.shields.io/badge/Chrome_Extension-PoolDeck_v2.2_MV3_.zip-F59E0B?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-extension-v2.zip)
+[![Chrome Extension](https://img.shields.io/badge/Chrome_Extension-PoolDeck_v2.3_MV3_.zip-F59E0B?style=for-the-badge)](https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-extension-v2.zip)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=for-the-badge)](LICENSE)
 
-**One Google AI subscription can mean a dozen different things to remember.** How much of your Gemini window is left? When do your Flow credits reset? Can you still make an audio overview in NotebookLM?
+**Modern AI subscriptions split your compute across a dozen windows and pools.** How much of your **xAI Grok Ultra** shared weekly pool is open for **Grok Build**? When do your **Google Flow** credits reset? Should the next refactor run on **Grok 4.7**, **Antigravity**, **OpenAI Codex**, or **Claude Code**?
 
-PoolDeck puts the balances you enter or sync on one dashboard. Check your reset times, export calendar reminders and find a tool for your next task. The browser dashboard is free and open source. Google plan benefits vary by tier. Connections to your local coding tools, Codex, Claude, and xAI Grok Build are optional.
+PoolDeck puts your balances, reset timers, and task routing on one 100% client-side, zero-backend dashboard — with a local 11-tool **MCP server** (`pooldeck-mcp`), 1-click CLI wiring for **Grok Build (`xai-org/grok-build`)**, **Antigravity**, **Claude Code**, **Cursor**, **Gemini CLI**, and **OpenAI Codex**, plus a strictly read-only **MV3 Chrome extension**.
 
-[Try the demo without signing in](https://pooldeck.fulcrumstudios.dev/?demo=1) and type **make a trailer**. Look for Google Flow and the remaining monthly credits. To use your own numbers, [choose your plan](https://pooldeck.fulcrumstudios.dev/) and enter a balance or set up a connection.
+[Try the demo without signing in](https://pooldeck.fulcrumstudios.dev/?demo=1) and type **make a trailer** or **code review with grok build**. To track your own balances, [choose your plan](https://pooldeck.fulcrumstudios.dev/) or toggle on your optional **xAI Grok**, **Codex**, and **Claude** pools in **Sync & Setup**.
+
+---
+
+## xAI Grok Ultra & Grok Build (`xai-org/grok-build`) Integration
+
+PoolDeck treats **xAI Grok** (**Plus**, **Premium**, **Super**, and **Ultra**) as a first-class multi-lab pool alongside Google AI, OpenAI Codex, and Anthropic Claude:
+
+- **Shared Weekly Pool (`xai-grok`):** Accurately models xAI’s single weekly shared usage pool across **Grok Build** (CLI/ACP), **Grok 4.7 / 4.6 / Composer 2.5**, Chat, Voice, Imagine, and Bot — with a dedicated single-ring `WK` gauge, direct weekly drain, and tier-scaled **API $ Value** estimates.
+- **Native Grok Build MCP Wiring (`~/.grok/config.toml`):** Auto-detects `~/.grok` / `grok` on `PATH` and idempotently registers `[mcp_servers.pooldeck]` (or run one command):
+  ```bash
+  # One-line Grok Build CLI registration:
+  grok mcp add pooldeck -- node /path/to/pooldeck/scripts/pooldeck-mcp.mjs
+
+  # Or zero-clone setup with Turn-0 Grok Ultra session brief:
+  node scripts/setup-session-awareness.mjs --grok ultra --clients grok
+  ```
+- **Opt-In Chrome Extension v2.3 Capture:** Enable `https://grok.com/*` in one click from the toolbar HUD (`optional_host_permissions`) to passively sync Grok weekly remaining `%` with zero backend and zero cookie/auth access.
+- **Cross-Lab Task Routing & Next Moves:** `pooldeck_route_task`, `pooldeck_next_moves`, and the in-app **Feature Finder** automatically route coding, diff reviews, and tests to **Grok Build (`grok`)** whenever your other pools run hot.
 
 ---
 
@@ -51,7 +69,7 @@ See the [release highlights](docs/launch.md) and [video project](video/README.md
 
 ### 3. Live Sync Across Desktop, Browser, Coding Agents & Phone
 - **Live Antigravity CLI Sync (`npm run agy-bridge` or Zero-Clone One-Liner):** Pulls exact 5h/weekly fractions & ISO reset times from the official `agy usage --json` CLI — plus zero-daemon paste and phone screenshot OCR sync.
-- **Companion Chrome Extension v2.2 (MV3, `extension/`):** Strictly read-only extension that passively captures live balances whenever you visit **`flow.google.com`**, **`labs.google`**, **`aistudio.google.com`**, **`gemini.google.com`**, **`jules.google.com`**, or **`notebooklm.google.com`** — plus opt-in `optional_host_permissions` for **`claude.ai/settings/usage`**, **`chatgpt.com`**, and **`grok.com`** right from the toolbar HUD. Grab the prebuilt `.zip` from [GitHub Releases](https://github.com/fulcrumstudios/pooldeck/releases/latest) or see [`extension/STORE_LISTING.md`](extension/STORE_LISTING.md).
+- **Companion Chrome Extension v2.3 (MV3, `extension/`):** Strictly read-only extension that passively captures live balances whenever you visit **`flow.google.com`**, **`labs.google`**, **`aistudio.google.com`**, **`gemini.google.com`**, **`jules.google.com`**, or **`notebooklm.google.com`** — plus opt-in `optional_host_permissions` for **`claude.ai/settings/usage`**, **`chatgpt.com`**, and **`grok.com`** right from the toolbar HUD. Grab the prebuilt `.zip` from [GitHub Releases](https://github.com/fulcrumstudios/pooldeck/releases/latest) or see [`extension/STORE_LISTING.md`](extension/STORE_LISTING.md).
 - **Optional coding tools** — Run `npm run setup-sessions` locally or connect the local bridge first, then use Sync & Setup to enable session briefs.
 - **Phone transfer** — Scan a QR code for a one-time snapshot. Use private Google Drive app data for ongoing sync.
 - **"Ask My Gemini" Missing-Data Auto-Fill Bridge:** Generates a strict anti-hallucination prompt for your personal Gemini (`@Gmail` receipts + optional Mariner) to fill unverified perks, renewal day, or past credit claims through a reviewable diff modal.

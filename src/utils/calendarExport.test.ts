@@ -28,7 +28,7 @@ describe('the dates of the reminders', () => {
     for (const zone of ['Pacific/Honolulu', 'UTC', 'Asia/Tokyo', 'Pacific/Kiritimati']) {
       vi.stubEnv('TZ', zone);
       for (const billingDay of [1, 15, 26, 31]) {
-        // In Sample, this is still the evening before the first of the month.
+        // In Pacific/Honolulu (UTC-10), this is still the evening before the first of the month.
         const now = new Date('2027-02-01T06:30:00Z');
         expect(now.getDate()).toBe(zone === 'Pacific/Honolulu' ? 31 : 1);
         const today = now.getFullYear() * 10_000 + (now.getMonth() + 1) * 100 + now.getDate();

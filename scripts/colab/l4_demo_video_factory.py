@@ -2,7 +2,7 @@
 """
 PoolDeck Colab Offload Pipeline A — L4 Demo Video, API-Key Auto-Blur & Reels Factory
 ====================================================================================
-Turns raw 60fps screen captures (PoolDeck, Satchel, Demo App, Demo Project) + optional
+Turns raw 60fps screen captures (web apps, desktop tools, and interactive demos) + optional
 Google Flow B-roll / Hyperframes HTML title cards into:
   1. Broadcast-mastered audio (-14 LUFS / -1.0 dBTP, optional Demucs vocal cleanup)
   2. Word-level transcripts (.json, .srt, karaoke .ass via faster-whisper large-v3)

@@ -121,12 +121,12 @@ class VoiceChecks(unittest.TestCase):
             wav.writeframes(struct.pack("<h", 8000).rjust(width, b"\0") * 16000)
 
     def test_reads_plain_lists_and_audition_manifests(self) -> None:
-        clip = {"path": "a.wav", "text": "aloha"}
-        for content in ([clip], {"clips": [clip]}, {"results": [{"id": "x", "files": {"master": "a.wav"}, "spokenText": "aloha"}]}):
+        clip = {"path": "a.wav", "text": "hello"}
+        for content in ([clip], {"clips": [clip]}, {"results": [{"id": "x", "files": {"master": "a.wav"}, "spokenText": "hello"}]}):
             manifest = self.dir / "clips.json"
             manifest.write_text(json.dumps(content), encoding="utf-8")
             [found] = voice.load_clips_from_args(manifest, None, "master")
-            self.assertEqual((found["audioPath"], found["text"]), (self.dir / "a.wav", "aloha"))
+            self.assertEqual((found["audioPath"], found["text"]), (self.dir / "a.wav", "hello"))
 
     def test_converts_formats_it_cannot_read_itself(self) -> None:
         (self.dir / "clip.mp3").write_bytes(b"ID3")
@@ -193,7 +193,7 @@ class ColabAutoUnassign(unittest.TestCase):
 
     def test_voice_unassigns_on_whisper_init_error(self) -> None:
         manifest = self.dir / "clips.json"
-        manifest.write_text(json.dumps([{"path": "a.wav", "text": "aloha"}]), encoding="utf-8")
+        manifest.write_text(json.dumps([{"path": "a.wav", "text": "hello"}]), encoding="utf-8")
         modules, unassign = self.fake_colab()
         fw_mod = types.ModuleType("faster_whisper")
         fw_mod.WhisperModel = mock.MagicMock(side_effect=RuntimeError("CUDA out of memory"))

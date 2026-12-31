@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-PoolDeck Colab Offload Pipeline B — 5-Gate Automated Voice QA (Demo App + Satchel)
-===================================================================================
+PoolDeck Colab Offload Pipeline B — 5-Gate Automated Voice QA
+=============================================================
 Audits generated voice clips (Gemini 3.8 TTS, Apache-2.0 VoiceStudio, Qwen3-TTS, etc.)
 across 5 deterministic quality gates BEFORE shipping to an app — catching robot voices,
-metallic mastering, clipping, and mispronounced Latin anatomy or Samplean terms.
+metallic mastering, clipping, and mispronounced technical or Latin terms.
 
 Supports:
   - Voice audition manifests (`audition-manifest.json`) and plain JSON lists of clips (`--manifest`).
@@ -15,7 +15,7 @@ Supports:
 The 5 Gates:
   Gate 1 — Loudness, True Peak & Duration Hygiene (ffmpeg ebur128: -16 ± 1.5 LUFS, TP <= -1.0 dBTP)
   Gate 2 — Speech-to-Text Intelligibility / WER (faster-whisper large-v3: PASS <= 8%, WARN <= 15%)
-  Gate 3 — Domain Pronunciation Accuracy (Latin muscles, Sample HAR law, Samplean & game terms)
+  Gate 3 — Domain Pronunciation Accuracy (technical, anatomical & custom domain terms)
   Gate 4 — Anti-Robot Prosody & Pitch Variance (F0 semitone spread, flatness/buzz, speaking pace)
   Gate 5 — Noise Floor, DC Offset & Artifact Check (quietest-frame floor, SNR, click spikes)
 
@@ -53,7 +53,7 @@ from typing import Any
 GPU_CU_PER_HOUR = {"T4": 1.96, "L4": 4.82, "A100": 11.77, "H100": 24.0, "LOCAL_GPU": 0.0, "CPU": 0.0}
 USD_PER_CU = 0.0999
 
-# High-risk domain vocabulary (Demo App anatomy/law + Samplean + Satchel Arcade)
+# High-risk domain vocabulary (anatomical, clinical & technical terms)
 # Maps canonical normalized term -> acceptable Whisper spellings/variants
 DOMAIN_TERMS: dict[str, list[str]] = {
     "sternocleidomastoid": ["sternocleidomastoid", "sterno cleido mastoid", "sternocleido"],
@@ -69,14 +69,8 @@ DOMAIN_TERMS: dict[str, list[str]] = {
     "clavicle": ["clavicle"],
     "sternum": ["sternum"],
     "cranial": ["cranial"],
-    "Sample": ["Sample", "hawai"],
-    "demo": ["demo"],
-    "aloha": ["aloha"],
-    "mahalo": ["mahalo"],
-    "lomi": ["lomi", "lomilomi"],
     "statute": ["statute", "statutes"],
     "license": ["license", "licensed", "licensing"],
-    "satchel": ["satchel"],
 }
 
 TAG_RE = re.compile(r"<[^>]+>|\[[^\]]+\]")
@@ -494,7 +488,7 @@ def detect_auto_unassign_opt_in(parser: argparse.ArgumentParser, argv: list[str]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="5-Gate Automated Voice QA (Demo App + Satchel)")
+    parser = argparse.ArgumentParser(description="5-Gate Automated Voice QA")
     parser.add_argument("--manifest", help="Path to audition-manifest.json or clip list JSON")
     parser.add_argument("--audio-dir", help="Alternative folder of .wav/.mp3 files")
     parser.add_argument("--variant", default="master", choices=["master", "raw", "web160"], help="Manifest file variant")

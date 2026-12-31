@@ -89,7 +89,7 @@ const isForced = (url) => url.searchParams.get('force') === '1';
 const ROUTES = {
   'GET /health': async () => ({
     ok: true,
-    version: '5.0.0',
+    version: '5.1.0',
     service: 'pooldeck-agy-bridge',
     command: `${AGY_BIN} usage --json`,
     features: ['sync', 'agy-usage', 'agy-chat', 'pool-telemetry', 'multi-provider-usage', 'project-signals', 'prompt-outcomes', 'meta-review', 'meta-council', 'living-workflows', 'session-awareness'],
@@ -233,5 +233,5 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`PoolDeck Local Bridge v5.0 listening on http://${HOST}:${server.address().port} (state: ${getTelemetryStatePath()})`);
+  console.log(`PoolDeck Local Bridge v5.1 listening on http://${HOST}:${server.address().port} (state: ${getTelemetryStatePath()})`);
 });

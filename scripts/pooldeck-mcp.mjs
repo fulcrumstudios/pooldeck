@@ -13,7 +13,7 @@ import { appendOutcomeEvent, readOutcomeEvents, readPlaybookPolicy, runMetaCoach
 import { inspectCouncilAvailability, readWorkflowsStore, writeWorkflowsStore } from './lib/metaCouncilRunner.mjs';
 import { buildSessionBrief } from './lib/sessionBrief.mjs';
 
-const SERVER_INFO = { name: 'pooldeck-mcp', version: '5.0.0' };
+const SERVER_INFO = { name: 'pooldeck-mcp', version: '5.1.0' };
 const PROTOCOL_VERSION = '2024-11-05';
 const TRACKED_IDS = ['antigravity', 'antigravity-partner', 'openai-codex', 'claude-code', 'xai-grok', 'gemini-app', 'google-flow', 'google-colab', 'jules', 'notebooklm', 'gemini-cli', 'cloud-credits', 'google-one-storage'];
 

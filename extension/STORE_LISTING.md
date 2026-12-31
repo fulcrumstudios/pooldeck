@@ -1,4 +1,4 @@
-# PoolDeck Live Companion — Chrome Web Store Submission Pack (v2.2.1)
+# PoolDeck Live Companion — Chrome Web Store Submission Pack (v2.3.0)
 
 Everything needed to publish `extension/pooldeck-extension-v2.zip` to the Chrome Web Store Developer Dashboard in ~3 minutes.
 
@@ -8,7 +8,7 @@ Everything needed to publish `extension/pooldeck-extension-v2.zip` to the Chrome
 Build locally or grab the prebuilt release zip from GitHub Releases:
 ```bash
 npm run build:extension
-# Produces: extension/pooldeck-extension-v2.zip (Manifest V3, version 2.2.1)
+# Produces: extension/pooldeck-extension-v2.zip (Manifest V3, version 2.3.0)
 ```
 Or download directly:
 `https://github.com/fulcrumstudios/pooldeck/releases/latest/download/pooldeck-extension-v2.zip`
@@ -16,7 +16,7 @@ Or download directly:
 ## 2. Store Listing Copy
 - **Name:** `PoolDeck Live Companion`
 - **Short Description (<= 132 chars):**
-  `Read-only live usage observer & toolbar HUD for PoolDeck — syncs Google AI surfaces plus optional Claude.ai & ChatGPT/Codex quotas.`
+  `Read-only live usage observer & toolbar HUD for PoolDeck — syncs Google AI plus optional Claude.ai, ChatGPT/Codex & Grok quotas.`
 - **Category:** `Productivity` (or `Developer Tools`)
 - **Language:** `English`
 - **Homepage URL:** `https://pooldeck.fulcrumstudios.dev/?demo=1`
@@ -53,8 +53,8 @@ Upload these ready-made zero-PII screenshots from the repo (`docs/screenshots/`)
   `Stores the user's latest locally observed pool counts and non-sensitive dashboard summary inside chrome.storage.local so the toolbar popup and badge remain responsive offline.`
 - **`alarms` permission justification:**
   `Refreshes the extension toolbar badge percentage and its color once per minute inside the Manifest V3 service worker.`
-- **`scripting` + `optional_host_permissions` (`https://claude.ai/*`, `https://chatgpt.com/*`) justification:**
-  `Strict opt-in only (not requested at install time). If a user explicitly enables Claude.ai or ChatGPT/Codex tracking from the toolbar popup, chrome.permissions.request grants read-only access and chrome.scripting.registerContentScripts attaches the local usage observer solely to capture 5-hour/weekly percentage counters. Revocable in one click.`
+- **`scripting` + `optional_host_permissions` (`https://claude.ai/*`, `https://chatgpt.com/*`, `https://grok.com/*`) justification:**
+  `Strict opt-in only (not requested at install time). If a user explicitly enables Claude.ai, ChatGPT/Codex, or Grok tracking from the toolbar popup, chrome.permissions.request grants read-only access and chrome.scripting.registerContentScripts attaches the local usage observer solely to capture 5-hour/weekly percentage counters. Revocable in one click.`
 - **Host permissions justification (`flow.google.com`, `labs.google`, `aistudio.google.com`, `gemini.google.com`, `jules.google`, `jules.google.com`, `notebooklm.google.com`, `pooldeck.fulcrumstudios.dev`, `localhost`, `127.0.0.1`):**
   `Content scripts run strictly read-only text pattern matching on supported Google AI quota and billing pages and relay numeric balances locally via window.postMessage to the user's open PoolDeck dashboard tab. No data ever leaves the browser.`
 - **Remote Code Declaration:** `No, I am not using remote code.` (All JavaScript is locally bundled inside the `.zip`.)
