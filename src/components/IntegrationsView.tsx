@@ -5,6 +5,7 @@ import { syncWithBridge } from '../store/bridgeSync';
 import { syncGoogleNumbers } from '../store/googleSync';
 import { getDashboardStateEpoch, subscribeDashboardStateEpoch } from '../store/stateEpoch';
 import { undoPoint, useDashboardStore } from '../store/useDashboardStore';
+import type { GrokTierId } from '../types/dashboard';
 import {
   GOOGLE_SCOPES,
   coversScopes,
@@ -207,12 +208,25 @@ export function IntegrationsView({ sessions, onOpenGeminiAudit, onOpenPhoneSync,
         </div>
         <div className="flex flex-wrap gap-2">
           <input value={bridgeInput} onChange={(e) => setBridgeInput(e.target.value)} aria-label="Bridge address" className={`flex-1 min-w-52 ${FIELD}`} />
-          {([['codexEnabled', 'OpenAI Codex Pool'], ['claudeEnabled', 'Claude Code Pool']] as const).map(([key, label]) => (
+          {([['codexEnabled', 'OpenAI Codex Pool'], ['claudeEnabled', 'Claude Code Pool'], ['grokEnabled', 'xAI Grok Pool']] as const).map(([key, label]) => (
             <label key={key} className="inline-flex items-center gap-1.5 rounded-xl surface-elevated px-3 py-1.5 cursor-pointer">
               <input type="checkbox" checked={externalSubscriptions[key]} onChange={(e) => actions.setExternalSubscriptions({ [key]: e.target.checked })} />
               <span>{label}</span>
             </label>
           ))}
+          {externalSubscriptions.grokEnabled && (
+            <select
+              aria-label="xAI Grok tier"
+              value={externalSubscriptions.grokTier}
+              onChange={(e) => actions.setExternalSubscriptions({ grokTier: e.target.value as GrokTierId })}
+              className={FIELD}
+            >
+              <option value="plus">Grok Plus ($8/mo)</option>
+              <option value="premium">Grok Premium ($30/mo)</option>
+              <option value="super">Grok Super ($100/mo)</option>
+              <option value="ultra">Grok Ultra ($200/mo)</option>
+            </select>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
           <input value={agyPaste} onChange={(e) => setAgyPaste(e.target.value)} placeholder="Or paste `agy usage --json` output here..." className={`flex-1 min-w-52 ${FIELD}`} />

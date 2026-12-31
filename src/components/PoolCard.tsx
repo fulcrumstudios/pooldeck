@@ -14,7 +14,7 @@ import type { Notify } from './ui/Toast';
 
 const POOL_ICON: Record<string, typeof Cpu> = {
   'gemini-app': Cpu, notebooklm: Cpu, antigravity: Terminal, 'antigravity-partner': Terminal,
-  'openai-codex': Terminal, 'claude-code': Terminal, jules: Terminal, 'gemini-cli': Terminal,
+  'openai-codex': Terminal, 'claude-code': Terminal, 'xai-grok': Terminal, jules: Terminal, 'gemini-cli': Terminal,
   'google-flow': Film, 'cloud-credits': Coins, 'google-one-storage': HardDrive,
 };
 
@@ -60,6 +60,22 @@ function PercentBar({ pct, color }: { pct: number; color: string }) {
 
 function WindowsBody({ pool, styles }: { pool: PoolState; styles: AccentToken }) {
   const weeklyPct = pool.weeklyRemainingPct;
+  if (pool.cadence === 'weekly_only') {
+    return (
+      <div className="flex items-center gap-3.5">
+        <DualGauge primaryPct={weeklyPct} accent={pool.accent} centerLabel="WK" />
+        <div className="flex-1 min-w-0 space-y-2 text-xs">
+          <div>
+            <div className="flex justify-between font-mono-tabular mb-1">
+              <span className="text-ink-secondary">Shared Weekly Pool</span>
+              <span className="font-bold text-ink">{weeklyPct}% left</span>
+            </div>
+            <PercentBar pct={weeklyPct} color={healthColorHex(weeklyPct, styles.hex)} />
+          </div>
+        </div>
+      </div>
+    );
+  }
   // An empty week blocks the 5-hour window, however full it is.
   const windowPct = weeklyPct <= 0 ? 0 : pool.primaryRemainingPct;
   const windows = [
@@ -152,7 +168,7 @@ function EntitlementsBody({ pool }: { pool: PoolState }) {
 }
 
 function ApiValuePill({ pool }: { pool: PoolState }) {
-  const plan = useDashboardFields('selectedTier', 'creditTranches');
+  const plan = useDashboardFields('selectedTier', 'creditTranches', 'externalSubscriptions');
   const now = useNow();
   const { cardHeadline, monthlyCeilingUsd } = computePoolApiValue(pool, plan, now);
   return (
@@ -197,18 +213,22 @@ function AdjustPanel({ pool, onNotify }: { pool: PoolState; onNotify: Notify }) 
   return (
     <div className="rounded-xl surface-elevated p-3 space-y-2.5 text-xs">
       {pool.metering === 'dual_percent' ? (
-        <>
-          <PercentSlider label="5h Remaining" pct={pool.primaryRemainingPct} onChange={(pct) => actions.updatePoolPercent(pool.id, pct)} />
-          <PercentSlider label="Weekly Remaining" pct={pool.weeklyRemainingPct} onChange={(pct) => actions.updatePoolPercent(pool.id, pool.primaryRemainingPct, pct)} />
-          <div className="flex items-center gap-1.5 pt-1">
-            <span className="text-[11px] text-ink-muted">Sync 5h timer:</span>
-            <input type="number" min={0} max={24} value={hours} onChange={(e) => setHours(e.target.value)} aria-label="Hours left" className={timeInput} />
-            <span>h</span>
-            <input type="number" min={0} max={59} value={minutes} onChange={(e) => setMinutes(e.target.value)} aria-label="Minutes left" className={timeInput} />
-            <span>m</span>
-            <button type="button" onClick={setTimer} className="ml-auto rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-bold text-white cursor-pointer">Set</button>
-          </div>
-        </>
+        pool.cadence === 'weekly_only' ? (
+          <PercentSlider label="Weekly Remaining" pct={pool.weeklyRemainingPct} onChange={(pct) => actions.updatePoolPercent(pool.id, pct, pct)} />
+        ) : (
+          <>
+            <PercentSlider label="5h Remaining" pct={pool.primaryRemainingPct} onChange={(pct) => actions.updatePoolPercent(pool.id, pct)} />
+            <PercentSlider label="Weekly Remaining" pct={pool.weeklyRemainingPct} onChange={(pct) => actions.updatePoolPercent(pool.id, pool.primaryRemainingPct, pct)} />
+            <div className="flex items-center gap-1.5 pt-1">
+              <span className="text-[11px] text-ink-muted">Sync 5h timer:</span>
+              <input type="number" min={0} max={24} value={hours} onChange={(e) => setHours(e.target.value)} aria-label="Hours left" className={timeInput} />
+              <span>h</span>
+              <input type="number" min={0} max={59} value={minutes} onChange={(e) => setMinutes(e.target.value)} aria-label="Minutes left" className={timeInput} />
+              <span>m</span>
+              <button type="button" onClick={setTimer} className="ml-auto rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-bold text-white cursor-pointer">Set</button>
+            </div>
+          </>
+        )
       ) : pool.metering !== 'entitlement' && (
         <label className="block space-y-1">
           <div className="flex justify-between"><span>Used ({pool.unit})</span><span className="font-mono-tabular font-bold">{pool.used.toLocaleString()} / {pool.limit.toLocaleString()}</span></div>

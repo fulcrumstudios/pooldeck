@@ -15,10 +15,11 @@ const ROWS: Array<[string, string, string[], PlanTierId, string, FeatureRoute[]]
     { poolId: 'google-flow', surfaceName: 'Google Flow · Veo 3.1', costHint: '20–100 Flow credits / clip', recommended: true },
 
   ]],
-  ['claude-partner', 'Claude & GPT Partner Coding', ['claude', 'opus', 'sonnet', 'gpt', 'codex', 'review'], 'ai_pro', 'Partner models on separate AGY 3P, Codex & Claude Code pools.', [
+  ['claude-partner', 'Claude, GPT & Grok Coding', ['claude', 'opus', 'sonnet', 'gpt', 'codex', 'grok', 'grok build', 'review'], 'ai_pro', 'Partner models on separate AGY 3P, Codex, Claude Code & xAI Grok pools.', [
     { poolId: 'antigravity-partner', surfaceName: 'Antigravity 3P (Claude/GPT)', costHint: 'Separate AGY 3P weekly bucket', recommended: true },
     { poolId: 'openai-codex', surfaceName: 'OpenAI Codex (GPT-6.3-Astra)', costHint: 'Separate ChatGPT weekly bucket' },
     { poolId: 'claude-code', surfaceName: 'Claude Code Direct', costHint: 'Separate Anthropic 5h/7d pool' },
+    { poolId: 'xai-grok', surfaceName: 'xAI Grok Build (Grok 4.7)', costHint: 'Shared weekly xAI Grok pool' },
   ]],
   ['agentic-coding', 'Antigravity Gemini Coding', ['code', 'unit test', 'write tests', 'refactor', 'bug', 'antigravity', 'neon', 'hydrogen'], 'free', 'Multi-file coding, architecture & browser QA.', [
     { poolId: 'antigravity', surfaceName: 'Antigravity (Gemini 4)', costHint: '5h + Weekly AGY Gemini pool', recommended: true },
@@ -61,7 +62,10 @@ export function rankFeaturePools(feature: FeatureRoutingEntry, state: RoutingInp
       if (state.poolFlags?.[pool.id]?.depleted) return null;
       if (feature.id === 'veo-video' && pool.limit - pool.used < 20) return null;
       let remPct = 100, statusText = r.costHint;
-      if (pool.metering === 'dual_percent') { remPct = Math.min(pool.primaryRemainingPct, pool.weeklyRemainingPct); statusText = `${pool.primaryRemainingPct}% 5h · ${pool.weeklyRemainingPct}% wk`; }
+      if (pool.metering === 'dual_percent') {
+        remPct = pool.cadence === 'weekly_only' ? pool.weeklyRemainingPct : Math.min(pool.primaryRemainingPct, pool.weeklyRemainingPct);
+        statusText = pool.cadence === 'weekly_only' ? `${pool.weeklyRemainingPct}% wk` : `${pool.primaryRemainingPct}% 5h · ${pool.weeklyRemainingPct}% wk`;
+      }
       else if (pool.metering === 'cloud_vault') { if (vault.activeBalanceUsd <= 0) return null; remPct = 90; statusText = `$${vault.activeBalanceUsd.toFixed(0)} stacked`; }
       else if (pool.limit > 0) { const left = Math.max(0, pool.limit - pool.used); remPct = (left / pool.limit) * 100; statusText = `${left.toLocaleString()} ${pool.unit} left`; }
       if (remPct <= 0) return null;

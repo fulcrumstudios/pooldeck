@@ -46,13 +46,15 @@ export function detectLocalCompanionTools({ homeDir = os.homedir(), envPath } = 
     }
   }
 
-  try {
-    const codexToml = fs.readFileSync(path.join(homeDir, '.codex', 'config.toml'), 'utf8');
-    for (const match of codexToml.matchAll(/^\s*\[mcp_servers\.([^\].\s]+)\]/gm)) {
-      if (match[1]) mcpServerNames.add(match[1].replace(/^['"]|['"]$/g, '').toLowerCase());
+  for (const tomlRel of [['.codex', 'config.toml'], ['.grok', 'config.toml']]) {
+    try {
+      const toml = fs.readFileSync(path.join(homeDir, ...tomlRel), 'utf8');
+      for (const match of toml.matchAll(/^\s*\[mcp_servers\.([^\].\s]+)\]/gm)) {
+        if (match[1]) mcpServerNames.add(match[1].replace(/^['"]|['"]$/g, '').toLowerCase());
+      }
+    } catch {
+      // No TOML config for this CLI
     }
-  } catch {
-    // No Codex config
   }
 
   const agyPluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
@@ -79,6 +81,7 @@ export function detectLocalCompanionTools({ homeDir = os.homedir(), envPath } = 
   const hasCodexCli = isInstalled('.codex', 'codex');
   const hasClaudeCli = isInstalled('.claude', 'claude');
   const hasGeminiCli = isInstalled('.gemini/settings.json', 'gemini');
+  const hasGrokCli = isInstalled('.grok', 'grok');
 
   return {
     hasColabMcp,
@@ -87,6 +90,7 @@ export function detectLocalCompanionTools({ homeDir = os.homedir(), envPath } = 
     hasCodexCli,
     hasClaudeCli,
     hasGeminiCli,
+    hasGrokCli,
     mcpServerNames: [...mcpServerNames].sort(),
   };
 }
@@ -121,6 +125,7 @@ function resolveOptionalSubscriptionSummary(state) {
   const ext = state?.externalSubscriptions;
   const codexPool = state?.pools?.['openai-codex'];
   const claudePool = state?.pools?.['claude-code'];
+  const grokPool = state?.pools?.['xai-grok'];
 
   const codexActive =
     (typeof ext?.codexEnabled === 'boolean'
@@ -133,6 +138,10 @@ function resolveOptionalSubscriptionSummary(state) {
       ? ext.claudeEnabled
       : Boolean(claudePool?.visible === true || claudePool?.verifiedSource === 'claude_local_activity')) &&
     claudePool?.visible !== false;
+
+  const grokActive =
+    (typeof ext?.grokEnabled === 'boolean' ? ext.grokEnabled : Boolean(grokPool?.visible === true)) &&
+    grokPool?.visible !== false;
 
   const codexLabel =
     ext?.codexTier === 'pro'
@@ -150,7 +159,16 @@ function resolveOptionalSubscriptionSummary(state) {
         ? 'Claude Max 5x'
         : 'Claude Pro';
 
-  return { codexActive, claudeActive, codexLabel, claudeLabel };
+  const grokLabel =
+    ext?.grokTier === 'ultra'
+      ? 'Grok Ultra'
+      : ext?.grokTier === 'super'
+        ? 'Grok Super'
+        : ext?.grokTier === 'premium'
+          ? 'Grok Premium'
+          : 'Grok Plus';
+
+  return { codexActive, claudeActive, grokActive, codexLabel, claudeLabel, grokLabel };
 }
 
 /**
@@ -186,6 +204,7 @@ export function buildSessionBrief(state, options = {}) {
   const extras = [];
   if (opt.codexActive) extras.push(opt.codexLabel);
   if (opt.claudeActive) extras.push(opt.claudeLabel);
+  if (opt.grokActive) extras.push(opt.grokLabel);
   const headerPlan = extras.length > 0 ? `${tier.name} + ${extras.join(' + ')}` : tier.name;
 
   const lines = [
@@ -257,6 +276,16 @@ export function buildSessionBrief(state, options = {}) {
         ? `$${claudePool.observedApiActivityUsd7d.toFixed(0)} 7d activity`
         : formatPctPair(claudePool, flags['claude-code']);
     codingParts.push(`${opt.claudeLabel} (${claudeDetail})`);
+  }
+  if (opt.grokActive) {
+    const grokPool = pools['xai-grok'];
+    const grokFlag = flags['xai-grok'];
+    const grokDetail = grokFlag?.depleted
+      ? `DEPLETED (${shortNote(grokFlag, 'flagged')})`
+      : typeof grokPool?.weeklyRemainingPct === 'number'
+        ? `${grokPool.weeklyRemainingPct}% wk shared${grokPool.weeklyRemainingPct === 0 ? ' — empty' : ''}`
+        : 'ready';
+    codingParts.push(`${opt.grokLabel} (${grokDetail})`);
   }
   codingParts.push(`Gemini CLI (${tier.geminiCliDailyRequests.toLocaleString()}/day)`);
   lines.push(`- Coding & Audit Pools: ${codingParts.join(' · ')}`);

@@ -1,7 +1,7 @@
 import type { DashboardState } from '../types/dashboard';
 import { DEFAULT_AGY_BRIDGE_URL, bridgeFetch, chosenPlan, postToBridge, syncLocalBridgeTelemetry } from './localBridge';
 
-export type SessionClientId = 'antigravity' | 'claude' | 'cursor' | 'gemini-cli' | 'codex';
+export type SessionClientId = 'antigravity' | 'claude' | 'cursor' | 'gemini-cli' | 'codex' | 'grok';
 
 export interface SessionClientStatus {
   id: SessionClientId;

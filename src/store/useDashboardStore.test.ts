@@ -202,6 +202,8 @@ describe('useDashboardStore', () => {
         codexTier: 'plus',
         claudeEnabled: false,
         claudeTier: 'pro',
+        grokEnabled: false,
+        grokTier: 'plus',
       },
     });
 
@@ -215,6 +217,37 @@ describe('useDashboardStore', () => {
     expect(after.pools['claude-code']?.visible).toBe(true);
     expect(after.poolOrder).toContain('openai-codex');
     expect(after.poolOrder).toContain('claude-code');
+  });
+
+  it('tracks xAI Grok as a weekly-only shared pool and drains weekly headroom directly', () => {
+    useDashboardStore.getState().setExternalSubscriptions({ grokEnabled: true, grokTier: 'ultra' });
+    const enabled = useDashboardStore.getState();
+    expect(enabled.pools['xai-grok']?.visible).toBe(true);
+    expect(enabled.pools['xai-grok']?.cadence).toBe('weekly_only');
+    expect(enabled.externalSubscriptions.grokTier).toBe('ultra');
+
+    useDashboardStore.getState().logQuickAction('xai-grok', 15, '-15% heavy');
+    const drained = useDashboardStore.getState().pools['xai-grok'];
+    expect(drained.primaryRemainingPct).toBe(85);
+    expect(drained.weeklyRemainingPct).toBe(85);
+
+    const applied = useDashboardStore.getState().applyExtensionTelemetrySync({
+      version: '2.2.1',
+      sentAt: new Date(Date.now() + 60_000).toISOString(),
+      observations: [
+        {
+          poolId: 'xai-grok',
+          capturedAt: new Date(Date.now() + 60_000).toISOString(),
+          surfaceHost: 'grok.com',
+          confidence: 'high',
+          primaryRemainingPct: 72,
+          weeklyRemainingPct: 72,
+          summary: 'Grok: 72% wk left',
+        },
+      ],
+    });
+    expect(applied).toBe(1);
+    expect(useDashboardStore.getState().pools['xai-grok'].weeklyRemainingPct).toBe(72);
   });
 
   it('applies extension v2.2 claude-code 5h and weekly % captures and auto-enables Claude subscription', () => {

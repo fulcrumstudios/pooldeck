@@ -35,17 +35,24 @@ const CLIENTS: ClientInfo[] = [
   { id: 'cursor', name: 'Cursor', mechanisms: ['MCP Server + Instructions'] },
   { id: 'gemini-cli', name: 'Gemini CLI', mechanisms: ['MCP Server + Instructions'] },
   { id: 'codex', name: 'OpenAI Codex', mechanisms: ['MCP Server + Instructions'] },
+  { id: 'grok', name: 'Grok Build', mechanisms: ['MCP Server + Instructions'] },
 ];
 
 const MCP_TOOLS = [
   { name: 'pooldeck_status', desc: 'Live AGY + Flow/Colab/Cloud balances & brief' },
-  { name: 'pooldeck_route_task', desc: 'Best open pool (Google + Codex + Claude)' },
+  { name: 'pooldeck_route_task', desc: 'Best open pool (Google + Codex + Claude + Grok)' },
   { name: 'pooldeck_log_usage', desc: 'Log spend or 402/429 depletion flag' },
   { name: 'pooldeck_workflow_recipe', desc: 'Auto-adapted multi-pool workflow' },
   { name: 'pooldeck_claim_reminders', desc: 'Unclaimed & expiring credits check' },
 ];
 
 const MCP_CONFIG = JSON.stringify({ mcpServers: { pooldeck: { command: 'node', args: ['<path-to-repo>/scripts/pooldeck-mcp.mjs'] } } }, null, 2);
+const GROK_TOML_CONFIG = `[mcp_servers.pooldeck]
+command = "node"
+args = ["<path-to-repo>/scripts/pooldeck-mcp.mjs"]
+
+# Or register in one line with the Grok Build CLI:
+# grok mcp add pooldeck -- node <path-to-repo>/scripts/pooldeck-mcp.mjs`;
 
 const SKILL_URL = 'https://raw.githubusercontent.com/fulcrumstudios/pooldeck/main/skills/pooldeck-router/SKILL.md';
 const SKILL_COMMANDS = `# Install the closed-loop auto-routing skill (macOS/Linux)
@@ -61,6 +68,7 @@ const MANUAL_SETUPS = [
   { id: 'antigravity', label: 'Antigravity', configPath: '~/.gemini/config/mcp_config.json', snippet: MCP_CONFIG },
   { id: 'claude', label: 'Claude Code', configPath: '~/.claude.json + ~/.claude/settings.json', snippet: MCP_CONFIG },
   { id: 'cursor', label: 'Cursor', configPath: '~/.cursor/mcp.json', snippet: MCP_CONFIG },
+  { id: 'grok', label: 'Grok Build', configPath: '~/.grok/config.toml', snippet: GROK_TOML_CONFIG },
   { id: 'skill', label: 'Auto-Router Skill', configPath: '~/.gemini/config/skills/pooldeck-router/SKILL.md', snippet: SKILL_COMMANDS },
 ];
 
@@ -173,7 +181,7 @@ function ManualSetup({ onNotify }: { onNotify: Notify }) {
             <CopyButton
               key={setup.id}
               text={setup.snippet}
-              label={setup.id === 'skill' ? 'Copy Commands' : 'Copy JSON'}
+              label={setup.id === 'skill' ? 'Copy Commands' : setup.id === 'grok' ? 'Copy TOML' : 'Copy JSON'}
               message={`Copied ${setup.label} MCP config snippet.`}
               className="absolute top-2 right-2 rounded-lg bg-slate-800/90 px-2.5 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
               onNotify={onNotify}
@@ -245,7 +253,7 @@ export function McpServerCard({ sessions, onNotify }: { sessions: SessionAwarene
             )}
           </div>
           <p className="text-xs text-ink-secondary leading-relaxed">
-            Automatically tell every new <strong>Antigravity, Claude Code, Cursor, Gemini CLI,</strong> and <strong>Codex</strong> session about the
+            Automatically tell every new <strong>Antigravity, Claude Code, Cursor, Gemini CLI, Codex,</strong> and <strong>Grok Build</strong> session about the
             higher-capability tools already included in your <strong className="text-ink">{tierName}</strong> plan (Google Flow, Colab GPU, stacked AI
             Studio credits, NotebookLM, and partner pools) right at Turn 0 — so sessions stop settling for sub-par defaults.
           </p>
@@ -290,7 +298,7 @@ export function McpServerCard({ sessions, onNotify }: { sessions: SessionAwarene
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
         {clients.map((client) => (
           <ClientTile
             key={client.id}

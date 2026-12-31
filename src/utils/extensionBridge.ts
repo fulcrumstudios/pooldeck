@@ -8,7 +8,7 @@ import { numberIn } from './poolReadings';
 
 export type { ExtensionPoolObservation as ExtensionObservation } from '../../extension/src/parsers';
 
-const ALLOWED_EXT_POOLS = new Set<string>(['google-flow', 'gemini-app', 'jules', 'notebooklm', 'cloud-credits', 'claude-code', 'openai-codex'] satisfies ExtensionPoolId[]);
+const ALLOWED_EXT_POOLS = new Set<string>(['google-flow', 'gemini-app', 'jules', 'notebooklm', 'cloud-credits', 'claude-code', 'openai-codex', 'xai-grok'] satisfies ExtensionPoolId[]);
 const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 
 export interface ValidatedExtensionTelemetry {

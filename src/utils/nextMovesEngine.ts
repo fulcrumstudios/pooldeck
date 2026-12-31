@@ -16,6 +16,7 @@ export const EXECUTION_TARGETS: Record<ExecutionTargetId, ExecutionTargetSpec> =
   antigravity_claude: { id: 'antigravity_claude', label: 'Antigravity · Claude/GPT 3P', poolId: 'antigravity-partner', provider: 'google', safeLaunchCommand: 'agy --model claude-sonnet-5-5-high', openUrl: 'https://antigravity.google/' },
   codex_astra: { id: 'codex_astra', label: 'OpenAI Codex · GPT-6.3-Astra', poolId: 'openai-codex', provider: 'openai', safeLaunchCommand: 'codex -m gpt-6.3-astra', openUrl: 'https://chatgpt.com/codex' },
   claude_code: { id: 'claude_code', label: 'Claude Code · Anthropic', poolId: 'claude-code', provider: 'anthropic', safeLaunchCommand: 'claude', openUrl: 'https://claude.ai/' },
+  grok_build: { id: 'grok_build', label: 'xAI Grok · Grok Build (4.7)', poolId: 'xai-grok', provider: 'xai', safeLaunchCommand: 'grok', openUrl: 'https://grok.com/' },
   google_flow: { id: 'google_flow', label: 'Google Flow · Veo / Nano Banana', poolId: 'google-flow', provider: 'google', safeLaunchCommand: 'open https://labs.google/fx/tools/flow', openUrl: 'https://labs.google/fx/tools/flow' },
   google_colab: { id: 'google_colab', label: 'Google Colab GPU (colab-mcp)', poolId: 'google-colab', provider: 'google', safeLaunchCommand: 'open https://colab.research.google.com/', openUrl: 'https://colab.research.google.com/' },
   cloud_api: { id: 'cloud_api', label: 'AI Studio / Cloud Credits', poolId: 'cloud-credits', provider: 'google', safeLaunchCommand: 'open https://aistudio.google.com/', openUrl: 'https://aistudio.google.com/' },
@@ -41,10 +42,17 @@ export function evaluatePoolForPromptRouting(targetId: ExecutionTargetId, state:
   if (targetId === 'claude_code' && !state.externalSubscriptions?.claudeEnabled) {
     return { eligible: false, surplusScore: -100, statusBadge: 'Claude off', weeklyPct: 0, reasonIfIneligible: 'Claude subscription disabled' };
   }
+  if (targetId === 'grok_build' && !state.externalSubscriptions?.grokEnabled) {
+    return { eligible: false, surplusScore: -100, statusBadge: 'Grok off', weeklyPct: 0, reasonIfIneligible: 'Grok subscription disabled' };
+  }
   if (!pool || !pool.visible) return { eligible: false, surplusScore: -100, statusBadge: 'Hidden', weeklyPct: 0, reasonIfIneligible: 'Pool hidden' };
   if (state.poolFlags?.[pool.id]?.depleted) return { eligible: false, surplusScore: -100, statusBadge: 'Depleted', weeklyPct: 0, reasonIfIneligible: 'Flagged depleted' };
 
   if (pool.metering === 'dual_percent') {
+    if (pool.cadence === 'weekly_only') {
+      const eligible = pool.weeklyRemainingPct >= 10;
+      return { eligible, surplusScore: pool.weeklyRemainingPct, statusBadge: `${pool.weeklyRemainingPct}% wk`, weeklyPct: pool.weeklyRemainingPct, reasonIfIneligible: eligible ? undefined : 'Low headroom' };
+    }
     const eff = Math.min(pool.primaryRemainingPct, pool.weeklyRemainingPct);
     const eligible = eff >= 10;
     return { eligible, surplusScore: Math.round(pool.weeklyRemainingPct * 0.65 + pool.primaryRemainingPct * 0.35), statusBadge: `${pool.primaryRemainingPct}% 5h · ${pool.weeklyRemainingPct}% wk`, weeklyPct: pool.weeklyRemainingPct, reasonIfIneligible: eligible ? undefined : 'Low headroom' };
@@ -76,7 +84,7 @@ function mapSignalToMove(proj: ProjectSignalBundle, sig: ProjectSignal, state: D
   let title = `Clean up recent work in ${proj.name}`;
   let deliverable = 'Verified cleanup commit + passing tests';
   let promptText = `Inspect ${filesStr} in ${proj.name}. Complete scoped cleanup and run tests to verify zero regressions.`;
-  let order: ExecutionTargetId[] = ['antigravity_gemini', 'codex_astra', 'antigravity_claude', 'claude_code'];
+  let order: ExecutionTargetId[] = ['antigravity_gemini', 'codex_astra', 'antigravity_claude', 'grok_build', 'claude_code'];
   let estMin = 15;
 
   if (sig.kind === 'visual_flow_opportunity') {
@@ -91,21 +99,21 @@ function mapSignalToMove(proj: ProjectSignalBundle, sig: ProjectSignal, state: D
     title = `Fresh-perspective audit of ${proj.name}`;
     deliverable = 'Edge-case audit + surgical fixes';
     promptText = `Audit concentrated recent edits in ${proj.name} (${filesStr}) from a fresh perspective. Identify subtle bugs, race conditions, and simplification opportunities.`;
-    order = ['codex_astra', 'antigravity_claude', 'claude_code', 'antigravity_gemini'];
+    order = ['codex_astra', 'antigravity_claude', 'grok_build', 'claude_code', 'antigravity_gemini'];
     estMin = 20;
   } else if (sig.kind === 'code_without_tests') {
     archetype = 'regression_tests';
     title = `Add regression tests for ${proj.name}`;
     deliverable = 'Passing unit/integration test suite';
     promptText = `Write targeted unit/integration tests covering recently modified files in ${proj.name}: ${filesStr}. Run the test suite and verify all assertions pass.`;
-    order = ['codex_astra', 'antigravity_claude', 'antigravity_gemini', 'claude_code'];
+    order = ['codex_astra', 'antigravity_claude', 'grok_build', 'antigravity_gemini', 'claude_code'];
     estMin = 15;
   } else if (sig.kind === 'stale_wip_branch') {
     archetype = 'wip_branch_rescue';
     title = `Triage idle branch "${sig.branch}" in ${proj.name}`;
     deliverable = 'Merge, cherry-pick, or archive decision';
     promptText = `Inspect git diff between main and branch "${sig.branch}" (idle ${sig.daysSinceChange ?? 10}d) in ${proj.name}. Summarize what is worth rescuing and propose clean next steps.`;
-    order = ['antigravity_claude', 'codex_astra', 'claude_code', 'antigravity_gemini'];
+    order = ['antigravity_claude', 'codex_astra', 'grok_build', 'claude_code', 'antigravity_gemini'];
     estMin = 10;
   } else if (sig.kind === 'interface_docs_drift') {
     archetype = 'docs_launch_polish';

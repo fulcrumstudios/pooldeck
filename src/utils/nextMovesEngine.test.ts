@@ -19,6 +19,8 @@ describe('nextMovesEngine (Skill #1 pooldeck-prompt-agent)', () => {
       claudeTier: 'pro',
       codexEnabled: true,
       codexTier: 'plus',
+      grokEnabled: false,
+      grokTier: 'plus',
     };
     state.pools['openai-codex'].visible = true;
     state.pools['openai-codex'].primaryRemainingPct = 85;
@@ -29,6 +31,28 @@ describe('nextMovesEngine (Skill #1 pooldeck-prompt-agent)', () => {
     // Safe launch command must be a fixed executable template with zero raw prompt interpolation
     const codexCard = withCodex.cards.find((c) => c.targetAgent === 'codex_astra');
     expect(codexCard?.safeLaunchCommand).toBe('codex -m gpt-6.3-astra');
+
+    // Enable Grok Ultra with open weekly pool while Codex is disabled -> routes review/test cards to Grok Build!
+    state.externalSubscriptions = {
+      claudeEnabled: false,
+      claudeTier: 'pro',
+      codexEnabled: false,
+      codexTier: 'plus',
+      grokEnabled: true,
+      grokTier: 'ultra',
+    };
+    state.pools['openai-codex'].visible = false;
+    state.pools['antigravity-partner'].weeklyRemainingPct = 20;
+    state.pools['antigravity-partner'].primaryRemainingPct = 20;
+    state.pools['xai-grok'].visible = true;
+    state.pools['xai-grok'].primaryRemainingPct = 95;
+    state.pools['xai-grok'].weeklyRemainingPct = 95;
+
+    const withGrok = generateNextMoveCards(state, now);
+    const grokCard = withGrok.cards.find((c) => c.targetAgent === 'grok_build');
+    expect(grokCard).toBeDefined();
+    expect(grokCard?.safeLaunchCommand).toBe('grok');
+    expect(grokCard?.targetPoolStatus).toBe('95% wk');
   });
 
   it('never shows a move twice, however few projects have one', () => {

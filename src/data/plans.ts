@@ -35,17 +35,17 @@ export function buildExpiryIsoForMonth(grantMonth: string): string {
 }
 
 export const POOL_ORDER_DEFAULT = [
-  'antigravity', 'antigravity-partner', 'openai-codex', 'claude-code',
+  'antigravity', 'antigravity-partner', 'openai-codex', 'claude-code', 'xai-grok',
   'gemini-app', 'google-flow', 'google-colab', 'cloud-credits',
   'jules', 'notebooklm', 'gemini-cli', 'google-one-storage', 'labs-workspace',
 ];
 
 /** Pools of other providers. Each is shown only while its subscription is switched on. */
-export const PROVIDER_POOLS = { 'openai-codex': 'codexEnabled', 'claude-code': 'claudeEnabled' } as const satisfies Record<string, keyof ExternalSubscriptionConfig>;
+export const PROVIDER_POOLS = { 'openai-codex': 'codexEnabled', 'claude-code': 'claudeEnabled', 'xai-grok': 'grokEnabled' } as const satisfies Record<string, keyof ExternalSubscriptionConfig>;
 
 /** The switch that shows another provider's pool. Undefined for Google's own pools. */
-export const subscriptionOf = (poolId: string): 'codexEnabled' | 'claudeEnabled' | undefined =>
-  (PROVIDER_POOLS as Record<string, 'codexEnabled' | 'claudeEnabled' | undefined>)[poolId];
+export const subscriptionOf = (poolId: string): 'codexEnabled' | 'claudeEnabled' | 'grokEnabled' | undefined =>
+  (PROVIDER_POOLS as Record<string, 'codexEnabled' | 'claudeEnabled' | 'grokEnabled' | undefined>)[poolId];
 
 export function getPoolSunsetNotice(poolId: string, now: Date = new Date()): { daysLeft: number; expired: boolean; text: string } | null {
   if (poolId !== 'jules') return null;
@@ -109,6 +109,13 @@ export function buildInitialPoolsForTier(tierId: PlanTierId, now: Date = new Dat
       description: 'Local read-only activity & rolling window tracking from ~/.claude/projects.', officialUrl: 'https://claude.ai/settings/usage',
       includedModels: ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
       quickActions: [{ id: 'cc-10', label: '-10% session', delta: 10 }],
+    }),
+    base({
+      id: 'xai-grok', name: 'xAI Grok · Shared Weekly Pool', shortName: 'Grok Build', category: 'developer', provider: 'xai', accent: 'rose',
+      metering: 'dual_percent', cadence: 'weekly_only', visible: false,
+      description: 'Shared weekly pool across Grok Build (CLI/ACP), Grok 4.7 chat, Voice, Imagine & Bot.', officialUrl: 'https://grok.com/',
+      includedModels: ['Grok 4.7', 'Grok 4.6', 'Composer 2.5', 'Grok Build'],
+      quickActions: [{ id: 'gk-5', label: '-5% sprint', delta: 5 }, { id: 'gk-15', label: '-15% heavy', delta: 15 }],
     }),
     base({
       id: 'gemini-app', name: 'Gemini App & Web', shortName: 'Gemini App', category: 'compute', accent: 'blue',
@@ -237,7 +244,7 @@ export function buildFreshState(tierId: PlanTierId = 'ai_pro', billingDay = 15, 
     poolFlags: {},
     apiBillingMode: 'unknown',
     prepayBalanceUsd: null,
-    externalSubscriptions: { codexEnabled: false, codexTier: 'plus', claudeEnabled: false, claudeTier: 'pro' },
+    externalSubscriptions: { codexEnabled: false, codexTier: 'plus', claudeEnabled: false, claudeTier: 'pro', grokEnabled: false, grokTier: 'plus' },
     localProjectSignals: [],
     localProjectsLastSyncedAt: null,
     projectDecisionNotes: {},

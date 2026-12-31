@@ -5,6 +5,7 @@ const ALARM = 'pooldeck-badge-refresh';
 const OPTIONAL = [
   { id: 'pooldeck-claude-observer', origin: 'https://claude.ai/*' },
   { id: 'pooldeck-chatgpt-observer', origin: 'https://chatgpt.com/*' },
+  { id: 'pooldeck-grok-observer', origin: 'https://grok.com/*' },
 ];
 
 /** Runs the page observer on the optional sites the user has allowed, and only on those. */

@@ -497,11 +497,14 @@ describe('client-side one-line command & brief preview helpers', () => {
       codexTier: 'pro',
       claudeEnabled: true,
       claudeTier: 'max_5x',
+      grokEnabled: true,
+      grokTier: 'ultra',
     });
     expect(ps).toContain('--tier ai_pro');
     expect(ps).toContain('--billing-day 7');
     expect(ps).toContain('--codex pro');
     expect(ps).toContain('--claude max_5x');
+    expect(ps).toContain('--grok ultra');
 
     const unix = buildOneLineSetupCommand('unix', 'free', 15);
     expect(unix).toContain('curl -fsSL');
@@ -521,11 +524,85 @@ describe('client-side one-line command & brief preview helpers', () => {
     expect(ultraPreview.tokensEstimate).toBeGreaterThan(30);
 
     // Enabled-but-hidden external provider stays excluded from client-side preview too
-    ultraDemo.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'pro' };
+    ultraDemo.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'pro', grokEnabled: true, grokTier: 'ultra' };
     ultraDemo.pools['openai-codex'].visible = false;
     ultraDemo.pools['claude-code'].visible = false;
+    ultraDemo.pools['xai-grok'].visible = false;
     const hiddenPreview = buildClientSideSessionBriefPreview(ultraDemo);
     expect(hiddenPreview.text).not.toContain('Codex');
     expect(hiddenPreview.text).not.toContain('Claude Pro');
+    expect(hiddenPreview.text).not.toContain('Grok Ultra');
+
+    // Visible Grok Ultra appears cleanly with shared weekly headroom
+    ultraDemo.pools['xai-grok'].visible = true;
+    ultraDemo.pools['xai-grok'].weeklyRemainingPct = 84;
+    const grokPreview = buildClientSideSessionBriefPreview(ultraDemo);
+    expect(grokPreview.text).toContain('Google AI Ultra (20x) + Grok Ultra');
+    expect(grokPreview.text).toContain('Grok Ultra (84% wk shared)');
+  });
+});
+
+describe('Grok Build (~/.grok/config.toml) session awareness installer & routing', () => {
+  let fakeHome: string;
+  let stateFile: string;
+
+  beforeEach(async () => {
+    fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'pooldeck-grok-home-'));
+    stateFile = path.join(fakeHome, '.pooldeck', 'live-state.json');
+    await fs.mkdir(path.join(fakeHome, '.grok'), { recursive: true });
+    await fs.writeFile(
+      path.join(fakeHome, '.grok', 'config.toml'),
+      'model = "grok-4.7"\n\n[mcp_servers.github]\ncommand = "github-mcp"\n',
+      'utf8'
+    );
+  });
+
+  afterEach(async () => {
+    await fs.rm(fakeHome, { recursive: true, force: true });
+  });
+
+  it('detects ~/.grok, installs [mcp_servers.pooldeck] idempotently, routes to xai-grok, and uninstalls cleanly', async () => {
+    const before = await inspectSessionAwareness({ homeDir: fakeHome, stateFile, envPath: '' });
+    expect(before.clients.find((c: { id: string }) => c.id === 'grok')?.detected).toBe(true);
+
+    const installed = await installSessionAwareness({
+      homeDir: fakeHome,
+      stateFile,
+      selectedTier: 'ai_pro',
+      externalSubscriptions: { grokEnabled: true, grokTier: 'ultra' },
+      envPath: '',
+    });
+    expect(installed.ok).toBe(true);
+    expect(installed.installedClients).toContain('grok');
+    expect(installed.status.briefPreview).toContain('Google AI Pro + Grok Ultra');
+    expect(installed.status.briefPreview).toContain('Grok Ultra');
+
+    const grokToml = await fs.readFile(path.join(fakeHome, '.grok', 'config.toml'), 'utf8');
+    expect(grokToml).toContain('model = "grok-4.7"');
+    expect(grokToml).toContain('[mcp_servers.github]');
+    expect(grokToml).toContain('[mcp_servers.pooldeck]');
+
+    // Idempotent second run
+    await installSessionAwareness({ homeDir: fakeHome, stateFile, clients: ['grok'], envPath: '' });
+    const grokToml2 = await fs.readFile(path.join(fakeHome, '.grok', 'config.toml'), 'utf8');
+    expect(grokToml2.match(/\[mcp_servers\.pooldeck\]/g)?.length).toBe(1);
+
+    // MCP router routes coding/review to xai-grok when AGY pools are depleted
+    const stored = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    stored.pools = {
+      ...stored.pools,
+      antigravity: { primaryRemainingPct: 0, weeklyRemainingPct: 0, visible: true },
+      'antigravity-partner': { primaryRemainingPct: 0, weeklyRemainingPct: 0, visible: true },
+      'xai-grok': { primaryRemainingPct: 92, weeklyRemainingPct: 92, visible: true },
+    };
+    const routed = routeTaskForMcp('code review with grok build', stored);
+    expect(routed.best.poolId).toBe('xai-grok');
+    expect(routed.best.liveStatus).toBe('92% wk');
+
+    const uninstalled = await uninstallSessionAwareness({ homeDir: fakeHome, stateFile, clients: ['grok'], envPath: '' });
+    expect(uninstalled.ok).toBe(true);
+    const grokAfter = await fs.readFile(path.join(fakeHome, '.grok', 'config.toml'), 'utf8');
+    expect(grokAfter).toContain('[mcp_servers.github]');
+    expect(grokAfter).not.toContain('[mcp_servers.pooldeck]');
   });
 });

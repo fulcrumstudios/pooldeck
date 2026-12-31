@@ -68,6 +68,7 @@ export function createEmptyTelemetryState() {
 
 const VALID_CLAUDE_TIERS = new Set(['pro', 'max_5x', 'max_20x']);
 const VALID_CODEX_TIERS = new Set(['plus', 'pro']);
+const VALID_GROK_TIERS = new Set(['plus', 'premium', 'super', 'ultra']);
 
 function sanitizeExternalSubscriptions(raw, fallback) {
   if (!raw || typeof raw !== 'object') {
@@ -75,12 +76,14 @@ function sanitizeExternalSubscriptions(raw, fallback) {
   }
   const base = fallback && typeof fallback === 'object'
     ? fallback
-    : { claudeEnabled: false, claudeTier: 'pro', codexEnabled: false, codexTier: 'plus' };
+    : { claudeEnabled: false, claudeTier: 'pro', codexEnabled: false, codexTier: 'plus', grokEnabled: false, grokTier: 'plus' };
   return {
     claudeEnabled: typeof raw.claudeEnabled === 'boolean' ? raw.claudeEnabled : Boolean(base.claudeEnabled),
     claudeTier: VALID_CLAUDE_TIERS.has(raw.claudeTier) ? raw.claudeTier : base.claudeTier || 'pro',
     codexEnabled: typeof raw.codexEnabled === 'boolean' ? raw.codexEnabled : Boolean(base.codexEnabled),
     codexTier: VALID_CODEX_TIERS.has(raw.codexTier) ? raw.codexTier : base.codexTier || 'plus',
+    grokEnabled: typeof raw.grokEnabled === 'boolean' ? raw.grokEnabled : Boolean(base.grokEnabled),
+    grokTier: VALID_GROK_TIERS.has(raw.grokTier) ? raw.grokTier : base.grokTier || 'plus',
   };
 }
 

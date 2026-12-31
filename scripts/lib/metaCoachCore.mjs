@@ -160,7 +160,7 @@ export function runMetaCoachAnalysis(events, currentPolicy, nowMs = Date.now()) 
     else if (evt.event === 'completed') {
       completedCount += 1; aStat.completed += 1; agStat.completed += 1;
       if (ts >= sevenDaysAgo) completedLast7d += 1;
-      if (['google-flow', 'openai-codex', 'antigravity-partner'].includes(evt.targetPoolId)) expiringPoolMovesCompleted += 1;
+      if (['google-flow', 'openai-codex', 'antigravity-partner', 'xai-grok'].includes(evt.targetPoolId)) expiringPoolMovesCompleted += 1;
     } else if (evt.event === 'dismissed') {
       dismissedCount += 1; aStat.dismissed += 1; agStat.dismissed += 1;
       if (Object.hasOwn(dismissReasonCounts, evt.reason ?? '')) dismissReasonCounts[evt.reason] += 1;

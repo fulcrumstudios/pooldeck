@@ -3,7 +3,7 @@
   "name": "PoolDeck Live Companion",
   "short_name": "PoolDeck",
   "version": "2.2.1",
-  "description": "Read-only live usage observer and toolbar mini-HUD for PoolDeck — syncs Google Flow, AI Studio Billing, Gemini App, Jules, NotebookLM, plus optional Claude.ai and ChatGPT/Codex usage pages with zero backend.",
+  "description": "Read-only live usage observer and toolbar mini-HUD for PoolDeck — syncs Google Flow, AI Studio Billing, Gemini App, Jules, NotebookLM, plus optional Claude.ai, ChatGPT/Codex, and Grok usage pages with zero backend.",
   "permissions": ["storage", "alarms", "scripting"],
   "host_permissions": [
     "https://flow.google.com/*",
@@ -19,7 +19,8 @@
   ],
   "optional_host_permissions": [
     "https://claude.ai/*",
-    "https://chatgpt.com/*"
+    "https://chatgpt.com/*",
+    "https://grok.com/*"
   ],
   "icons": {
     "16": "icons/icon-16.png",

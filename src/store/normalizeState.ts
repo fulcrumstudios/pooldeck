@@ -153,6 +153,7 @@ function restorePools(fresh: DashboardState, raw: Saved): Pick<DashboardState, '
   };
   showProvider('openai-codex', externalSubscriptions.codexEnabled);
   showProvider('claude-code', externalSubscriptions.claudeEnabled);
+  showProvider('xai-grok', externalSubscriptions.grokEnabled);
 
   const savedOrder = (Array.isArray(raw.poolOrder) ? raw.poolOrder : []).map((id) => RENAMED_POOLS[id] ?? id);
   const poolOrder = [...new Set<string>([...savedOrder, ...POOL_ORDER_DEFAULT, ...Object.keys(pools)])].filter((id) => Object.hasOwn(pools, id));

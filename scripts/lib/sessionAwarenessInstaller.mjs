@@ -48,6 +48,12 @@ const CLIENT_DISPLAY = {
     mechanisms: ['MCP Server + Instructions'],
     detail: 'Adds [mcp_servers.pooldeck] to ~/.codex/config.toml.',
   },
+  grok: {
+    id: 'grok',
+    name: 'Grok Build',
+    mechanisms: ['MCP Server + Instructions'],
+    detail: 'Adds [mcp_servers.pooldeck] to ~/.grok/config.toml.',
+  },
 };
 export const SUPPORTED_CLIENTS = Object.keys(CLIENT_DISPLAY);
 
@@ -60,7 +66,10 @@ const MCP_CONFIGS = {
 };
 const AGY_HOOKS_FILE = '.gemini/config/hooks.json';
 const CLAUDE_SETTINGS_FILE = '.claude/settings.json';
-const CODEX_CONFIG_FILE = '.codex/config.toml';
+const TOML_MCP_CONFIGS = {
+  codex: '.codex/config.toml',
+  grok: '.grok/config.toml',
+};
 const MANIFEST_FILE = '.pooldeck/session-awareness.json';
 const SKILLS_DIRS = { antigravity: '.gemini/config/skills', claude: '.claude/skills' };
 const SKILL_NAMES = ['pooldeck-router', 'pooldeck-prompt-agent', 'pooldeck-prompt-meta'];
@@ -259,9 +268,10 @@ async function removeSkills(targetDir) {
 // ---- Install and uninstall, one client at a time ----
 
 async function installClient(id, homeDir, runtime, actions) {
-  if (id === 'codex') {
-    await updateConfigText(homeDir, CODEX_CONFIG_FILE, (toml) => withCodexServer(toml, runtime.mcpScript));
-    actions.push(`Wired [mcp_servers.pooldeck] in ~/${CODEX_CONFIG_FILE}`);
+  if (Object.hasOwn(TOML_MCP_CONFIGS, id)) {
+    const tomlFile = TOML_MCP_CONFIGS[id];
+    await updateConfigText(homeDir, tomlFile, (toml) => withCodexServer(toml, runtime.mcpScript));
+    actions.push(`Wired [mcp_servers.pooldeck] in ~/${tomlFile}`);
     return;
   }
 
@@ -279,9 +289,10 @@ async function installClient(id, homeDir, runtime, actions) {
 }
 
 async function uninstallClient(id, homeDir, _runtime, actions) {
-  if (id === 'codex') {
-    if (await removeFromConfig(homeDir, CODEX_CONFIG_FILE, updateConfigText, withoutCodexServer)) {
-      actions.push(`Removed PoolDeck block from ~/${CODEX_CONFIG_FILE}`);
+  if (Object.hasOwn(TOML_MCP_CONFIGS, id)) {
+    const tomlFile = TOML_MCP_CONFIGS[id];
+    if (await removeFromConfig(homeDir, tomlFile, updateConfigText, withoutCodexServer)) {
+      actions.push(`Removed PoolDeck block from ~/${tomlFile}`);
     }
     return;
   }
@@ -341,7 +352,10 @@ export async function inspectSessionAwareness({
   const readConfig = async (file) => asObject(await readJsonOrNull(path.join(homeDir, file)));
   const agyHooks = await readConfig(AGY_HOOKS_FILE);
   const claudeHooks = asObject((await readConfig(CLAUDE_SETTINGS_FILE)).hooks);
-  const codexToml = (await readTextIfExists(path.join(homeDir, CODEX_CONFIG_FILE)).catch(() => null)) ?? '';
+  const tomlByClient = {
+    codex: (await readTextIfExists(path.join(homeDir, TOML_MCP_CONFIGS.codex)).catch(() => null)) ?? '',
+    grok: (await readTextIfExists(path.join(homeDir, TOML_MCP_CONFIGS.grok)).catch(() => null)) ?? '',
+  };
 
   const isAgyHookOn = (key) => Boolean(agyHooks[key] && agyHooks[key].enabled !== false);
   const hooksByClient = {
@@ -357,12 +371,14 @@ export async function inspectSessionAwareness({
     cursor: exists('.cursor'),
     'gemini-cli': tools.hasGeminiCli,
     codex: tools.hasCodexCli,
+    grok: tools.hasGrokCli,
   };
 
   const clients = [];
   for (const id of SUPPORTED_CLIENTS) {
-    const server = id === 'codex' ? null : asObject((await readConfig(MCP_CONFIGS[id].file)).mcpServers).pooldeck;
-    const mcpConfigured = id === 'codex' ? CODEX_TABLE_RE.test(codexToml) : Boolean(server && server.disabled !== true);
+    const isTomlClient = Object.hasOwn(TOML_MCP_CONFIGS, id);
+    const server = isTomlClient ? null : asObject((await readConfig(MCP_CONFIGS[id].file)).mcpServers).pooldeck;
+    const mcpConfigured = isTomlClient ? CODEX_TABLE_RE.test(tomlByClient[id]) : Boolean(server && server.disabled !== true);
     const hooks = hooksByClient[id];
     const skillsInstalled = Boolean(SKILLS_DIRS[id]) && exists(`${SKILLS_DIRS[id]}/${SKILL_NAMES[0]}/SKILL.md`);
     clients.push({
@@ -436,6 +452,7 @@ export async function installSessionAwareness({
         for (const [poolId, enabledKey] of [
           ['openai-codex', 'codexEnabled'],
           ['claude-code', 'claudeEnabled'],
+          ['xai-grok', 'grokEnabled'],
         ]) {
           // Freshly enabling an external provider via setup clears stale browser-synced `visible: false`
           // without overriding an already-enabled provider that the user intentionally hid.

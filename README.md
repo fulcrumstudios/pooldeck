@@ -7,7 +7,7 @@
 
 **One Google AI subscription can mean a dozen different things to remember.** How much of your Gemini window is left? When do your Flow credits reset? Can you still make an audio overview in NotebookLM?
 
-PoolDeck puts the balances you enter or sync on one dashboard. Check your reset times, export calendar reminders and find a tool for your next task. The browser dashboard is free and open source. Google plan benefits vary by tier. Connections to your local coding tools, Codex and Claude are optional.
+PoolDeck puts the balances you enter or sync on one dashboard. Check your reset times, export calendar reminders and find a tool for your next task. The browser dashboard is free and open source. Google plan benefits vary by tier. Connections to your local coding tools, Codex, Claude, and xAI Grok Build are optional.
 
 [Try the demo without signing in](https://pooldeck.fulcrumstudios.dev/?demo=1) and type **make a trailer**. Look for Google Flow and the remaining monthly credits. To use your own numbers, [choose your plan](https://pooldeck.fulcrumstudios.dev/) and enter a balance or set up a connection.
 
@@ -51,7 +51,7 @@ See the [release highlights](docs/launch.md) and [video project](video/README.md
 
 ### 3. Live Sync Across Desktop, Browser, Coding Agents & Phone
 - **Live Antigravity CLI Sync (`npm run agy-bridge` or Zero-Clone One-Liner):** Pulls exact 5h/weekly fractions & ISO reset times from the official `agy usage --json` CLI — plus zero-daemon paste and phone screenshot OCR sync.
-- **Companion Chrome Extension v2.2 (MV3, `extension/`):** Strictly read-only extension that passively captures live balances whenever you visit **`flow.google.com`**, **`labs.google`**, **`aistudio.google.com`**, **`gemini.google.com`**, **`jules.google.com`**, or **`notebooklm.google.com`** — plus opt-in `optional_host_permissions` for **`claude.ai/settings/usage`** and **`chatgpt.com`** right from the toolbar HUD. Grab the prebuilt `.zip` from [GitHub Releases](https://github.com/fulcrumstudios/pooldeck/releases/latest) or see [`extension/STORE_LISTING.md`](extension/STORE_LISTING.md).
+- **Companion Chrome Extension v2.2 (MV3, `extension/`):** Strictly read-only extension that passively captures live balances whenever you visit **`flow.google.com`**, **`labs.google`**, **`aistudio.google.com`**, **`gemini.google.com`**, **`jules.google.com`**, or **`notebooklm.google.com`** — plus opt-in `optional_host_permissions` for **`claude.ai/settings/usage`**, **`chatgpt.com`**, and **`grok.com`** right from the toolbar HUD. Grab the prebuilt `.zip` from [GitHub Releases](https://github.com/fulcrumstudios/pooldeck/releases/latest) or see [`extension/STORE_LISTING.md`](extension/STORE_LISTING.md).
 - **Optional coding tools** — Run `npm run setup-sessions` locally or connect the local bridge first, then use Sync & Setup to enable session briefs.
 - **Phone transfer** — Scan a QR code for a one-time snapshot. Use private Google Drive app data for ongoing sync.
 - **"Ask My Gemini" Missing-Data Auto-Fill Bridge:** Generates a strict anti-hallucination prompt for your personal Gemini (`@Gmail` receipts + optional Mariner) to fill unverified perks, renewal day, or past credit claims through a reviewable diff modal.
@@ -62,7 +62,7 @@ See the [release highlights](docs/launch.md) and [video project](video/README.md
 
 ### 5. Predictive Next Moves (with Expandable Project Briefs), Living Workflows & High-Effort Multi-Lab Council
 - **Expandable Project Briefs & Open Decisions:** Every **Next Moves** card expands in one click to show **Where It Left Off** (active branch, recent commits, uncommitted WIP files), **Key Points**, and interactive **Decisions to Make** you can check off, annotate, and inject straight into the ready-to-run prompt.
-- **Opt-In Multi-Provider Pools:** Keep PoolDeck 100% Google-only, or toggle on **OpenAI Codex (`GPT-6.3-Astra`)** (reading exact 5h & 7d `rate_limits` from local `~/.codex/sessions/`) and **Claude Code (Anthropic Direct)** (reading local 7d `cost-state` activity strictly separated from subscription `%` and Google Antigravity 3P).
+- **Opt-In Multi-Provider Pools:** Keep PoolDeck 100% Google-only, or toggle on **OpenAI Codex (`GPT-6.3-Astra`)** (reading exact 5h & 7d `rate_limits` from local `~/.codex/sessions/`), **Claude Code (Anthropic Direct)** (reading local 7d `cost-state` activity strictly separated from subscription `%` and Google Antigravity 3P), and **xAI Grok (`Plus` / `Premium` / `Super` / `Ultra`)** — tracking the shared weekly pool across **Grok Build (`xai-org/grok-build`)**, Grok 4.7 chat, Voice, Imagine & Bot, with 1-click `[mcp_servers.pooldeck]` wiring into `~/.grok/config.toml` and opt-in `grok.com` extension capture.
 - **Adaptive Research & Workflow Architect Meta Coach (`pooldeck-prompt-meta`):** Convenes high-effort models across every subscription you own (**Gemini 4 Neon High**, **GPT-6.3-Astra**, and **Claude Opus 5.5** via Google 3P first → Claude Pro fallback) on demand with per-lab quota previews, tracks newly released models/CLIs/MCP patterns in a live **Emerging Tool Radar**, and continuously updates versioned **Living Workflows** + bounded `±10%` prompt weights with **1-click rollback**.
 
 ---

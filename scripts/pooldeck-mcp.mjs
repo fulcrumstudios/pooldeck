@@ -15,7 +15,7 @@ import { buildSessionBrief } from './lib/sessionBrief.mjs';
 
 const SERVER_INFO = { name: 'pooldeck-mcp', version: '5.0.0' };
 const PROTOCOL_VERSION = '2024-11-05';
-const TRACKED_IDS = ['antigravity', 'antigravity-partner', 'openai-codex', 'claude-code', 'gemini-app', 'google-flow', 'google-colab', 'jules', 'notebooklm', 'gemini-cli', 'cloud-credits', 'google-one-storage'];
+const TRACKED_IDS = ['antigravity', 'antigravity-partner', 'openai-codex', 'claude-code', 'xai-grok', 'gemini-app', 'google-flow', 'google-colab', 'jules', 'notebooklm', 'gemini-cli', 'cloud-credits', 'google-one-storage'];
 
 const tool = (name, description, properties = {}, required = []) => ({
   name,
@@ -24,7 +24,7 @@ const tool = (name, description, properties = {}, required = []) => ({
 });
 
 const TOOLS = [
-  tool('pooldeck_status', 'Live Antigravity/Codex/Claude quotas merged with PoolDeck balances for Flow, Colab, Gemini App, Jules, NotebookLM, Cloud Credits, and Drive.', { refreshAgy: { type: 'boolean', description: 'Query live agy usage (default true).' } }),
+  tool('pooldeck_status', 'Live Antigravity/Codex/Claude/Grok quotas merged with PoolDeck balances for Flow, Colab, Gemini App, Jules, NotebookLM, Cloud Credits, and Drive.', { refreshAgy: { type: 'boolean', description: 'Query live agy usage (default true).' } }),
   tool('pooldeck_route_task', 'Recommend the best open AI pool and fallback chain for a task, skipping depleted/hot pools.', { task: { type: 'string', description: 'Task description.' }, preferZeroCost: { type: 'boolean' } }, ['task']),
   tool('pooldeck_log_usage', 'Log consumption or flag a pool depleted (402/429) in ~/.pooldeck/live-state.json. Units: cloud-credits=USD (never image count), google-flow=credits, google-colab=CU.', { poolId: { type: 'string' }, label: { type: 'string' }, delta: { type: 'number' }, remainingPct: { type: 'number' }, used: { type: 'number' }, flagDepleted: { type: 'boolean' } }, ['poolId', 'label']),
   tool('pooldeck_workflow_recipe', 'Return a live-adapted multi-pool workflow recipe with automatic failover.', { recipeId: { type: 'string', enum: ['launch_video', 'feature_ship', 'game_assets', 'research_hub', 'colab_gpu_offload', 'emergency_failover'] }, projectName: { type: 'string' } }, ['recipeId']),
@@ -84,8 +84,14 @@ function buildStatusSummary(state, agyStatus) {
 function buildUsagePatch(pool, { remainingPct, delta, used }) {
   const isPercentPool = pool.metering === 'dual_percent';
   const patch = {};
-  if (typeof remainingPct === 'number') patch.primaryRemainingPct = remainingPct;
-  else if (typeof delta === 'number' && isPercentPool) patch.primaryRemainingPct = (pool.primaryRemainingPct ?? 100) - delta;
+  if (typeof remainingPct === 'number') {
+    patch.primaryRemainingPct = remainingPct;
+    if (pool.id === 'xai-grok') patch.weeklyRemainingPct = remainingPct;
+  } else if (typeof delta === 'number' && isPercentPool) {
+    const nextPrimary = (pool.primaryRemainingPct ?? 100) - delta;
+    patch.primaryRemainingPct = nextPrimary;
+    if (pool.id === 'xai-grok') patch.weeklyRemainingPct = (pool.weeklyRemainingPct ?? 100) - delta;
+  }
   if (typeof used === 'number') patch.used = used;
   else if (typeof delta === 'number' && !isPercentPool) patch.used = Number(pool.used || 0) + delta;
   return patch;
@@ -155,11 +161,18 @@ const HANDLERS = {
     const flowRem = Math.max(0, (flow.limit ?? 0) - (flow.used ?? 0));
     const codex = getMergedPool(state, 'openai-codex');
     const codexWk = codex.visible ? codex.weeklyRemainingPct : null;
+    const grok = getMergedPool(state, 'xai-grok');
+    const grokWk = grok.visible ? grok.weeklyRemainingPct : null;
     const agyPartnerWk = getMergedPool(state, 'antigravity-partner').weeklyRemainingPct ?? 100;
     const agyGeminiWk = getMergedPool(state, 'antigravity').weeklyRemainingPct ?? 100;
     const pickPartnerOrGemini = (minPartnerPct) =>
       isPoolOpen(state, 'antigravity-partner', minPartnerPct) ? ['antigravity_claude', 'antigravity-partner'] : ['antigravity_gemini', 'antigravity'];
-    const pickReviewer = (minPartnerPct) => (isPoolOpen(state, 'openai-codex', 25) ? ['codex_astra', 'openai-codex'] : pickPartnerOrGemini(minPartnerPct));
+    const pickReviewer = (minPartnerPct) =>
+      isPoolOpen(state, 'openai-codex', 25)
+        ? ['codex_astra', 'openai-codex']
+        : isPoolOpen(state, 'xai-grok', 25)
+          ? ['grok_build', 'xai-grok']
+          : pickPartnerOrGemini(minPartnerPct);
 
     const moves = [];
     for (const proj of scanned.projects) {
@@ -195,7 +208,7 @@ const HANDLERS = {
       }
     }
     moves.sort((a, b) => b.score - a.score);
-    return okText({ policyVersion: policy.version, poolSurplus: { agyGeminiWk, agyPartnerWk, codexWk, claudeObservedUsd7d: claude?.observedApiActivityUsd7d ?? 0, flowRemaining: flowRem, cloudActiveUsd: state.creditVault?.activeBalanceUsd ?? 0 }, totalCandidates: moves.length, nextMoves: moves.slice(0, limit) });
+    return okText({ policyVersion: policy.version, poolSurplus: { agyGeminiWk, agyPartnerWk, codexWk, grokWk, claudeObservedUsd7d: claude?.observedApiActivityUsd7d ?? 0, flowRemaining: flowRem, cloudActiveUsd: state.creditVault?.activeBalanceUsd ?? 0 }, totalCandidates: moves.length, nextMoves: moves.slice(0, limit) });
   },
   async pooldeck_record_card_outcome(args) { return okText({ ok: true, event: await appendOutcomeEvent(args) }); },
   async pooldeck_meta_review() {

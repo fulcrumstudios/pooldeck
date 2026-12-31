@@ -47,7 +47,14 @@ export interface PoolApiValueBreakdown {
   cardHeadline: string;
 }
 
-function poolMonthlyCeiling(poolId: string, tierId: PlanTierId): number {
+const GROK_MONTHLY_API_CEILING_USD = {
+  plus: 90,
+  premium: 360,
+  super: 1200,
+  ultra: 3600,
+} as const;
+
+function poolMonthlyCeiling(poolId: string, tierId: PlanTierId, grokTier: keyof typeof GROK_MONTHLY_API_CEILING_USD = 'ultra'): number {
   const b = TIER_API_VALUE_BENCHMARKS[tierId];
   switch (poolId) {
     case 'antigravity': return b.agyGeminiUsd;
@@ -59,16 +66,17 @@ function poolMonthlyCeiling(poolId: string, tierId: PlanTierId): number {
     case 'google-one-storage': return b.storageUsd;
     case 'openai-codex': return 3538;
     case 'claude-code': return 2460;
+    case 'xai-grok': return GROK_MONTHLY_API_CEILING_USD[grokTier] ?? GROK_MONTHLY_API_CEILING_USD.ultra;
     default: return Math.round(b.otherPoolsUsd / 3);
   }
 }
 
 export function computePoolApiValue(
   pool: PoolState,
-  state: Pick<DashboardState, 'selectedTier' | 'creditTranches'>,
+  state: Pick<DashboardState, 'selectedTier' | 'creditTranches'> & Partial<Pick<DashboardState, 'externalSubscriptions'>>,
   now: Date = new Date()
 ): PoolApiValueBreakdown {
-  const monthlyCeilingUsd = poolMonthlyCeiling(pool.id, state.selectedTier);
+  const monthlyCeilingUsd = poolMonthlyCeiling(pool.id, state.selectedTier, state.externalSubscriptions?.grokTier);
   if (pool.metering === 'dual_percent') {
     const util = Math.max(0, Math.min(100, 100 - pool.weeklyRemainingPct));
     const wkCeiling = monthlyCeilingUsd / WEEKS_PER_MONTH;
@@ -121,7 +129,7 @@ export interface PlanApiValueSummary {
   byPoolId: Record<string, PoolApiValueBreakdown>;
 }
 
-type PlanValueInput = Pick<DashboardState, 'selectedTier' | 'customMonthlyPriceUsd' | 'billingCycle' | 'pools' | 'creditTranches'>;
+type PlanValueInput = Pick<DashboardState, 'selectedTier' | 'customMonthlyPriceUsd' | 'billingCycle' | 'pools' | 'creditTranches'> & Partial<Pick<DashboardState, 'externalSubscriptions'>>;
 
 export function computePlanApiValueSummary(state: PlanValueInput, now: Date = new Date()): PlanApiValueSummary {
   const b = TIER_API_VALUE_BENCHMARKS[state.selectedTier];

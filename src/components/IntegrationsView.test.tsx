@@ -51,6 +51,18 @@ it('refuses a bridge on another computer and keeps the address that works', asyn
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('toggles xAI Grok Pool and lets the user choose a Grok subscription tier', () => {
+  show();
+  expect(screen.queryByLabelText('xAI Grok tier')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText('xAI Grok Pool'));
+  expect(store().externalSubscriptions.grokEnabled).toBe(true);
+  expect(store().pools['xai-grok'].visible).toBe(true);
+
+  const tierSelect = screen.getByLabelText('xAI Grok tier');
+  fireEvent.change(tierSelect, { target: { value: 'ultra' } });
+  expect(store().externalSubscriptions.grokTier).toBe('ultra');
+});
+
 describe('files', () => {
   it('counts an imported bill once, and takes it back on Undo', async () => {
     store().selectTier('ai_ultra_20x', { completeOnboarding: true });

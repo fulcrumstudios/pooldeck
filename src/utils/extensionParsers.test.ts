@@ -171,6 +171,28 @@ describe('Chrome Extension read-only parsers & bridge validator', () => {
     );
     expect(codexUsed?.primaryRemainingPct).toBe(55);
     expect(codexUsed?.weeklyRemainingPct).toBe(75);
+
+    const grokUsed = parseSurfaceText(
+      'grok.com',
+      'Grok Ultra · Shared weekly pool · 28% used · Resets Mon 12:00 AM',
+      fixedNow
+    );
+    expect(grokUsed).not.toBeNull();
+    expect(grokUsed?.poolId).toBe('xai-grok');
+    expect(grokUsed?.primaryRemainingPct).toBe(72);
+    expect(grokUsed?.weeklyRemainingPct).toBe(72);
+    expect(grokUsed?.tierHint).toBe('Grok Ultra');
+
+    const grokWall = parseSurfaceText(
+      'grok.com',
+      "Grok Super · Weekly usage limit · You've reached your weekly limit. Resets in 2 days.",
+      fixedNow
+    );
+    expect(grokWall?.weeklyRemainingPct).toBe(0);
+    expect(grokWall?.tierHint).toBe('Grok Super');
+
+    const grokChatNoise = parseSurfaceText('grok.com', 'Here is a summary: 40% used by module A.', fixedNow);
+    expect(grokChatNoise).toBeNull();
   });
 
   it('never takes a weekly number or reset for the 5-hour one', () => {

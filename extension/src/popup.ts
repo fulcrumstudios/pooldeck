@@ -15,6 +15,7 @@ const SURFACES: Array<{ id: ExtensionPoolId; label: string; url: string }> = [
 const OPTIONAL: Array<{ id: ExtensionPoolId; label: string; origin: string; url: string }> = [
   { id: 'claude-code', label: 'Claude.ai Usage', origin: 'https://claude.ai/*', url: 'https://claude.ai/settings/usage' },
   { id: 'openai-codex', label: 'ChatGPT / Codex', origin: 'https://chatgpt.com/*', url: 'https://chatgpt.com/codex/settings/usage' },
+  { id: 'xai-grok', label: 'Grok / Grok Build', origin: 'https://grok.com/*', url: 'https://grok.com/' },
 ];
 
 const fmtAge = (iso: string) => {

@@ -29,6 +29,7 @@ const GITHUB_RAW_BASE = 'https://raw.githubusercontent.com/fulcrumstudios/poolde
 const DOWNLOAD_TIMEOUT_MS = 20_000;
 const CODEX_TIERS = ['plus', 'pro'];
 const CLAUDE_TIERS = ['pro', 'max_5x', 'max_20x'];
+const GROK_TIERS = ['plus', 'premium', 'super', 'ultra'];
 
 /** Everything the scripts import or read, downloaded in zero-clone mode (a unit test keeps this list complete). */
 const ZERO_CLONE_RUNTIME_FILES = [
@@ -69,6 +70,7 @@ function parseArgs(argv) {
     billingDay: undefined,
     codexTier: undefined,
     claudeTier: undefined,
+    grokTier: undefined,
     clients: undefined,
     json: false,
     homeDir: os.homedir(),
@@ -90,6 +92,7 @@ function parseArgs(argv) {
     else if (flag === '--billing-day') opts.billingDay = Number(requiredValue());
     else if (flag === '--codex') opts.codexTier = (optionalValue() ?? 'plus').toLowerCase();
     else if (flag === '--claude') opts.claudeTier = (optionalValue() ?? 'pro').toLowerCase();
+    else if (flag === '--grok') opts.grokTier = (optionalValue() ?? 'plus').toLowerCase();
     else if (flag === '--clients') opts.clients = requiredValue().toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
     else if (flag === '--home') opts.homeDir = path.resolve(requiredValue());
     else throw new Error(`Unknown option ${flag}. Run with --help to see all options.`);
@@ -108,6 +111,7 @@ function validateOptions(opts, installerMod) {
   requireOneOf('--tier', opts.tier, installerMod.VALID_TIER_IDS);
   requireOneOf('--codex', opts.codexTier, CODEX_TIERS);
   requireOneOf('--claude', opts.claudeTier, CLAUDE_TIERS);
+  requireOneOf('--grok', opts.grokTier, GROK_TIERS);
   for (const client of opts.clients ?? []) requireOneOf('--clients', client, installerMod.SUPPORTED_CLIENTS);
   const day = opts.billingDay;
   if (day !== undefined && !(Number.isInteger(day) && day >= 1 && day <= 31)) {
@@ -172,7 +176,9 @@ Options:
   --codex [plus|pro]   Include OpenAI Codex subscription in session brief & routing
   --claude [pro|max_5x|max_20x]
                        Include standalone Anthropic Claude subscription
-  --clients <csv>      Specific clients (antigravity,claude,cursor,gemini-cli,codex)
+  --grok [plus|premium|super|ultra]
+                       Include xAI Grok shared weekly pool (Grok Build / Ultra)
+  --clients <csv>      Specific clients (antigravity,claude,cursor,gemini-cli,codex,grok)
   --status             Inspect detected clients and current awareness status
   --preview            Print the exact SessionStart capability brief sessions will see
   --uninstall          Cleanly remove PoolDeck MCP, hooks, and skills (preserves all other config)
@@ -233,10 +239,11 @@ async function main() {
   }
 
   const externalSubscriptions =
-    opts.codexTier || opts.claudeTier
+    opts.codexTier || opts.claudeTier || opts.grokTier
       ? {
           ...(opts.codexTier ? { codexEnabled: true, codexTier: opts.codexTier } : {}),
           ...(opts.claudeTier ? { claudeEnabled: true, claudeTier: opts.claudeTier } : {}),
+          ...(opts.grokTier ? { grokEnabled: true, grokTier: opts.grokTier } : {}),
         }
       : undefined;
 
@@ -263,7 +270,7 @@ async function main() {
   console.log('------------------------------------------------------------');
   console.log(res.status.briefPreview);
   console.log('------------------------------------------------------------');
-  console.log('Open a new session in Antigravity, Claude Code, Cursor, Gemini CLI, or Codex — it will automatically know your included tools!\n');
+  console.log('Open a new session in Antigravity, Claude Code, Cursor, Gemini CLI, Codex, or Grok Build — it will automatically know your included tools!\n');
 }
 
 main().catch((err) => {

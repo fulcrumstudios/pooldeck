@@ -52,8 +52,8 @@ interface LinkData {
   n: number;
   /** Plan, billing day, billed yearly, family members (0 when not shared). */
   t: [tier: string, billingDay: number, yearly: 0 | 1, family: number];
-  /** Codex and Claude plans, empty when switched off. */
-  x?: [codex: string, claude: string];
+  /** Codex, Claude, and optional Grok plans, empty when switched off. */
+  x?: [codex: string, claude: string] | [codex: string, claude: string, grok: string];
   p: Record<string, LinkPool>;
   c: LinkTranche[];
   /** Perks that are done. */
@@ -93,7 +93,7 @@ function packTranche(t: CreditTranche, now: number): LinkTranche {
 function packState(state: DashboardState): LinkData {
   const now = minuteOf(Date.now());
   const plan = buildInitialPoolsForTier(state.selectedTier);
-  const { codexEnabled, codexTier, claudeEnabled, claudeTier } = state.externalSubscriptions;
+  const { codexEnabled, codexTier, claudeEnabled, claudeTier, grokEnabled, grokTier } = state.externalSubscriptions;
   const { oauthClientId, gcpProjectId } = state.googleLiveSync;
   const pools = Object.entries(state.pools)
     .filter(([, pool]) => pool.metering !== 'entitlement')
@@ -102,11 +102,16 @@ function packState(state: DashboardState): LinkData {
       const expectedVisible = subscription ? state.externalSubscriptions[subscription] : plan[id]?.visible;
       return [id, packPool(pool, plan[id], now, expectedVisible, state.isDemoData)];
     });
+  const externalTuple: LinkData['x'] = grokEnabled
+    ? [codexEnabled ? codexTier : '', claudeEnabled ? claudeTier : '', grokTier]
+    : codexEnabled || claudeEnabled
+      ? [codexEnabled ? codexTier : '', claudeEnabled ? claudeTier : '']
+      : undefined;
   return {
     v: 4,
     n: now,
     t: [state.selectedTier, state.billingDayOfMonth, state.billingCycle === 'annual' ? 1 : 0, state.familySharingEnabled ? state.familyMemberCount : 0],
-    ...(codexEnabled || claudeEnabled ? { x: [codexEnabled ? codexTier : '', claudeEnabled ? claudeTier : ''] } : {}),
+    ...(externalTuple ? { x: externalTuple } : {}),
     p: Object.fromEntries(pools.filter(([, packed]) => Object.keys(packed).length > 0)),
     c: state.creditTranches.filter((t) => minuteOf(t.expiresAt) > now).map((t) => packTranche(t, now)),
     k: state.perks.filter((p) => p.completed).map((p) => p.id),
@@ -154,7 +159,7 @@ function unpackPool(packed: LinkPool, timeAt: (minutes?: number) => string | und
 function unpackState(data: LinkData): Record<string, unknown> {
   const timeAt = (minutes?: number) => (minutes === undefined ? undefined : new Date((data.n + minutes) * 60_000).toISOString());
   const [tier, billingDay, yearly, family] = data.t;
-  const [codex, claude] = data.x ?? ['', ''];
+  const [codex, claude, grok = ''] = data.x ?? ['', '', ''];
   const isDemoData = data.d === 1;
   return {
     selectedTier: tier,
@@ -163,7 +168,14 @@ function unpackState(data: LinkData): Record<string, unknown> {
     familySharingEnabled: family > 0,
     familyMemberCount: family || 1,
     isDemoData,
-    externalSubscriptions: { codexEnabled: Boolean(codex), codexTier: codex || 'plus', claudeEnabled: Boolean(claude), claudeTier: claude || 'pro' },
+    externalSubscriptions: {
+      codexEnabled: Boolean(codex),
+      codexTier: codex || 'plus',
+      claudeEnabled: Boolean(claude),
+      claudeTier: claude || 'pro',
+      grokEnabled: Boolean(grok),
+      grokTier: grok || 'plus',
+    },
     pools: Object.fromEntries(Object.entries(data.p).map(([id, packed]) => [id, unpackPool(packed, timeAt, isDemoData)])),
     creditTranches: data.c.map(([grantMonth, grantedUsd, spentUsd, claimed, source = 0, expiresAt], i) => ({
       id: `tranche-${grantMonth}-${i}`, grantMonth, grantedUsd, spentUsd, claimed: claimed === 1, source: SOURCES[source], expiresAt: timeAt(expiresAt),
@@ -197,7 +209,7 @@ function unpackV3(data: LinkDataV3): Record<string, unknown> {
     billingCycle: data.c === 'a' ? 'annual' : 'monthly',
     familySharingEnabled: data.f === 1,
     familyMemberCount: data.m,
-    externalSubscriptions: { codexEnabled: data.p['openai-codex']?.v === 1, claudeEnabled: data.p['claude-code']?.v === 1 },
+    externalSubscriptions: { codexEnabled: data.p['openai-codex']?.v === 1, claudeEnabled: data.p['claude-code']?.v === 1, grokEnabled: data.p['xai-grok']?.v === 1 },
     pools: Object.fromEntries(pools),
     creditTranches: data.ct?.map((t) => ({ id: t.i, grantMonth: t.m, grantedUsd: t.g, spentUsd: t.s, expiresAt: t.e, claimed: t.c === 1 })),
     googleLiveSync: { oauthClientId: data.g?.o, gcpProjectId: data.g?.p },

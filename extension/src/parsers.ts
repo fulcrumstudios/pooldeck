@@ -1,4 +1,4 @@
-export type ExtensionPoolId = 'google-flow' | 'gemini-app' | 'jules' | 'notebooklm' | 'cloud-credits' | 'claude-code' | 'openai-codex';
+export type ExtensionPoolId = 'google-flow' | 'gemini-app' | 'jules' | 'notebooklm' | 'cloud-credits' | 'claude-code' | 'openai-codex' | 'xai-grok';
 
 export interface ExtensionPoolObservation {
   poolId: ExtensionPoolId;
@@ -265,6 +265,33 @@ export function parseChatGptUsagePageText(rawText: string, now: Date = new Date(
   return { poolId: 'openai-codex', capturedAt: now.toISOString(), surfaceHost: 'chatgpt.com', confidence: 'high', primaryRemainingPct: primary, weeklyRemainingPct: weekly, exactPrimaryResetAt, resetHintText: resetHint, tierHint, summary: `ChatGPT / Codex: ${parts.join(' · ')}` };
 }
 
+export function parseGrokUsagePageText(rawText: string, now: Date = new Date()): ExtensionPoolObservation | null {
+  const text = rawText.slice(0, 40_000);
+  if (!/(?:weekly\s+(?:usage|limit|pool)|shared\s+(?:weekly\s+)?pool|included\s+usage|usage\s+limits?|rate\s+limit)/i.test(text)) return null;
+  const tierMatch = text.match(/\bGrok\s+(Ultra|Super|Premium|Plus)\b/i);
+  const tierHint = tierMatch ? `Grok ${tierMatch[1]}` : undefined;
+  const hitWall = /(?:you(?:'|’)ve\s+reached\s+(?:your\s+)?(?:weekly|usage|grok)\s+limit|usage\s+limit\s+reached|weekly\s+pool\s+(?:exhausted|reached))/i.test(text);
+  const weeklyRem = text.match(/(?:weekly(?:\s+(?:usage|pool|limit))?|shared\s+(?:weekly\s+)?pool|included\s+usage|7\s*-?\s*day(?:\s+limit)?)[\s\S]{0,120}?(\d{1,3})\s*%\s*(?:remaining|left)\b/i);
+  const weeklyUsed = text.match(/(?:weekly(?:\s+(?:usage|pool|limit))?|shared\s+(?:weekly\s+)?pool|included\s+usage|7\s*-?\s*day(?:\s+limit)?)[\s\S]{0,120}?(\d{1,3})\s*%\s*used\b/i);
+  let weekly: number | undefined;
+  if (weeklyRem) weekly = clamp(Number.parseInt(weeklyRem[1], 10), 0, 100);
+  else if (weeklyUsed) weekly = clamp(100 - Number.parseInt(weeklyUsed[1], 10), 0, 100);
+  else if (hitWall) weekly = 0;
+  if (weekly === undefined) return null;
+  const resetHint = text.match(/resets?\s+(?:in\s+\d+\s*(?:d|days?|hr|h|hours?|min|m)[^\n.]{0,20}|on\s+[A-Z][a-z]{2,8}\s+\d{1,2}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^\n.]{0,24})/i)?.[0].trim();
+  return {
+    poolId: 'xai-grok',
+    capturedAt: now.toISOString(),
+    surfaceHost: 'grok.com',
+    confidence: 'high',
+    primaryRemainingPct: weekly,
+    weeklyRemainingPct: weekly,
+    resetHintText: resetHint,
+    tierHint,
+    summary: `Grok: ${weekly}% wk left`,
+  };
+}
+
 export function parseSurfaceText(hostname: string, rawText: string, now: Date = new Date()): ExtensionPoolObservation | null {
   const host = hostname.toLowerCase();
   if (host === 'flow.google.com' || host === 'labs.google' || host.endsWith('.labs.google')) return parseFlowPageText(rawText, now, host);
@@ -274,5 +301,6 @@ export function parseSurfaceText(hostname: string, rawText: string, now: Date = 
   if (host === 'notebooklm.google.com') return parseNotebookLmPageText(rawText, now);
   if (host === 'claude.ai' || host.endsWith('.claude.ai')) return parseClaudeUsagePageText(rawText, now);
   if (host === 'chatgpt.com' || host.endsWith('.chatgpt.com')) return parseChatGptUsagePageText(rawText, now);
+  if (host === 'grok.com' || host.endsWith('.grok.com')) return parseGrokUsagePageText(rawText, now);
   return null;
 }

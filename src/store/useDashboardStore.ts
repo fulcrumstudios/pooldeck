@@ -75,9 +75,13 @@ function scaleBreakdown(parts: NonNullable<PoolState['storageBreakdownGb']>, tot
   return { drive: scale(shares.drive), photos: scale(shares.photos), gmail: scale(shares.gmail) };
 }
 
-/** Takes logged usage off a pool. The weekly quota drains about a third as fast as the 5-hour window. */
+/** Takes logged usage off a pool. On 5h+weekly pools, weekly quota drains about a third as fast as the 5-hour window. */
 function drainPool(p: PoolState, delta: number, now: Date): PoolState {
   if (p.metering === 'dual_percent') {
+    if (p.cadence === 'weekly_only') {
+      const nextWeekly = clampPct(p.weeklyRemainingPct - delta);
+      return applyManualEdit(p, { primaryRemainingPct: nextWeekly, weeklyRemainingPct: nextWeekly }, now);
+    }
     const primaryRemainingPct = clampPct(p.primaryRemainingPct - delta);
     return applyManualEdit(p, { primaryRemainingPct, weeklyRemainingPct: clampPct(p.weeklyRemainingPct - Math.round(delta * 0.35)) }, now);
   }

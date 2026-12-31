@@ -52,6 +52,7 @@ export function resolveLivingWorkflowForSubscriptions(
         ...(step.fallbackAgent ? [step.fallbackAgent] : []),
         'antigravity_claude',
         'codex_astra',
+        'grok_build',
         'claude_code',
         'antigravity_gemini',
         'gemini_app',
@@ -212,10 +213,10 @@ export function buildCouncilQuotaPreview(
 
 export function buildCouncilContextSummary(state: DashboardState, now: Date = new Date()): string {
   const projs = buildMergedProjectSignalBundles(state, now);
-  const poolSummary = ['antigravity', 'antigravity-partner', 'openai-codex', 'claude-code', 'google-flow', 'google-colab']
+  const poolSummary = ['antigravity', 'antigravity-partner', 'openai-codex', 'claude-code', 'xai-grok', 'google-flow', 'google-colab']
     .map((id) => state.pools[id])
     .filter((p): p is NonNullable<typeof p> => Boolean(p && p.visible))
-    .map((p) => `${p.shortName}: ${p.metering === 'dual_percent' ? `${p.primaryRemainingPct}% 5h / ${p.weeklyRemainingPct}% wk` : `${Math.max(0, p.limit - p.used)} ${p.unit} left`}`)
+    .map((p) => `${p.shortName}: ${p.metering === 'dual_percent' ? (p.cadence === 'weekly_only' ? `${p.weeklyRemainingPct}% wk` : `${p.primaryRemainingPct}% 5h / ${p.weeklyRemainingPct}% wk`) : `${Math.max(0, p.limit - p.used)} ${p.unit} left`}`)
     .join(' | ');
   const projLines = projs.slice(0, 6).map((p) => `- ${p.name} (${p.language || 'code'}): ${p.handoffBrief?.whereLeftOff ?? p.signals[0]?.summary ?? 'active'}`).join('\n');
   return `Pools: ${poolSummary}\nProjects:\n${projLines}`;

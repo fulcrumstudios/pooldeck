@@ -19,6 +19,9 @@ export function buildOneLineSetupCommand(
   if (externalSubscriptions?.claudeEnabled) {
     flags.push(`--claude ${externalSubscriptions.claudeTier || 'pro'}`);
   }
+  if (externalSubscriptions?.grokEnabled) {
+    flags.push(`--grok ${externalSubscriptions.grokTier || 'plus'}`);
+  }
   const argStr = flags.join(' ');
   const rawUrl = 'https://raw.githubusercontent.com/fulcrumstudios/pooldeck/main/scripts/setup-session-awareness.mjs';
 
@@ -44,6 +47,15 @@ export function buildClientSideSessionBriefPreview(
 
   const codexActive = Boolean(ext?.codexEnabled) && pools['openai-codex']?.visible !== false;
   const claudeActive = Boolean(ext?.claudeEnabled) && pools['claude-code']?.visible !== false;
+  const grokActive = Boolean(ext?.grokEnabled) && pools['xai-grok']?.visible !== false;
+  const grokLabel =
+    ext?.grokTier === 'ultra'
+      ? 'Grok Ultra'
+      : ext?.grokTier === 'super'
+        ? 'Grok Super'
+        : ext?.grokTier === 'premium'
+          ? 'Grok Premium'
+          : 'Grok Plus';
 
   const extras: string[] = [];
   if (codexActive) {
@@ -57,6 +69,9 @@ export function buildClientSideSessionBriefPreview(
           ? 'Claude Max 5x'
           : 'Claude Pro'
     );
+  }
+  if (grokActive) {
+    extras.push(grokLabel);
   }
   const headerPlan = extras.length > 0 ? `${tier.name} + ${extras.join(' + ')}` : tier.name;
 
@@ -134,6 +149,10 @@ export function buildClientSideSessionBriefPreview(
           ? 'Claude Max 5x'
           : 'Claude Pro';
     codingParts.push(`${claudeLabel} (separate from AGY 3P)`);
+  }
+  if (grokActive) {
+    const grok = pools['xai-grok'];
+    codingParts.push(`${grokLabel} (${grok?.weeklyRemainingPct ?? 100}% wk shared)`);
   }
   codingParts.push(`Gemini CLI (${tier.geminiCliDailyRequests.toLocaleString()}/day)`);
   lines.push(`- Coding & Audit Pools: ${codingParts.join(' · ')}`);

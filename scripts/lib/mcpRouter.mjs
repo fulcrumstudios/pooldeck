@@ -13,6 +13,7 @@ const POOL_ROWS = [
   ['antigravity-partner', 'Antigravity (Claude & GPT)', 'AGY Claude/GPT', 'dual_percent', 'https://antigravity.google/', '%', 100],
   ['openai-codex', 'OpenAI Codex · GPT-6.3-Astra', 'Codex Astra', 'dual_percent', 'https://chatgpt.com/codex/settings/usage', '%', 100],
   ['claude-code', 'Claude Code · Anthropic Direct', 'Claude Code', 'dual_percent', 'https://claude.ai/settings/usage', '%', 100],
+  ['xai-grok', 'xAI Grok · Shared Weekly Pool', 'Grok Build', 'dual_percent', 'https://grok.com/', '%', 100],
   ['gemini-app', 'Gemini App & Web', 'Gemini App', 'dual_percent', 'https://gemini.google.com/app', '%', 100],
   ['google-flow', 'Google Flow Credits', 'Google Flow', 'numeric_credits', 'https://labs.google/fx/tools/flow', 'credits', 25000],
   ['google-colab', 'Google Colab Compute Units', 'Colab GPU', 'numeric_credits', 'https://colab.research.google.com/', 'CU', 2000],
@@ -56,6 +57,8 @@ export function getMergedPool(state, poolId) {
     defaultVisible = typeof ext?.codexEnabled === 'boolean' ? ext.codexEnabled : Boolean(stored?.visible === true || stored?.verifiedSource === 'codex_local_live');
   } else if (poolId === 'claude-code') {
     defaultVisible = typeof ext?.claudeEnabled === 'boolean' ? ext.claudeEnabled : Boolean(stored?.visible === true || stored?.verifiedSource === 'claude_local_activity');
+  } else if (poolId === 'xai-grok') {
+    defaultVisible = typeof ext?.grokEnabled === 'boolean' ? ext.grokEnabled : Boolean(stored?.visible === true);
   }
   return {
     id: poolId,
@@ -63,7 +66,7 @@ export function getMergedPool(state, poolId) {
     ...(tierPatch || {}),
     ...(stored || {}),
     visible:
-      poolId === 'openai-codex' || poolId === 'claude-code'
+      poolId === 'openai-codex' || poolId === 'claude-code' || poolId === 'xai-grok'
         ? defaultVisible && stored?.visible !== false
         : stored?.visible !== undefined
           ? stored.visible
@@ -79,8 +82,11 @@ export function scorePoolForMcp(pool, state, now = new Date(), preferZeroCost = 
   if (flag?.depleted) return { usable: false, availabilityBonus: -100, statusText: `Flagged depleted (${flag.note || 'recent 402/429'})` };
 
   if (pool.metering === 'dual_percent') {
-    const pct = pool.primaryRemainingPct ?? 100;
     const wk = pool.weeklyRemainingPct ?? 100;
+    if (pool.id === 'xai-grok') {
+      return { usable: wk > 0, availabilityBonus: Math.round(wk * 0.28) - (wk <= 20 ? 35 : 0), statusText: `${wk}% wk` };
+    }
+    const pct = pool.primaryRemainingPct ?? 100;
     const eff = Math.min(pct, wk);
     return { usable: eff > 0, availabilityBonus: Math.round((pct * 0.45 + wk * 0.55) * 0.28) - (eff <= 20 ? 35 : 0), statusText: `${pct}% 5h · ${wk}% wk` };
   }

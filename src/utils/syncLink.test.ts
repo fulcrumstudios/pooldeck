@@ -137,7 +137,7 @@ describe('phone links in real use', () => {
   function busyDashboard(): DashboardState {
     const s = buildFreshState('ai_ultra_20x', 20, true, NOW);
     s.billingCycle = 'annual';
-    s.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x' };
+    s.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x', grokEnabled: true, grokTier: 'ultra' };
     Object.values(s.pools).forEach((p, i) => {
       if (p.metering === 'entitlement' || p.metering === 'cloud_vault') return;
       const measured = at(-3 - i * 11);
@@ -223,7 +223,7 @@ describe('phone links in real use', () => {
 
   it('keeps hidden external providers and hidden Google pools hidden across snapshot roundtrip and normalization', async () => {
     const pc = buildFreshState('ai_ultra_20x', 20, true, NOW);
-    pc.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x' };
+    pc.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x', grokEnabled: false, grokTier: 'plus' };
     pc.pools['openai-codex'].visible = false;
     pc.pools['claude-code'] = {
       ...pc.pools['claude-code'],
@@ -244,7 +244,7 @@ describe('phone links in real use', () => {
     expect(snapshot.pools['antigravity'].visible).toBe(true);
 
     const local = buildFreshState('ai_ultra_20x', 20, true, NOW);
-    local.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x' };
+    local.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'max_5x', grokEnabled: false, grokTier: 'plus' };
     local.pools['openai-codex'] = { ...local.pools['openai-codex'], visible: true, primaryRemainingPct: 82, quotaObservedAt: at(-1) };
     local.pools['claude-code'] = { ...local.pools['claude-code'], visible: true };
 
@@ -266,13 +266,16 @@ describe('phone links in real use', () => {
 
   it('keeps enabled visible external providers visible and stays within the QR budget with hidden pools', async () => {
     const enabledVisible = buildFreshState('ai_ultra_20x', 20, true, NOW);
-    enabledVisible.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'pro' };
+    enabledVisible.externalSubscriptions = { codexEnabled: true, codexTier: 'pro', claudeEnabled: true, claudeTier: 'pro', grokEnabled: true, grokTier: 'ultra' };
     enabledVisible.pools['openai-codex'].visible = true;
     enabledVisible.pools['claude-code'].visible = true;
+    enabledVisible.pools['xai-grok'].visible = true;
 
     const { snapshot: visibleSnapshot } = await throughLink(enabledVisible);
     expect(visibleSnapshot.pools['openai-codex'].visible).toBe(true);
     expect(visibleSnapshot.pools['claude-code'].visible).toBe(true);
+    expect(visibleSnapshot.pools['xai-grok'].visible).toBe(true);
+    expect(visibleSnapshot.externalSubscriptions).toMatchObject({ grokEnabled: true, grokTier: 'ultra' });
     const visiblePreview = buildCouncilQuotaPreview(normalizeDashboardState(visibleSnapshot), NOW);
     expect(visiblePreview.find((s) => s.seatId === 'codex_astra')).toMatchObject({ eligible: true, defaultSelected: true });
 

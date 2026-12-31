@@ -13,7 +13,7 @@ const WEEK_MS = 7 * DAY_MS;
 /** At or below this, a pool counts as hot and a depletion flag on it is still believable. */
 const HOT_POOL_PCT = 20;
 
-const ROLLING_POOL_IDS = new Set(['antigravity', 'antigravity-partner', 'openai-codex', 'claude-code', 'gemini-app']);
+const ROLLING_POOL_IDS = new Set(['antigravity', 'antigravity-partner', 'openai-codex', 'claude-code', 'xai-grok', 'gemini-app']);
 const MONTHLY_POOL_IDS = new Set(['google-flow', 'google-colab']);
 const DAILY_POOL_IDS = new Set(['jules', 'notebooklm', 'gemini-cli']);
 
@@ -161,7 +161,8 @@ function rollPercentPool(poolId, pool, state, nowMs) {
     return { ...pool, primaryRemainingPct: 100, weeklyRemainingPct: 100, exactPrimaryResetAt: null, exactWeeklyResetAt: null };
   }
   const weeklyOnly =
-    poolId.startsWith('antigravity') && getTierCapabilitySpec(state.selectedTier)?.antigravityCadence === 'weekly_only';
+    poolId === 'xai-grok' ||
+    (poolId.startsWith('antigravity') && getTierCapabilitySpec(state.selectedTier)?.antigravityCadence === 'weekly_only');
   if (hasPrimary && !weeklyOnly && windowElapsed(pool.exactPrimaryResetAt, sampleMs, FIVE_HOURS_MS, nowMs)) {
     const refilled = Math.max(pool.primaryRemainingPct, Math.min(100, pool.weeklyRemainingPct ?? 100));
     return { ...pool, primaryRemainingPct: refilled, exactPrimaryResetAt: null };

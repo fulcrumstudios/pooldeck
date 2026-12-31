@@ -5,7 +5,7 @@ export const SUM_KEY = 'pooldeck_web_summary';
 export const RESCAN_NONCE_KEY = 'pooldeck_ext_rescan_nonce';
 export const SAVE_OBS_MSG = 'POOLDECK_EXT_SAVE_OBSERVATION';
 
-const ALLOWED_POOL_IDS = new Set<string>(['google-flow', 'gemini-app', 'jules', 'notebooklm', 'cloud-credits', 'claude-code', 'openai-codex'] satisfies ExtensionPoolId[]);
+const ALLOWED_POOL_IDS = new Set<string>(['google-flow', 'gemini-app', 'jules', 'notebooklm', 'cloud-credits', 'claude-code', 'openai-codex', 'xai-grok'] satisfies ExtensionPoolId[]);
 
 /** The latest reading of each pool, taken from the pages of its provider. */
 export type Observations = Record<string, ExtensionPoolObservation | undefined>;

@@ -1,6 +1,7 @@
 export type PlanTierId = 'free' | 'ai_plus' | 'ai_pro' | 'ai_ultra_5x' | 'ai_ultra_20x';
 export type PoolCategory = 'compute' | 'developer' | 'creative' | 'storage' | 'labs';
-export type PoolProvider = 'google' | 'openai' | 'anthropic';
+export type PoolProvider = 'google' | 'openai' | 'anthropic' | 'xai';
+export type GrokTierId = 'plus' | 'premium' | 'super' | 'ultra';
 export type PoolAccent = 'blue' | 'emerald' | 'amber' | 'violet' | 'rose' | 'cyan';
 export type ActiveTab = 'overview' | 'next_moves' | 'advisor' | 'credits' | 'integrations';
 export type ValueDisplayMode = 'usage' | 'api_value';
@@ -215,7 +216,7 @@ export interface PoolDepletionFlag {
   source: string;
 }
 
-export type ExecutionTargetId = 'antigravity_gemini' | 'antigravity_claude' | 'claude_code' | 'codex_astra' | 'google_flow' | 'google_colab' | 'cloud_api' | 'gemini_cli' | 'notebooklm' | 'gemini_app';
+export type ExecutionTargetId = 'antigravity_gemini' | 'antigravity_claude' | 'claude_code' | 'codex_astra' | 'grok_build' | 'google_flow' | 'google_colab' | 'cloud_api' | 'gemini_cli' | 'notebooklm' | 'gemini_app';
 export type PromptMoveArchetype = 'regression_tests' | 'fresh_perspective_review' | 'scoped_cleanup' | 'docs_launch_polish' | 'flow_video_visuals' | 'wip_branch_rescue' | 'finishing_touches' | 'colab_gpu_offload';
 export type ProjectSignalKind = 'code_without_tests' | 'subsystem_concentration' | 'interface_docs_drift' | 'visual_flow_opportunity' | 'dirty_working_tree' | 'stale_wip_branch' | 'todo_hotspot' | 'recent_release_polish';
 
@@ -434,6 +435,8 @@ export interface ExternalSubscriptionConfig {
   codexTier: 'plus' | 'pro';
   claudeEnabled: boolean;
   claudeTier: 'pro' | 'max_5x' | 'max_20x';
+  grokEnabled: boolean;
+  grokTier: GrokTierId;
 }
 
 export type ApiBillingMode = 'unknown' | 'prepay' | 'postpay' | 'vertex';

@@ -33,6 +33,8 @@ describe('adaptiveWorkflows & High-Effort Multi-Lab Council (PoolDeck v4.0)', ()
       codexTier: 'plus',
       claudeEnabled: true,
       claudeTier: 'pro',
+      grokEnabled: false,
+      grokTier: 'plus',
     };
     state.pools['openai-codex'].visible = true;
     state.pools['claude-code'].visible = true;
@@ -57,6 +59,8 @@ describe('adaptiveWorkflows & High-Effort Multi-Lab Council (PoolDeck v4.0)', ()
       codexTier: 'plus',
       claudeEnabled: true,
       claudeTier: 'pro',
+      grokEnabled: false,
+      grokTier: 'plus',
     };
     state.pools['openai-codex'].visible = true;
     state.pools['claude-code'].visible = true;
@@ -199,6 +203,8 @@ describe('adaptiveWorkflows & High-Effort Multi-Lab Council (PoolDeck v4.0)', ()
       codexTier: 'pro',
       claudeEnabled: true,
       claudeTier: 'pro',
+      grokEnabled: false,
+      grokTier: 'plus',
     };
     state.pools['openai-codex'].visible = false;
     state.pools['claude-code'].visible = false;
@@ -220,6 +226,8 @@ describe('adaptiveWorkflows & High-Effort Multi-Lab Council (PoolDeck v4.0)', ()
       codexTier: 'pro',
       claudeEnabled: true,
       claudeTier: 'pro',
+      grokEnabled: false,
+      grokTier: 'plus',
     };
     state.pools['openai-codex'].visible = true;
     state.pools['claude-code'].visible = true;

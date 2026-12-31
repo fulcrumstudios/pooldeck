@@ -63,7 +63,7 @@ export function analyzePoolBalance(state: BalanceInput, now: Date = new Date()):
     const rem = poolRemainingPct(p, state, now);
     const used = 100 - rem;
     const summaryText = p.metering === 'dual_percent'
-      ? `${p.primaryRemainingPct}% 5h · ${p.weeklyRemainingPct}% wk`
+      ? (p.cadence === 'weekly_only' ? `${p.weeklyRemainingPct}% wk` : `${p.primaryRemainingPct}% 5h · ${p.weeklyRemainingPct}% wk`)
       : p.metering === 'cloud_vault'
         ? `$${vault.activeBalanceUsd.toFixed(0)} stacked`
         : `${Math.max(0, p.limit - p.used).toLocaleString()} ${p.unit} left`;
@@ -111,7 +111,7 @@ export function analyzePoolBalance(state: BalanceInput, now: Date = new Date()):
 }
 
 export function buildWorkflowSplitBlueprints(state: BalanceInput, now: Date = new Date()): WorkflowSplitBlueprint[] {
-  const candidates = ['antigravity-partner', 'jules', 'openai-codex', 'claude-code', 'gemini-cli', 'gemini-app', 'notebooklm', 'google-flow', 'google-colab', 'antigravity']
+  const candidates = ['antigravity-partner', 'jules', 'openai-codex', 'claude-code', 'xai-grok', 'gemini-cli', 'gemini-app', 'notebooklm', 'google-flow', 'google-colab', 'antigravity']
     .map((id) => state.pools[id])
     .filter((p): p is PoolState => isInUse(p, now))
     .map((p) => ({ pool: p, rem: poolRemainingPct(p, state, now) }));
